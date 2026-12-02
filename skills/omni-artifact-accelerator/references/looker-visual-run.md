@@ -6,7 +6,7 @@ Use one captured Looker scope for a native Omni dashboard, an App, or both. Choo
 
 Record the dashboard URL/native ID, selected tabs, actual source deployment/API context, important tasks, personas, source filters and data timing. Preserve LookML IDs as opaque IDs. Reuse the existing route decision: `reuse_existing`, `omni_semantic_reconstruction`, `warehouse_first_refactor`, or unresolved `unselected`. Surface choice does not authorize warehouse work.
 
-Ask missing brand context once: **“What is your company website URL, and are there approved logos, brand guidelines, fonts or reusable images we should use?”** Separate website observations from approved brand rules. Track origin, permission, intended use and fallbacks for supplied images. The broader automated internet asset catalog remains a planned extension.
+For [one-for-one dashboards](work-intent.md#one-for-one-dashboards), preserve the dashboard ID, supplied filter URL, layout, visual configuration and source branding. Ask only about missing evidence or an explicit adaptation. When a redesign introduces new branding, ask for the company website and approved assets. Track origin, permission, intended use and fallbacks for supplied imagery.
 
 Read the [source contract](../../omni-artifact-translator/references/looker-source-contract.md) for the complete request/envelope and limits. The maintained routes are supplied API JSON, supplied local definitions and fixed Looker API4.0 reads/renders/results. Official managed MCP is a separate **Preview** route: discover actual available tools and transfer files explicitly. This package does not install or administer a Looker connector or assume its responses include screenshots.
 

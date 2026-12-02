@@ -277,11 +277,18 @@ def select_migration_treatment(root, treatment):
     return {"status": "selected", "mode": "migration", "migration_treatment": treatment}
 
 
+def is_preserve_dashboard(project):
+    return (project.get('mode') == 'migration' and project.get('migration_treatment') == 'preserve'
+            and project.get('surfaces') == ['dashboard'])
+
+
 def migration_design_step(project, legacy_step):
     treatment = project.get("migration_treatment")
     if treatment == "pending":
         return "E: ask whether to preserve or redesign the source experience"
     if treatment == "preserve":
+        if is_preserve_dashboard(project):
+            return "E: confirm one source-matched specification for the selected dashboards and deviations, then map their tiles, controls and queries"
         return "E: confirm one source-matched specification and its deviations, then resolve detailed design"
     if treatment == "redesign":
         return "E: retain required source controls in all three concepts, record the choice and resolve detailed design"
@@ -784,13 +791,23 @@ def plan(root, scope_ids=None):
                  (r != 'dashboard-designer' or 'dashboard' in obj['surfaces']) and
                  (r != 'app-engineer' or 'report' not in obj['surfaces'] or 'app' in obj['surfaces']) and
                  (r not in {'report-designer', 'report-builder'} or 'report' in obj['surfaces'])]
+    preserve_dash = is_preserve_dashboard(obj)
+    if preserve_dash:
+        # The stage gate still enforces source confirmation and independent reviews.
+        # This is the default assignment roster for matching a source dashboard.
+        design_roles = {'dashboard-designer', 'branding', 'design-systems', 'motion-designer', '3d-modeler'}
+        roles = [r for r in roles if r != 'app-engineer' and
+                 (r not in design_roles or coverage['role_requirements'].get(r))]
+        if not focused and scope_ids is None and gates.get('next_stage') in {'options', 'design'}:
+            roles = list(dict.fromkeys([*roles, 'bi-engineer']))
     return {"kind": "suggested_role_plan", "agents_dispatched": False, "mode": obj["mode"],
             **({"migration_treatment": obj["migration_treatment"],
                 "intake_question": intake_question(obj["mode"], obj["migration_treatment"])} if "migration_treatment" in obj else {}),
             "stage_gates": gates,
             "scope_ids": scope_ids, "focused_scope_missing": focused and scope_ids is None,
             "scope_note": "For a focused repair, supply affected existing requirement IDs with --scope-id; do not restart the interview. Full intent remains in force.",
-            "next_step": ("Continue only stage " + str(gates.get('next_stage')) +
+            "next_step": (gates['host_checkpoint']['guidance'] if 'guidance' in gates.get('host_checkpoint', {}) else
+                          "Continue only stage " + str(gates.get('next_stage')) +
                           "; verify with stage-check. Retain the actual user's choice using the configured selection policy."
                           if gates['required'] else
                           "Supply --scope-id for the affected known requirements; no new user interview is implied."

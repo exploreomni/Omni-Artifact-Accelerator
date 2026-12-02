@@ -142,7 +142,7 @@ files to satisfy a check. Host execution modes
 are `inline`, `delegated`, or `instruction_guided`; actual worker invocation still
 uses [scoped task records](task-routing.md).
 
-For substantial product decisions, follow the [product-intent front door](product-intent.md)
+For new products and requested redesigns, follow the [product-intent front door](product-intent.md)
 and record the product-owner plus assigned creative-review guidance actually read.
 Notes stay in private engagement inputs/evidence. Recover existing answers before
 interviewing; a focused repair does not restart discovery. Select the canonical
@@ -238,11 +238,11 @@ Keep design choices in the existing selected intent and resolved design. Its sha
 
 These are illustrative choices, not default dispositions. Applicable insight or
 control work must have an owner, possibly the same worker wearing another role.
-For dashboards, use dashboard-designer and BI engineering. The verification worker
+For new dashboard designs, use dashboard design and BI engineering. The verification worker
 must differ from the builder for independent claims. No delegation tool means
 independent review pending, not an invented worker identity.
 
-When the selected intent has product context with scope other than `focused_repair`,
+When a new product or redesign has product context with scope other than `focused_repair`,
 add `product_intent` and `creative_review` to those responsibilities. For example:
 
 ```json
@@ -289,7 +289,7 @@ The A–F stage gate remains responsible for predecessor order and actual choice
 Do not use the full `run-check` as an early A/D gate: it also needs implementation
 readiness and would create a circular requirement.
 
-Responsibilities accumulate with the phase: semantics for access/analysis,
+For new products and redesigns, responsibilities accumulate by phase. Assign semantics for access/analysis,
 storytelling for narrative, product intent/experience/brand for discovery,
 design systems/creative review/verification for concepts, and engineering plus
 original-request review for the candidate. Conditional selected capabilities add
@@ -297,6 +297,8 @@ their relevant guidance and scoped specialists. The returned findings identify
 missing reads or owners. This is scope-aware responsibility routing, not a command
 to create another agent or a license to load a renderer. Several duties may share
 one worker when the independent review requirements permit it.
+
+For a dashboard-only 1:1 migration, use the source and its [fidelity baseline](migration-fidelity.md) as the design brief. A–C still qualifies audience access, measures and source claims. At D, the product owner confirms material gaps and the experience owner records the source layout, chart choices, filters, drill paths and access states. The artifact translator or BI engineer can own experience inline. A dashboard designer or QA analyst can also fill that role. At E, obtain the user's confirmation of the pinned source specification. At F, compare observed UI behavior, values, controls and access against that same source. Verification and original-request review require a worker independent of the builder. Branding, design-system and creative-review assignments are optional on this route. Record those assignments when the preservation work actually calls for them.
 
 Carry the refresh-policy requirement through the canonical intent/North Star and
 existing worker packets: BI owns qualified cache controls and source-time evidence,

@@ -621,8 +621,12 @@ class NativeAdapter:
         if not isinstance(drafts, list):
             raise NativeError("Unsupported draft-list envelope")
         selected = [d for d in drafts if isinstance(d, dict) and d.get("identifier") == self.target.draft_id]
-        if len(selected) != 1:
-            raise NativeError("Named development draft is missing or ambiguous")
+        if not selected:
+            raise NativeError("Configured draft ID was not returned for this document. Check this parent's active "
+                              "drafts and requested branch. If the intended workspace has no draft, a qualified "
+                              "operator can create one with documents v2-patch-draft, then supply its returned draft ID.")
+        if len(selected) > 1:
+            raise NativeError("Multiple records match the configured draft ID. Reconcile this document's draft list.")
         meta = selected[0]
         branch = meta.get("branch")
         if (meta.get("publishedIdentifier") != self.target.document_id or meta.get("status") != "active"

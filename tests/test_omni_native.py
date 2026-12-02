@@ -221,6 +221,20 @@ class NativeTests(unittest.TestCase):
             other.execute(candidate, "approval")
         self.assertEqual(self.fake.patch_count, 0)
 
+    def test_unresolved_draft_only_inspects_selected_parent(self):
+        for drafts, diagnostic in (([], "v2-patch-draft"), ([self.fake.meta, self.fake.meta], "Multiple records")):
+            calls = []
+
+            def list_drafts(args, **kwargs):
+                calls.append(args[1:4])
+                return subprocess.CompletedProcess(args, 0, json.dumps(drafts).encode(), b"")
+
+            adapter = native.NativeAdapter(self.root, self.target, list_drafts, self.fake.http)
+            with self.subTest(drafts=len(drafts)), self.assertRaisesRegex(native.NativeError, diagnostic):
+                adapter.inspect()
+            self.assertEqual(calls, [["documents", "list-drafts", self.target.document_id]])
+            self.assertEqual(self.fake.patch_count, 0)
+
     def test_changed_source_semantic_payload_and_ownership_reject(self):
         for name in ("source.json", "semantic.json", "payload.json", "ownership.json"):
             with self.subTest(name=name):

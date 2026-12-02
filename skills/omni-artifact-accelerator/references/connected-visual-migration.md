@@ -4,7 +4,7 @@ Reviewed 2026-10-21. Domo is the first implementation priority selected by the p
 
 ## Product outcome
 
-The customer connects their source BI system and Omni in their chosen assistant, selects a Page/dashboard/visual, and asks for an Omni experience that preserves its meaning and familiar structure while improving readability and usability. Start with one visual in its real Page context, then cover a complete Page before scaling. A new design must retain the original evidence and clearly identify proposed improvements.
+The customer selects a source artifact and chooses preservation or redesign. For a [one-for-one dashboard migration](work-intent.md#one-for-one-dashboards), carry the confirmed source design into one target per named dashboard. An individual visual can be checked first while retaining the full selected scope. For a redesign, agree which readability or usability changes the user wants.
 
 The orchestrator owns progress and customer choices. The source migrator owns acquisition and its existing run. The translator owns the source-to-target crosswalk; the analyst owns metric expectations; the BI engineer owns native bindings/builds; designers own the experience; independent QA owns comparisons. DMA resolves actual backend gaps and receives the checked frontend return. Do not establish competing migration runs.
 
@@ -63,7 +63,7 @@ Keep source and target capture state aligned. A screenshot from last month and t
 ## Build and improve
 
 1. Freeze the selected source obligations through the existing migration lifecycle. Retain all scoped visual placements and non-query content. Do not let a successful simple Card remove complex Cards from the denominator.
-2. Use the [chart mapping guide](../../omni-dashboard-designer/references/migration-chart-mapping.md) to classify exact, adapted, unsupported or unknown target behavior. Keep the implementation route (native chart/custom visualization) separate from parity. The designer proposes the smallest useful improvements. Preserve category/status meaning, numerical semantics and important navigation.
+2. Use the [chart mapping guide](../../omni-dashboard-designer/references/migration-chart-mapping.md) to classify exact, adapted, unsupported or unknown target behavior. In preservation, record any necessary adaptation and obtain the scoped decision. In redesign, a designer can propose improvements. Preserve category/status meaning, numerical semantics and important navigation.
 3. Resolve bindings through the BI engineer. Reuse an existing compatible Omni Topic. Send missing formulas, grain, joins, freshness or security requirements to DMA with source references and independent expected cases. Continue layout/brand work while that request is pending.
 4. Choose the concrete native build route from [Omni build and export](../../omni-bi-engineer/references/omni-build-export.md). Check real side effects and current authorization. An instruction to prepare a candidate does not authorize an operation that publishes a new dashboard immediately.
 5. Read back the actual draft/content and export the target in matched states. Run independent QA. Maintain a difference ledger: preserved behavior, proposed improvement, accepted difference, defect, unsupported requirement, or untested behavior.

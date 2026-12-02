@@ -75,10 +75,74 @@ class MigrationGateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'migration_treatment_selection_required'):
             P.stage_require(self.root, 'options')
         P.select_migration_treatment(self.root, 'preserve')
+        self.assertIn('brief', P.stage_status(self.root)['completed_stages'])
+        with self.assertRaisesRegex(ValueError, 'guidance_not_recorded:.*migration-fidelity'):
+            P.stage_require(self.root, 'options')
         P.routing_helper('delivery_workflow').record_guidance(self.root, {'id': 'migration-route',
             'loaded_guidance': ['skills/omni-artifact-accelerator/references/migration-fidelity.md']})
+        execution = json.loads((self.root / 'contracts/execution.json').read_text())
+        brand = execution['responsibilities'].pop('brand')
+        self.write('contracts/execution.json', execution)
+        self.assertIn('stale_workflow_context:brief', P.stage_status(self.root)['findings'])
+        execution['responsibilities']['brand'] = brand
+        self.write('contracts/execution.json', execution)
         self.assertEqual(P.stage_status(self.root)['host_checkpoint']['action'], 'prepare_source_baseline')
         self.assertEqual(self.offer()['next_stage'], 'choice')
+
+    def test_preserve_dashboard_checkpoints_follow_confirmed_scope_and_amendment(self):
+        self.setup_route('preserve')
+        scope_path = self.flow.evidence('selected-dashboards', 'Use reports report-b?band=&band=low and report-a.')
+        doc = json.loads((self.root / self.spec_path).read_bytes())
+        doc['dashboard_scope'] = {'source_dashboard_ids':['report-b','report-a'], 'request_evidence':[scope_path]}
+        doc['views'][0]['source_dashboard_id'] = 'report-b'
+        doc['views'].append(dict(doc['views'][0],id='details',source_dashboard_id='report-a'))
+        self.write(self.spec_path, doc)
+        proposed = P.plan(self.root)
+        self.assertEqual(proposed['stage_gates']['host_checkpoint']['action'], 'prepare_source_baseline')
+        self.assertIn('bi-engineer', [row['role'] for row in proposed['roles']])
+        self.assertNotIn('app-engineer', [row['role'] for row in proposed['roles']])
+        with self.assertRaisesRegex(ValueError, 'faithful_migration_requires_source_baseline'):
+            P.routing_helper('stage_gates').concept_preflight(self.root, {'options':[]}, P)
+        offer = self.offer()
+        self.assertEqual(set(offer['choice_bindings']), {'source-baseline'})
+        self.assertEqual(offer['migration_baseline']['dashboard_ids'], ['report-a','report-b'])
+        self.assertEqual(offer['host_checkpoint']['source_dashboard_ids'], ['report-a','report-b'])
+        self.assertEqual(offer['host_checkpoint']['pending_human_decision'], 'source_baseline_confirmation')
+
+        choice = {'stage':'choice','receipt_ref':'original-scope','option_id':'source-baseline'}
+        with P.trusted_stage_provider(self.flow.host):
+            old_binding = offer['choice_bindings']['source-baseline']
+            self.flow.host.grants[P.canonical(old_binding), 'original-scope'] = 'fixture-source-owner'
+            P.stage_record(self.root, choice)
+            plan = P.plan(self.root)
+            held = plan['stage_gates']['host_checkpoint']
+            self.assertEqual(held['action'], 'map_source_dashboard_bindings')
+            self.assertEqual(held['source_dashboard_ids'], ['report-a','report-b'])
+            self.assertEqual(held['selected_option_id'], 'source-baseline')
+            self.assertIsNone(held['pending_human_decision'])
+            self.assertEqual(plan['next_step'], held['guidance'])
+            self.assertFalse(plan['stage_gates']['external_mutations_authorized'])
+
+            (self.root / scope_path).write_text('Only report-b?band=&band=low is in scope now.')
+            stale = P.stage_status(self.root)
+            self.assertEqual(stale['next_stage'], 'options')
+            self.assertNotIn('source_dashboard_ids', stale['host_checkpoint'])
+            self.assertNotIn('choice', stale['completed_stages'])
+            unscoped = {key:value for key,value in doc.items() if key != 'dashboard_scope'}
+            unscoped['views'] = [{key:value for key,value in view.items() if key != 'source_dashboard_id'}
+                                 for view in doc['views']]
+            self.write(self.spec_path, unscoped)
+            with self.assertRaisesRegex(ValueError,'stage_gate_retained_dashboard_scope_required'):
+                self.offer()
+            doc['dashboard_scope']['source_dashboard_ids'] = ['report-b']
+            doc['views'].pop()
+            self.write(self.spec_path, doc)
+            amended = self.offer()
+            self.assertEqual(amended['host_checkpoint']['source_dashboard_ids'], ['report-b'])
+            self.assertEqual(amended['host_checkpoint']['action'], 'confirm_source_baseline')
+            self.assertNotEqual(amended['choice_bindings']['source-baseline'], old_binding)
+            with self.assertRaisesRegex(ValueError,'trusted_choice_unverified'):
+                P.stage_record(self.root,choice)
 
     def test_redesign_requires_source_and_keeps_three_concepts(self):
         self.setup_route('redesign')

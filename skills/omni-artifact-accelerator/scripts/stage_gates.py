@@ -234,8 +234,8 @@ def _workflow_fresh(root, event, P, *, contexts=None, workflow=None, snapshot=No
     try:
         workflow = workflow or P.routing_helper('delivery_workflow')
         action = 'review' if event['stage'] == 'review_carry_forward' else event['stage']
-        check = workflow.phase_check(root, action, _snapshot=snapshot)
         expected = (contexts or {}).get(event['sha256'], event['payload']['workflow_context'])
+        check = workflow.phase_check(root, action, _snapshot=snapshot, _recorded_context=expected)
         # A read-only inspection can still verify upstream events when the only
         # failed phase check is the separately identified working candidate.
         upstream_only = (bool(candidate_drift) and action in STAGES and action != 'design' and snapshot is not None
@@ -708,6 +708,11 @@ def _payload_shape(stage, payload, saved=True):
         if saved:
             expected.add('baseline_sha256')
             _need(_hash(payload.get('baseline_sha256')), 'stage_gate_migration_baseline_required')
+            if 'source_dashboard_ids' in payload:
+                expected.add('source_dashboard_ids')
+                ids = payload['source_dashboard_ids']
+                _need(treatment == 'preserve' and type(ids) is list and 0 < len(ids) <= 1024 and
+                      all(_text(i, 1024) for i in ids) and ids == sorted(set(ids)), 'stage_gate_dashboard_scope_invalid')
     qa = stage == 'review' and payload.get('scope') == 'qa'
     if saved and 'migration_parity' in payload:
         expected.add('migration_parity')
@@ -1077,6 +1082,8 @@ def _report(root, fd, project, required, state, P, provider, *, changed_candidat
     if 'migration_treatment' in project:
         report.update(migration_treatment=project['migration_treatment'], migration_parity='not_assessed',
                       migration_parity_basis=None)
+        if P.is_preserve_dashboard(project):
+            report['dashboard_preservation'] = True
         # Source observations establish parity for one frozen candidate only.
         qa_impact = report['incremental_review']['scopes']['qa']
         qa_impact.update(eligible=False, action='fresh_review')
@@ -1235,6 +1242,8 @@ def _report(root, fd, project, required, state, P, provider, *, changed_candidat
         if 'baseline_sha256' in offer:
             report['migration_baseline'] = dict(offer['evidence']['source_baseline'],
                                                 baseline_sha256=offer['baseline_sha256'])
+            if 'source_dashboard_ids' in offer:
+                report['migration_baseline']['dashboard_ids'] = offer['source_dashboard_ids']
     if 'choice' in report['completed_stages']:
         report['selected_option_id'] = current['choice']['payload']['option_id']
     # A new startup may make a retained prefix stale. Offer its existing journal
@@ -1325,6 +1334,9 @@ def _host_checkpoint(report):
     preserve = report.get('migration_treatment') == 'preserve'
     if preserve:
         actions['options'] = 'prepare_source_baseline'
+    dashboard_preservation = report.get('dashboard_preservation') is True
+    if dashboard_preservation:
+        actions['design'] = 'map_source_dashboard_bindings'
     waiting = (next_stage == 'choice' and report.get('findings') == ['missing_stage:choice']
                and len(report.get('choice_bindings', {})) == (1 if preserve else 3))
     if waiting:
@@ -1344,7 +1356,7 @@ def _host_checkpoint(report):
     else:
         action = actions.get(next_stage, 'complete_stage')
     candidate = report.get('candidate') or {}
-    return {'action': action, 'next_stage': next_stage, 'tail_sha256': report.get('tail_sha256'),
+    checkpoint = {'action': action, 'next_stage': next_stage, 'tail_sha256': report.get('tail_sha256'),
             'completed_stages': list(report.get('completed_stages', ())),
             'selected_option_id': report.get('selected_option_id'),
             'pending_human_decision': (('source_baseline_confirmation' if preserve else 'design_choice') if waiting else
@@ -1352,6 +1364,19 @@ def _host_checkpoint(report):
             'iteration_id': candidate.get('iteration_id'), 'candidate_sha256': report.get('candidate_sha256'),
             'pending_review_scopes': [scope for scope in REVIEW_SCOPES
                                       if candidate and scope not in report.get('reviews', {})]}
+    if dashboard_preservation:
+        checkpoint['migration_treatment'] = 'preserve'
+        messages = {
+            'prepare_source_baseline': 'Pin the latest requested source dashboard IDs, filter states and expected results in one source specification.',
+            'confirm_source_baseline': 'Confirm the exact source dashboards and deviations shown. Keep one target per selected source dashboard.',
+            'map_source_dashboard_bindings': 'Use the confirmed layout and map its tiles, query keys, controls and destinations. Carry the existing source design forward.',
+            'prepare_candidate': 'Prepare one local candidate per selected source dashboard. For a native draft, resolve its designated parent and draft authorization.',
+        }
+        if action in messages:
+            checkpoint['guidance'] = messages[action]
+        if 'dashboard_ids' in report.get('migration_baseline', {}):
+            checkpoint['source_dashboard_ids'] = report['migration_baseline']['dashboard_ids']
+    return checkpoint
 
 
 def inspect(root, *, P=None, provider=None):
@@ -1622,8 +1647,15 @@ def record(root, request, *, P=None, provider=None):
             baseline = None
             if project.get('migration_treatment'):
                 baseline = _migration_baseline(root, fd, project, payload, P)
+                if 'dashboard_ids' not in baseline and any(
+                        event['stage'] == 'options' and 'source_dashboard_ids' in event['payload']
+                        for event in journal['events']):
+                    raise ValueError('stage_gate_retained_dashboard_scope_required')
                 payload['baseline_sha256'] = baseline['baseline_sha256']
                 payload['migration_dependencies'] = baseline['pins']
+                if 'dashboard_ids' in baseline:
+                    _need(P.is_preserve_dashboard(project), 'stage_gate_dashboard_scope_requires_dashboard_preservation')
+                    payload['source_dashboard_ids'] = baseline['dashboard_ids']
             if payload.get('migration_treatment') != 'preserve':
                 payload['options'] = [dict(o, evidence=_pin(fd, o['evidence'], P)) for o in payload['options']]
                 if project.get('workflow_quality_policy') == QUALITY_POLICY:

@@ -108,6 +108,8 @@ artifact interview. Changes in definitions or data context reopen affected claim
 
 ## D. Interview for the artifact using the analytical findings
 
+For a dashboard-only preservation request, the product owner and parity owner recover the source layout, chart types, filters, drills, audience and access states from the captured artifact. Ask about missing source evidence, authorized adaptations or an ambiguous target behavior. Carry those answers into the single source specification at E. The creative interview below applies to new experience decisions.
+
 **Owner:** product owner, with designer and branding consultation. Explain the
 supported insights and questions, then ask a concise batch about audience tasks,
 desired product/surface, experience ambition, first/repeat use, devices, branding,

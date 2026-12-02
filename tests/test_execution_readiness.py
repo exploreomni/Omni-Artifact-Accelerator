@@ -47,6 +47,50 @@ class ReadinessTests(unittest.TestCase):
             self.request['loaded_guidance'] = self.all_guidance()
         return W.start(self.root, self.request)
 
+    def test_preserved_dashboard_uses_source_parity_through_phase_and_final_review(self):
+        self.root = self.root.parent / 'preserve'
+        P.init(self.root, 'Source reporting', 'migration', 'dashboard', migration_treatment='preserve')
+        self.write('inputs/request.txt', 'Preserve the source dashboard layout and interactions.')
+        self.write('evidence/request-review.txt', 'Synthetic review of the original scope.')
+        owners=self.execution['responsibilities']
+        for name in ('brand','design_systems','creative_review'):
+            del owners[name]
+        owners['experience']['role']='artifact-translator'
+        owners['engineering']['role']='bi-engineer'
+        owners['storytelling']['role']='data-analyst'
+        self.execution['request_review'].update(brief_sha256=P.digest((self.root/'inputs/request.txt').read_bytes()),
+                    requirement_ids=[r['id'] for r in P.intent_helper().check(self.root)['requirements']])
+        self.write('contracts/execution.json',self.execution)
+        self.request['loaded_guidance']=['skills/omni-'+role+'/SKILL.md' for role in (
+            'artifact-accelerator','artifact-translator','product-owner','bi-engineer','data-analyst','qa-analyst')]
+        fidelity='skills/omni-artifact-accelerator/references/migration-fidelity.md'
+        self.request['loaded_guidance'].append(fidelity)
+        with mock.patch.object(W,'git_identity',return_value={'head':None,'status':None}):
+            run=self.start()
+        snapshot=W.phase_snapshot(self.root)
+        for phase in ('brief','options','candidate'):
+            with self.subTest(phase=phase):
+                result=W.phase_check(self.root,phase,_snapshot=snapshot)
+                self.assertEqual(result['status'],'ready',result['findings'])
+                self.assertIn(fidelity,result['context']['guidance'])
+                self.assertEqual(result['context']['responsibilities']['experience']['role'],'artifact-translator')
+        check=W.inspect_run(self.root,{'run':run['path'],'execution':'contracts/execution.json'})
+        self.assertEqual('incomplete',check['status'])  # The actual source and candidate stages have not run.
+        self.assertFalse(any('creative' in f or 'guidance_not_recorded' in f for f in check['findings']),check['findings'])
+        del snapshot['loaded'][fidelity]
+        self.assertIn('guidance_not_recorded:'+fidelity,W.phase_check(self.root,'options',_snapshot=snapshot)['findings'])
+        owners=snapshot['execution']['responsibilities']
+        owners['verification']['worker']=owners['engineering']['worker']
+        self.assertIn('independent_verification_not_assigned',W.phase_check(self.root,'candidate',_snapshot=snapshot)['findings'])
+        owners['experience']['mode']='not_required'
+        self.assertIn('required_responsibility_omitted:experience',W.phase_check(self.root,'brief',_snapshot=snapshot)['findings'])
+        for mode,treatment,surfaces in [('migration','redesign',['dashboard']),('net-new',None,['dashboard']),
+                                        ('migration','preserve',['app','dashboard'])]:
+            project={**P.load_project(self.root)[1],'mode':mode,'migration_treatment':treatment,'surfaces':surfaces}
+            with self.subTest(route=(mode,treatment,surfaces)),mock.patch.object(W.P,'load_project',return_value=(self.root,project)):
+                found=W.phase_check(self.root,'options',_snapshot=snapshot)['findings']
+                self.assertIn('responsibility_missing:creative_review',found)
+
     def test_startup_required_before_first_work_and_context_is_automatically_bound(self):
         with self.assertRaisesRegex(ValueError, 'workflow_startup_missing'):
             W.require_phase(self.root, 'access')

@@ -1,6 +1,18 @@
 # Omni native build, readback and export
 
-Official sources checked 2026-10-21; tenant exercise not performed. Use this with the [connected migration workflow](../../omni-artifact-accelerator/references/connected-visual-migration.md). Discover actual schemas and enabled tools at execution time. Documentation does not establish which tools the current host has connected.
+Use this with the [connected migration workflow](../../omni-artifact-accelerator/references/connected-visual-migration.md). Confirm the selected operation in the installed CLI or connected MCP tool. Its availability on a given tenant requires a separate check.
+
+## Resolve the dashboard draft destination
+
+For each migrated dashboard, match the source dashboard ID to its intended Omni destination. An approved Topic, model branch or folder identifies where content belongs. Editing a native draft also needs a **parent document ID**. Reuse the destination decision in the engagement when one exists.
+
+| Destination | How to proceed on a draft-only request |
+| --- | --- |
+| Existing parent and matching active draft | List the drafts **on that parent**. Verify the draft ID, branch, workbook model and freshness. Read the named draft, prepare the owned changes and apply the authorized patch to `/api/v2/documents/{documentId}/draft/{draftId}`. The included helper supports this route. [List drafts](https://docs.omni.co/api/documents/list-document-drafts) · [Edit named draft](https://docs.omni.co/api/documents-v2/patch-draft) |
+| Existing parent, no draft for the intended workspace | A qualified operator or transport can make the reviewed first patch with `PATCH /api/v2/documents/{documentId}/draft` (`documents v2-patch-draft`). Include the intended `branchId` in the body for a branch draft. Omitting it targets the main draft. Capture the returned `draftIdentifier`, list and read it back, then continue with the named-draft helper. On a conflict, reconcile drafts on the same parent and branch before another write. [Create and patch a draft](https://docs.omni.co/api/documents-v2/create-draft-and-patch-document) · [Read draft](https://docs.omni.co/api/documents-v2/get-draft-state) |
+| Destination undecided or a brand-new document required | Ask which existing parent to use. If the user needs a new document, explain that `POST /api/v2/documents` publishes its initial state even when the content is empty. Ask separately about that specific published shell, model, intended folder and visibility. A subsequent draft can hold the migrated content. While the destination is unresolved, prepare the source-matched layout, queries, controls and reviewed payload locally. [Create and publish a document](https://docs.omni.co/api/documents-v2/create-document) |
+
+Use the published schema, command help and readback from the designated parent for payload examples. If the parent is inaccessible, report the exact operation and missing access. An inaccessible parent or missing draft ID gives no evidence about other dashboards. Using an unrelated document or creating a sample artifact to infer the schema would broaden the request.
 
 ## Select the transport
 
@@ -19,7 +31,7 @@ If an existing target has a shared draft and the available tools cannot reliably
 1. Verify tenant, principal, model, destination and authorization. Inspect an existing target's current published state and draft, including other editors' changes. Save a recoverable before-state with exact IDs. Choose a dedicated development target when that matches the requested work.
 2. Freeze the source-to-field/query crosswalk. Validate source and target rows independently before styling. Use a stable source placement → target tile identifier map; names alone are unsafe identities.
 3. Inspect the current command help and request schema. Draft a request containing only selected tiles, queries, containers/layout, controls and theme references. Use request files, not shell interpolation of source strings. Do not embed secrets or customer rows in reusable scripts.
-4. For an existing target, use the appropriate draft mutation. For a new target, inspect creation/publication semantics before execution and honor the granted destination and visibility. No assumed dry-run, idempotency key, rollback or compare-and-swap guarantee.
+4. Use the route in the destination table. Record the exact document/draft IDs and the principal and model for readback. Confirm any dry-run, idempotency, rollback or compare-and-swap support before relying on it.
 5. Preserve unrelated content and shared draft changes. Reconcile a conflict or uncertain outcome by reading state before retry. Match retained identifiers/content hashes to avoid creating duplicates after a timeout. Never use delete-by-name cleanup.
 6. Retain the actual response and native readback. Check fields, query IDs, controls/listeners, layout, formatting and source mapping. Feed current native validation errors to the responsible owner; do not silently drop unsupported payload properties.
 7. Export the exact candidate, compare, and only then execute separately required publication. Reread the published content; a write response alone is not the entire verification.

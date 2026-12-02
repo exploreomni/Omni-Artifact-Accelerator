@@ -241,6 +241,43 @@ class ExperienceEvidenceTests(unittest.TestCase):
         source['deviations'][0]['disposition'] = 'omit'
         validate()
 
+    def test_one_for_one_dashboards_share_tabs_only_within_the_selected_document(self):
+        spec = specimen(['dashboard'])
+        design, baseline = migration_design('preserve')
+        baseline['dashboard_ids'] = ['east', 'west']
+        baseline['views'] = [{'id': ident, 'source_dashboard_id': source, 'controls': []}
+                             for ident, source in [('overview', 'east'), ('detail', 'east'), ('summary', 'west')]]
+        baseline['control_ids'] = []
+        ids = ['overview', 'detail', 'summary']
+        behavior = {key: design['destinations'][0][key] for key in P.experience_helper().DESTINATION_FIELDS}
+        design['destinations'] = [
+            {**behavior, 'id': view['id'], 'document_key': 'target-' + view['source_dashboard_id'], 'journey_id': 'inspect'}
+            for view in baseline['views']]
+        design['journeys'][0]['destination_ids'] = ids
+        handoff = design['experience_handoff']
+        handoff['view_coverage'] = [{'view_id': ident, 'destination_ids': [ident]} for ident in ids]
+        handoff['control_coverage'] = []
+        handoff['quality_coverage'][0]['destination_ids'] = ids
+
+        def check(candidate):
+            self.write('contracts/design.json', candidate)
+            return N.validate_handoff(self.root, 'contracts/design.json', spec, P, source_baseline=baseline)
+
+        self.assertEqual(check(design)['metadata']['destination_ids'], sorted(ids))
+        for index, key in ((1, 'extra-copy'), (2, 'target-east')):
+            changed = copy.deepcopy(design)
+            changed['destinations'][index]['document_key'] = key
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'migration_dashboard_one_to_one'):
+                check(changed)
+        changed = copy.deepcopy(design)
+        changed['destinations'].append(dict(changed['destinations'][0], id='extra'))
+        with self.assertRaisesRegex(ValueError, 'migration_unmapped_dashboard_destination'):
+            check(changed)
+        changed = copy.deepcopy(design)
+        changed['experience_handoff']['quality_coverage'] = []
+        with self.assertRaises(ValueError):
+            check(changed)
+
     def test_redesign_rechecks_the_source_scope_of_the_chosen_concept(self):
         detailed, source = migration_design('redesign')
         c = concept()

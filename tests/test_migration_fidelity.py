@@ -1,5 +1,6 @@
 """Offline Domo Pro-code control preservation and redesign scenarios."""
 import copy
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -69,6 +70,44 @@ class MigrationFidelity(unittest.TestCase):
         self.assertEqual(len(result['cases']), 5)
         self.assertFalse(result['native_verified'])
         self.assertEqual(self.base['baseline_sha256'], M.baseline(self.root, 'base.json')['baseline_sha256'])
+
+    def test_dashboard_scope_pins_original_blank_and_repeated_filters(self):
+        request = 'source-request.txt'
+        raw = b'/dashboards/route-2?area=&area=west&area=west\r\n/dashboards/route-1?date=\r\n'
+        (self.root / request).write_bytes(raw)
+        self.source['dashboard_scope'] = {'source_dashboard_ids':['route-2','route-1'], 'request_evidence':[request]}
+        self.source['views'][0]['source_dashboard_id'] = 'route-2'
+        self.source['views'].append(dict(self.source['views'][0],id='detail',source_dashboard_id='route-1', controls=[]))
+        self.source['cases'][1]['state']['dealer'] = ['', 'west', 'west']
+        self.prepare()
+        self.assertEqual(self.base['dashboard_ids'], ['route-1','route-2'])
+        pin = next(pin for pin in self.base['pins'] if pin['path'] == request)
+        self.assertEqual(pin, {'path':request,'sha256':hashlib.sha256(raw).hexdigest(),'bytes':len(raw)})
+        self.assertEqual(self.compare()['status'],'matched')
+        self.target['cases'][1]['state']['dealer'] = ['west']
+        self.assertEqual(self.compare()['findings'], [{'kind':'case_mismatch','id':'dealer_only','fields':['state']}])
+        original = self.base['baseline_sha256']
+        for normalized in (raw.replace(b'area=&',b''), raw.replace(b'west&area=west',b'west')):
+            with self.subTest(normalized=normalized):
+                (self.root / request).write_bytes(normalized)
+                self.assertNotEqual(M.baseline(self.root,'base.json')['baseline_sha256'], original)
+                with self.assertRaisesRegex(ValueError,'stale_source'):
+                    self.compare()
+
+    def test_scoped_dashboard_inventory_excludes_other_sources_and_covers_all_selected_sources(self):
+        self.source['dashboard_scope'] = {'source_dashboard_ids':['route-1','route-2'],
+                                          'request_evidence':[self.source_file]}
+        self.source['views'][0]['source_dashboard_id'] = 'route-1'
+        for source_id, reason in [(None,'view_outside_dashboard_scope'),('route-other','view_outside_dashboard_scope'),
+                                  ('route-1','source_dashboard_without_view')]:
+            with self.subTest(source_id=source_id):
+                second = dict(self.source['views'][0], id='detail',source_dashboard_id=source_id)
+                if source_id is None:
+                    del second['source_dashboard_id']
+                self.source['views'][1:] = [second]
+                self.write('base.json',self.source)
+                with self.assertRaisesRegex(ValueError,reason):
+                    M.baseline(self.root,'base.json')
 
     def test_dropped_control_and_case_remain_partial_despite_identical_default(self):
         self.target['controls'].pop(1)

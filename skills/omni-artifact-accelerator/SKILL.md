@@ -7,6 +7,8 @@ description: Orchestrate Omni dashboard, native App and Reports Beta design, ana
 
 Begin a new engagement with [work intent](references/work-intent.md). Ask migration or net-new, then preservation or redesign if needed. Preserve a named source in one spec, and carry its controls into implementation and QA. Three concepts apply to net-new or explicit redesign. A saved route or clear original request answers its question.
 
+For [one-for-one dashboards](references/work-intent.md#one-for-one-dashboards), rebuild the checklist from the latest requested IDs. The design handoff maps the confirmed source to target bindings. Prepare one local candidate per selected dashboard while resolving its native draft destination.
+
 Use the [Windows preview entry](references/engagement-entry.md#windows-preview) when running under native Windows Python. Other platforms use their existing entry.
 
 Before the first native action, follow [Omni connection setup](references/omni-cli-setup.md). Honor an existing route choice. Otherwise discover the host’s Omni MCP tools for the next operation, then check for an existing Omni CLI if needed. Either connection can be sufficient. When neither is available, offer MCP setup, permission-based CLI installation or offline work.
@@ -50,7 +52,7 @@ For every new engagement, including migration and enhancement modes, follow the 
 data and user access → B analyze and qualify queries → C create a traceable,
 refresh-safe narrative → D interview for the artifact → E obtain the user's confirmation
 of one source specification for preservation or selection among three viable concepts for
-redesign or net-new work, then resolve detailed design → F
+redesign or net-new work, then resolve the source mapping or selected design → F
 implement and obtain security, UI/UX, product-owner and independent QA feedback on
 every iteration**. This ordering supersedes generic direct-design shortcuts below.
 Retain supplied preferences early, but do not begin product design before A–C.

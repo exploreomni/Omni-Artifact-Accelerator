@@ -508,7 +508,7 @@ def _capability(value, fields, label):
     return True
 
 
-def _migration_destinations(handoff, baseline, destination_ids):
+def _migration_destinations(handoff, baseline, destination_ids, document_keys=None):
     views = {v['id']: v for v in baseline['views']}
     coverage = handoff['view_coverage']
     _need(type(coverage) is list and len(coverage) == len(views), 'migration_view_coverage_incomplete')
@@ -520,6 +520,15 @@ def _migration_destinations(handoff, baseline, destination_ids):
         _ids(row['destination_ids'], 'migration_view_destinations')
         targets[ident] = set(row['destination_ids'])
         _need(targets[ident] <= destination_ids, 'migration_view_target_unknown')
+
+    if document_keys is not None:
+        _need(set().union(*targets.values()) == destination_ids, 'migration_unmapped_dashboard_destination')
+        documents = {}
+        for view_id, ids in targets.items():
+            source_id = views[view_id]['source_dashboard_id']
+            documents.setdefault(source_id, set()).update(document_keys[ident] for ident in ids)
+        _need(all(len(keys) == 1 for keys in documents.values()) and
+              len(set(document_keys.values())) == len(baseline['dashboard_ids']), 'migration_dashboard_one_to_one')
 
     required = _retained_controls(baseline)
     rows = handoff['control_coverage']
@@ -585,6 +594,10 @@ def validate_handoff(root, design_path, spec, P, *, source_baseline=None):
     _need(type(destinations) is list and 0 < len(destinations) <= 32, 'handoff_destinations_required')
     required = {'id', 'purpose', 'focal_content', 'primary_action', 'evidence', 'drill', 'return',
                 'composition', 'typography', 'chart_anatomy', 'controls', 'responsive', 'state_ownership', 'journey_id'}
+    scoped_dashboards = preserve and spec['surfaces'] == ['dashboard'] and 'dashboard_ids' in source_baseline
+    if scoped_dashboards:
+        # The confirmed source already specifies layout and chart appearance.
+        required = {'id', 'document_key', 'journey_id', *P.experience_helper().DESTINATION_FIELDS}
     ids, capabilities, surface_by_id = [], {'imagery': set(), 'motion': set()}, {}
     for destination in destinations:
         # Existing destination rows remain canonical and may retain additional
@@ -596,13 +609,14 @@ def validate_handoff(root, design_path, spec, P, *, source_baseline=None):
         destination_surface = destination.get('surface', surface)
         _need(type(destination_surface) is str and destination_surface in spec['surfaces'], 'destination_surface_required')
         surface_by_id[destination['id']] = destination_surface
-        chart = destination['chart_anatomy']
-        if type(chart) is dict and chart.get('applicable') is True:
-            _fields(chart, {'applicable', 'details'}, label='chart_anatomy')
-            _need(_text(chart['details']), 'chart_anatomy_details_required')
-        else:
-            _need(type(chart) is dict and chart.get('applicable') is False, 'chart_applicability_required')
-            _capability(chart, (), 'chart_anatomy')
+        if 'chart_anatomy' in destination:
+            chart = destination['chart_anatomy']
+            if type(chart) is dict and chart.get('applicable') is True:
+                _fields(chart, {'applicable', 'details'}, label='chart_anatomy')
+                _need(_text(chart['details']), 'chart_anatomy_details_required')
+            else:
+                _need(type(chart) is dict and chart.get('applicable') is False, 'chart_applicability_required')
+                _capability(chart, (), 'chart_anatomy')
         for name, fields in {'imagery': ('role', 'placement', 'crop', 'alternative_text', 'fallback', 'narrow'),
                              'motion': ('trigger', 'purpose', 'continuity', 'interruption', 'reduced_motion')}.items():
             if name in destination:
@@ -610,7 +624,8 @@ def validate_handoff(root, design_path, spec, P, *, source_baseline=None):
                     capabilities[name].add(destination_surface)
     _need(set(surface_by_id.values()) == set(spec['surfaces']), 'handoff_surface_coverage_required')
     if source_baseline is not None:
-        _migration_destinations(handoff, source_baseline, set(ids))
+        document_keys = {d['id']: d['document_key'] for d in destinations} if scoped_dashboards else None
+        _migration_destinations(handoff, source_baseline, set(ids), document_keys)
     if treatments:
         _coverage(handoff['treatment_coverage'], treatments, True, ids)
         for row in handoff['treatment_coverage']:

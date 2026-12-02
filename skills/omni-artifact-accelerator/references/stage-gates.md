@@ -75,8 +75,8 @@ work**. This is cumulative phase-scoped readiness, not the full final run check:
 | --- | --- |
 | A | Current startup, original request and semantics owner. |
 | B–C | Analyst/BI guidance; C also requires storytelling ownership. |
-| D | Product owner, experience and branding ownership; guided discovery. |
-| E | Design systems, independent creative-review and QA ownership; relevant craft curriculum and concept evidence. |
+| D | Product owner and experience owner. For dashboard preservation, recover decisions from the source. New and redesigned products also require brand ownership and guided discovery. |
+| E | For dashboard preservation, the fidelity owner maps the confirmed source and independent QA checks parity. New and redesigned products require design systems, independent creative review, QA and concept evidence. |
 | F and release preparation | Engineering and original-request coverage, plus current selected handoff and candidate-bound review obligations. |
 
 Selected motion/spatial capabilities add only their applicable specialist scope

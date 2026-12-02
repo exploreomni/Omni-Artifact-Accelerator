@@ -105,7 +105,9 @@ invalidate earlier reviews; inline/self-review and unknown evidence cannot be
 independent approval. `reviews_complete` is not native validation or authority
 to publish, merge or accept a migration.
 
-For substantial product-enabled work, keep PO product-fit recommendations separate
+For a dashboard-only preservation, assign source layout and interaction parity inline to the experience owner. An independent worker verifies the candidate against the confirmed source, including filters, drills and access. Dispatch a separate creative task when the agreed scope calls for one.
+
+For substantial new designs or redesigns, keep PO product-fit recommendations separate
 from creative and correctness findings. The creative reviewer is a different actual
 worker from both engineering and the originating designer; a suitable independent
 worker may cover creative and QA disciplines separately. Record missing observations

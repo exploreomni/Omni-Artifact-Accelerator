@@ -548,7 +548,13 @@ def phase_snapshot(root):
             'execution': execution, 'state': P.intent_helper().check(root)}
 
 
-def phase_check(root, action, _snapshot=None):
+def responsibility_roles(name, preserve_dashboard):
+    if preserve_dashboard and name == 'experience':
+        return ROLE_OWNERS[name] | {'artifact-translator', 'bi-engineer', 'qa-analyst'}
+    return ROLE_OWNERS[name]
+
+
+def phase_check(root, action, _snapshot=None, *, _recorded_context=None):
     """Phase-local structural check; deliberately never calls stage-status/run-check."""
     root, project = P.load_project(root)
     action = {'choose': 'choice', 'build': 'candidate'}.get(action, action)
@@ -571,28 +577,42 @@ def phase_check(root, action, _snapshot=None):
         need(type(owners) is dict and set(owners) <= RESPONSIBILITIES | PRODUCT_RESPONSIBILITIES,
              'invalid responsibility inventory')
         phase = PHASES.index(action)
+        prefix = 'skills/' if 'skills/omni-artifact-accelerator/SKILL.md' in run['package_files'] else ''
+        preserve_dashboard = P.is_preserve_dashboard(project)
+        if preserve_dashboard and action == 'brief' and _recorded_context is not None:
+            # D may have been completed before the user chose how to migrate.
+            # Revalidate its original requirements against today's pins and owners.
+            # New checkpoints and source confirmation at E use the selected route.
+            recorded_guidance = _recorded_context['guidance']
+            if (prefix + 'omni-product-owner/references/visual-experience-discovery.md' in recorded_guidance
+                    and prefix + 'omni-artifact-accelerator/references/migration-fidelity.md' not in recorded_guidance):
+                preserve_dashboard = False
         required = {'semantics'}
+        optional = set()
         if phase >= PHASES.index('narrative'):
             required.add('storytelling')
         if phase >= PHASES.index('brief'):
-            required.update({'product_intent', 'experience', 'brand'})
+            required.update({'product_intent', 'experience'})
+            (optional if preserve_dashboard else required).add('brand')
         if phase >= PHASES.index('options'):
-            required.update({'design_systems', 'creative_review', 'verification'})
+            required.add('verification')
+            (optional if preserve_dashboard else required).update({'design_systems', 'creative_review'})
         if phase >= PHASES.index('candidate'):
             required.add('engineering')
         used = {}
-        prefix = 'skills/' if 'skills/omni-artifact-accelerator/SKILL.md' in run['package_files'] else ''
         guidance = {prefix + 'omni-artifact-accelerator/SKILL.md'}
-        for name in sorted(required):
+        for name in sorted(required | (optional & owners.keys())):
             value = owners.get(name)
             if value is None:
                 findings.append('responsibility_missing:' + name)
                 continue
             need(type(value) is dict and set(value) == {'role', 'worker', 'mode', 'rationale'}
-                 and value['role'] in ROLE_OWNERS[name] and
+                 and value['role'] in responsibility_roles(name, preserve_dashboard) and
                  value['mode'] in {'inline', 'delegated', 'not_required'}, 'invalid responsibility:' + name)
             text(value['rationale'])
             if value['mode'] == 'not_required':
+                if name in optional:
+                    continue
                 findings.append('required_responsibility_omitted:' + name)
             else:
                 text(value['worker'])
@@ -600,18 +620,20 @@ def phase_check(root, action, _snapshot=None):
             guidance.add(prefix + 'omni-' + value['role'] + '/SKILL.md')
         if phase >= PHASES.index('analysis'):
             guidance.update(prefix + 'omni-' + r + '/SKILL.md' for r in ('data-analyst', 'bi-engineer'))
-        if phase >= PHASES.index('brief'):
+        if phase >= PHASES.index('brief') and not preserve_dashboard:
             guidance.add(prefix + 'omni-product-owner/references/visual-experience-discovery.md')
+        fidelity_phase = 'brief' if preserve_dashboard else 'options'
+        if project.get('migration_treatment') in P.TREATMENTS and phase >= PHASES.index(fidelity_phase):
+            guidance.add(prefix + 'omni-artifact-accelerator/references/migration-fidelity.md')
+            guidance.add(prefix + 'omni-artifact-translator/SKILL.md')
         if phase >= PHASES.index('options'):
-            references = ['experience-brief', 'visual-craft', 'experience-curriculum']
-            if project.get('migration_treatment') != 'preserve':
-                references.append('ideation-playbook')
-            if project.get('migration_treatment') in P.TREATMENTS:
-                guidance.add(prefix + 'omni-artifact-accelerator/references/migration-fidelity.md')
-                guidance.add(prefix + 'omni-artifact-translator/SKILL.md')
-            guidance.update(prefix + 'omni-design-systems/references/' + p + '.md' for p in references)
-            guidance.add(prefix + 'omni-design-systems/SKILL.md')
-            creative = owners.get('creative_review', {}).get('worker')
+            if not preserve_dashboard:
+                references = ['experience-brief', 'visual-craft', 'experience-curriculum']
+                if project.get('migration_treatment') != 'preserve':
+                    references.append('ideation-playbook')
+                guidance.update(prefix + 'omni-design-systems/references/' + p + '.md' for p in references)
+                guidance.add(prefix + 'omni-design-systems/SKILL.md')
+            creative = used.get('creative_review', {}).get('worker')
             if creative and creative in {owners.get('experience', {}).get('worker'), owners.get('engineering', {}).get('worker')}:
                 findings.append('independent_creative_review_not_assigned')
         if phase >= PHASES.index('candidate'):
@@ -776,15 +798,18 @@ def inspect_run(root, request):
     if source_manifest(source_root()) != run['package_files'] or str(source_root()) != run['package_root']:
         findings.append('package_changed_since_start')
     responsibilities = execution['responsibilities']
-    need(type(responsibilities) is dict and RESPONSIBILITIES <= set(responsibilities)
+    preserve_dashboard = P.is_preserve_dashboard(project)
+    base_required = RESPONSIBILITIES - {'brand', 'design_systems'} if preserve_dashboard else RESPONSIBILITIES
+    need(type(responsibilities) is dict and base_required <= set(responsibilities)
          and set(responsibilities) <= RESPONSIBILITIES | PRODUCT_RESPONSIBILITIES, 'named responsibilities required')
     for name, value in responsibilities.items():
         need(type(value) is dict and set(value) == {'role', 'worker', 'mode', 'rationale'}, 'invalid responsibility')
-        need(value['role'] in ROLE_OWNERS[name], 'role does not own this responsibility')
+        need(value['role'] in responsibility_roles(name, preserve_dashboard), 'role does not own this responsibility')
         need(value['mode'] in {'inline', 'delegated', 'not_required'}, 'invalid responsibility mode')
         text(value['rationale'])
         if value['mode'] == 'not_required':
-            need(name in {'design_systems', 'storytelling'}, 'core responsibility cannot be omitted')
+            optional = {'design_systems', 'storytelling'} | ({'brand', 'creative_review'} if preserve_dashboard else set())
+            need(name in optional, 'core responsibility cannot be omitted')
         else:
             text(value['worker'])
             prefix = 'skills/' if 'skills/omni-artifact-accelerator/SKILL.md' in run['package_files'] else ''
@@ -825,12 +850,14 @@ def inspect_run(root, request):
     if product['discovery'] == 'material_questions_open':
         findings.append('product_material_questions_open')
     if product['enabled'] and product['scope'] != 'focused_repair':
-        if source_inventory['status'] == 'not_assessed':
+        if not preserve_dashboard and source_inventory['status'] == 'not_assessed':
             findings.append('source_capability_inventory_missing')
-        for name in PRODUCT_RESPONSIBILITIES - set(responsibilities):
+        product_required = {'product_intent'} if preserve_dashboard else PRODUCT_RESPONSIBILITIES
+        for name in product_required - set(responsibilities):
             findings.append('product_responsibility_missing:' + name)
         creative = responsibilities.get('creative_review', {})
-        if creative.get('worker') in {responsibilities['experience']['worker'], responsibilities['engineering']['worker']}:
+        if creative.get('mode') in {'inline','delegated'} and creative['worker'] in {
+                responsibilities['experience']['worker'], responsibilities['engineering']['worker']}:
             findings.append('independent_creative_review_not_assigned')
     coverage = P.experience_check(root)
     if coverage['status'] != 'ready_for_review':

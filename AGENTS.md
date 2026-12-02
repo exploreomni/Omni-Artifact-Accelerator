@@ -4,6 +4,8 @@ When someone points you at this checkout to get started, read [the orchestrator]
 
 For a new artifact engagement, ask **“Are you migrating an existing artifact or building something new in Omni?”** Use an explicit answer from the request. For migration, confirm **preserve** or **redesign**. A 1:1 request selects preserve. Carry the route through the [migration and net-new workflow](skills/omni-artifact-accelerator/references/work-intent.md). Resume saved work and focused repairs from their existing decisions.
 
+For a one-for-one dashboard migration, pin the dashboard IDs from the user's latest scope correction and replace stale checklist items. Each selected source gets one target. Follow [source mapping and draft destinations](skills/omni-artifact-accelerator/references/work-intent.md#one-for-one-dashboards).
+
 For native Windows Python, use the [Windows preview setup](docs/windows-setup.md) before initializing or resuming. Keep local workflow readiness separate from Omni connectivity. When a required operation is blocked, retain the brief and offer supported discovery or recovery. A working CLI or MCP connection does not authorize an alternate build or publication.
 
 When the host is Cursor, the [Cursor entry guide](skills/omni-artifact-accelerator/references/cursor-entry.md) explains checkout discovery and rule conflicts. A saved migration decision still governs the first design handoff.
@@ -37,7 +39,7 @@ and preserve older records rather than rewriting its history.
 
 For artifact work, obey the [executable A–F gates](skills/omni-artifact-accelerator/references/stage-gates.md).
 Inspect stage status before dispatch; never code a new product before the actual
-user confirms the source specification for preservation or selects one of three concepts for net-new or redesign, and detailed design is resolved. Use
+user confirms the source specification for preservation or selects one of three concepts for net-new or redesign. For a preserved dashboard resolve source-to-target bindings. For a new or redesigned product resolve the selected design. Use
 guarded assembly/freeze and candidate-bound reviews. A blocked gate is not permission
 to switch to raw shell/file/API authoring, change mode, delete policy or synthesize
 an approval. For ordinary chat, explicitly configure the conversation-evidence

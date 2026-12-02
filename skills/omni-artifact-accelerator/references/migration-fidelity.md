@@ -25,6 +25,12 @@ python3 -I -S -B skills/omni-artifact-accelerator/scripts/migration_fidelity.py 
 
 The command prints the views, controls, cases, exceptions, `baseline_sha256`, and the exact file pins. Revisions to any referenced source or decision evidence change the baseline identity.
 
+## One-for-one document scope
+
+For a request naming source dashboards to reproduce individually, include `"dashboard_scope":{"source_dashboard_ids":["east","west"],"request_evidence":["inputs/latest-request.txt"]}` in the baseline. Use actual stable source IDs as strings. Give every view its `source_dashboard_id`. The gate checks that every selected dashboard has views, and pins the original request along with source evidence. Keep complete supplied filter URLs and state evidence private.
+
+In the selected design, give each destination an `id`, `journey_id` and `document_key` identifying its local target document. Multiple tabs can share that key. Record the existing purpose, primary action, evidence, drill, return and responsive behavior from the source. The existing `view_coverage` maps each source view to destinations. Every destination must be mapped and each selected source must correspond to exactly one distinct document. The pinned source supplies the presentation. Retain explicit treatment, quality, control, journey and QA obligations. This mapping confers no native write authority.
+
 ## Compare the frozen candidate
 
 After candidate freeze, create a separate observations JSON with `schema_version: 1`, the reviewed `baseline_sha256`, the frozen `candidate_sha256`, `controls` and `cases`. Use the candidate digest reported by the stage journal. Each observed control contains its source `id`, a distinct actual `target_locator` and target `evidence` paths. For a repeated control, list each actually observed source view in `source_views`, retaining its corresponding target location in the evidence. Each case contains its source case `id`, `persona`, observed `state`, observed `outputs`, the matching `context` when specified, and target `evidence` paths. Translate native locators to the baseline IDs, preserve the mapping in target evidence, and retain the actual native values. Record how the two principals and query states correspond. A missing observation stays absent.

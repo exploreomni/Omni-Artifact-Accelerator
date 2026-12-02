@@ -77,7 +77,7 @@ def _baseline(fd, path):
     evidence = Evidence(fd)
     source = evidence.capture(path, document=True)
     fields(source, ('schema_version', 'source_evidence', 'views', 'controls', 'cases', 'deviations'),
-           ('no_controls_evidence', 'unresolved'))
+           ('no_controls_evidence', 'unresolved', 'dashboard_scope'))
     need(type(source['schema_version']) is int and source['schema_version'] == 1, 'source_version')
     evidence.references(source['source_evidence'])
     controls = rows(source['controls'])
@@ -87,13 +87,27 @@ def _baseline(fd, path):
     unresolved = rows(source.get('unresolved', []))
     need(bool(cases) or bool(unresolved), 'source_cases_required')
     need(bool(views), 'source_views_required')
+    dashboard_ids = None
+    if 'dashboard_scope' in source:
+        scope = source['dashboard_scope']
+        fields(scope, ('source_dashboard_ids', 'request_evidence'))
+        dashboard_ids = names(scope['source_dashboard_ids'])
+        evidence.references(scope['request_evidence'])
+        need(path not in scope['request_evidence'], 'self_referential_evidence')
     components, visible_controls = set(), set()
     for view in views.values():
-        fields(view, ('id', 'title', 'layout', 'components', 'controls', 'evidence'))
+        fields(view, ('id', 'title', 'layout', 'components', 'controls', 'evidence'),
+               ('source_dashboard_id',) if dashboard_ids is not None else ())
+        if dashboard_ids is not None:
+            need(G._text(view.get('source_dashboard_id'), 1024) and
+                 view['source_dashboard_id'] in dashboard_ids, 'view_outside_dashboard_scope')
         need(G._text(view['title']) and G._text(view['layout']), 'source_view_description')
         components.update(names(view['components']))
         visible_controls.update(names(view['controls'], empty=True))
         evidence.references(view['evidence'])
+    if dashboard_ids is not None:
+        need({view['source_dashboard_id'] for view in views.values()} == dashboard_ids,
+             'source_dashboard_without_view')
     need(visible_controls == controls.keys(), 'source_view_controls')
     if not controls and not unresolved:
         evidence.references(source.get('no_controls_evidence'))
@@ -140,6 +154,7 @@ def _baseline(fd, path):
     need(path not in refs, 'self_referential_evidence')
     pins = evidence.manifest()
     return {'schema_version': 1, 'baseline_path': path, 'baseline_sha256': P.digest(P.canonical(pins)),
+            **({'dashboard_ids': sorted(dashboard_ids)} if dashboard_ids is not None else {}),
             'pins': pins, 'control_ids': sorted(controls), 'case_ids': sorted(cases),
             'views': source['views'], 'controls': source['controls'], 'cases': source['cases'], 'deviations': source['deviations'],
             'uncovered_components': sorted(components - tested_components),
