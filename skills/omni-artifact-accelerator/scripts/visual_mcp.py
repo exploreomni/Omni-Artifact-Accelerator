@@ -483,9 +483,9 @@ class PowerBICommand(SigmaCommand):
 
 
 class LookerCommand(SigmaCommand):
-    """Fixed source-only Looker capture, with its query grant fixed at startup."""
+    """Run a pinned Looker request with the operation grants selected at startup."""
     def __init__(self, project, executable, request, directory, runner=None,
-                 token_env="LOOKER_ACCESS_TOKEN", allow_query=False):
+                 token_env="LOOKER_ACCESS_TOKEN", allow_query=False, allow_compile=False):
         super().__init__(project, executable, request, directory, runner)
         workflow.need(type(token_env) is str and re.fullmatch(r"LOOKER_[A-Z0-9_]+", token_env),
                       "host.looker_token_variable_required")
@@ -498,6 +498,11 @@ class LookerCommand(SigmaCommand):
             workflow.need(path.is_file(), "host.looker_capture_unavailable")
             self.runtime_pins[path] = workflow.ap.digest(path.read_bytes())
         selected = workflow.load(self.root, request)
+        self.compile_only = bool(selected.get("compilations"))
+        workflow.need(type(allow_compile) is bool and (not self.compile_only or allow_compile),
+                      "host.looker_compile_not_authorized")
+        workflow.need(not (self.compile_only and (selected.get("queries") or selected.get("renders"))),
+                      "host.looker_compile_requires_separate_request")
         workflow.need(not (selected.get("queries") or selected.get("renders")) or allow_query,
                       "host.looker_query_not_authorized")
 
@@ -511,7 +516,9 @@ class LookerCommand(SigmaCommand):
                       "host.looker_token_required")
         args = [self.executable, str(self.script), "capture", "--request", str(request),
                 "--directory", str(self.directory), "--allow-source-read", "--token-stdin"]
-        if self.allow_query:
+        if self.compile_only:
+            args.extend(["--allow-source-compile", "--mcp-compile-checkpoint"])
+        elif self.allow_query:
             args.append("--allow-source-query")
         if resume:
             args.append("--resume")
@@ -528,8 +535,11 @@ class LookerCommand(SigmaCommand):
         saved = Path(value["output"])
         workflow.need(saved.is_absolute() and saved.is_relative_to(self.directory), "host.capture_output_escaped")
         workflow.need(value.get("status") in ("complete", "partial", "blocked"), "host.capture_status_invalid")
-        return {"status": value["status"], "evidence": workflow.pin(self.root, str(saved.relative_to(self.root))),
-                "native_validation": "not_run"}
+        summary = {"status": value["status"], "evidence": workflow.pin(self.root, str(saved.relative_to(self.root))),
+                   "native_validation": "not_run"}
+        if self.compile_only and value.get("progress_stalled") is True:
+            summary["progress_stalled"] = True
+        return summary
 
 
 class HexCommand(SigmaCommand):
@@ -673,12 +683,13 @@ class LookerBatch(CaptureBatch):
     default_request_cost = 40
 
     def __init__(self, project, executable, specification, runner=None,
-                 token_env="LOOKER_ACCESS_TOKEN", allow_query=False):
-        self.token_env, self.allow_query = token_env, allow_query
+                 token_env="LOOKER_ACCESS_TOKEN", allow_query=False, allow_compile=False):
+        self.token_env, self.allow_query, self.allow_compile = token_env, allow_query, allow_compile
         super().__init__(project, executable, specification, runner)
 
     def command(self, project, executable, request, directory, runner):
-        return LookerCommand(project, executable, request, directory, runner, self.token_env, self.allow_query)
+        return LookerCommand(project, executable, request, directory, runner,
+                             self.token_env, self.allow_query, self.allow_compile)
 
 
 def report_host_module(name):
@@ -2115,6 +2126,7 @@ def main(argv=None):
     parser.add_argument("--looker-token-env", default="LOOKER_ACCESS_TOKEN")
     parser.add_argument("--enable-looker-capture", action="store_true")
     parser.add_argument("--enable-looker-query", action="store_true", help="Separately enable reviewed source queries and renders")
+    parser.add_argument("--enable-looker-compile", action="store_true", help="Allow SQL generation for pinned Looker states")
     parser.add_argument("--hex-python", help="Trusted absolute Python for the Hex source reader")
     parser.add_argument("--hex-request", help="Pinned Hex definition and existing-run image request")
     parser.add_argument("--hex-directory", help="Private capture directory relative to the engagement")
@@ -2231,17 +2243,20 @@ def main(argv=None):
     looker = None
     configured_looker = (args.looker_python, args.looker_request, args.looker_directory)
     workflow.need(not args.enable_looker_query or args.enable_looker_capture, "host.looker_query_grant_required")
+    workflow.need(not args.enable_looker_compile or args.enable_looker_capture, "host.looker_compile_grant_required")
     if args.looker_batch:
         workflow.need(args.looker_python and args.enable_looker_capture and not args.looker_request
                       and not args.looker_directory, "host.choose_batch_or_single")
         looker = LookerBatch(args.project, args.looker_python, args.looker_batch,
-                             token_env=args.looker_token_env, allow_query=args.enable_looker_query)
+                             token_env=args.looker_token_env, allow_query=args.enable_looker_query,
+                             allow_compile=args.enable_looker_compile)
     else:
         workflow.need(not any(configured_looker) or (all(configured_looker) and args.enable_looker_capture),
                       "host.source_startup_authority_required")
         if all(configured_looker) and args.enable_looker_capture:
             looker = LookerCommand(args.project, *configured_looker,
-                                  token_env=args.looker_token_env, allow_query=args.enable_looker_query)
+                                  token_env=args.looker_token_env, allow_query=args.enable_looker_query,
+                                  allow_compile=args.enable_looker_compile)
     hex_source = None
     configured_hex = (args.hex_python, args.hex_request, args.hex_directory)
     workflow.need(not any(configured_hex) or (all(configured_hex) and args.enable_hex_capture),

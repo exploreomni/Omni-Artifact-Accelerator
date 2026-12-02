@@ -1,6 +1,6 @@
 # Looker source capture contract
 
-Reviewed October 21, 2026 against official API 4.0 documentation, currently labeled 4.0.26.20. The implementation is locally tested using synthetic transports. No live instance, warehouse workload, rendering fidelity, effective access or business acceptance has been qualified by those tests.
+The original capture contract was reviewed October 21, 2026 against Looker API 4.0.26.20. The SQL result-format routes were checked against 4.0.26.24. The implementation is locally tested using synthetic transports. No live instance, warehouse workload, rendering fidelity, effective access or business acceptance has been qualified by those tests.
 
 ## Entry points and runtime
 
@@ -9,13 +9,14 @@ Reviewed October 21, 2026 against official API 4.0 documentation, currently labe
 ```python
 validate_request(value, *, require_service=False)
 capture(request, directory, *, token=None, transport=None, resume=False,
-        allow_source_read=False, allow_source_query=False, now=None)
+        allow_source_read=False, allow_source_query=False, allow_source_compile=False,
+        mcp_compile_checkpoint=False, now=None)
 import_api(request, payload_bytes, directory, *, allow_source_read=False)
 import_local(request, source_root, directory, *, allow_source_read=False)
 check_capture(capture_path)
 ```
 
-Capture and imports return `{status, output, capture}`. `output` is the absolute immutable envelope path. `check_capture` returns the checked envelope, re-reading original files. It does not authenticate the producer or grant readiness. CLI output has only `status` and `output`.
+Capture and imports return `{status, output, capture}`. `output` is the absolute immutable envelope path. `check_capture` returns the checked envelope, re-reading original files. It does not authenticate the producer or grant readiness. CLI output includes `status` and `output`. A time-limited MCP compile can also report `progress_stalled`.
 
 ```sh
 python3 looker_capture.py import-api --request /private/run/request.json \
@@ -53,6 +54,7 @@ Looker's documented direct API scheme is `Authorization: token <access token>`; 
 | `state` | `{state_id,filters,parameters,timezone,locale,principal,data_time_policy}`; requested context only |
 | `renders` | `{render_id,tab_ids,width,height,dashboard_style,theme}`; style `tiled` or `single_column`, theme nullable |
 | `queries` | `{binding_id,element_id,query_id,inline_query,context_reference,options}` plus optional `source_query_id` |
+| `compilations` | Optional SQL-only bindings. Each supplies `binding_id`, `element_id`, `source_query_id`, `expected_baseline_sha256`, `filter_overrides` and `context_reference`. Use empty `queries` and `renders` with this operation. |
 | `expected_manifest` | `{reference,completeness:selected_dashboard\|partial,objects:[{object_id,kind}]}`; defaults to partial and empty |
 
 Exactly one of `query_id` and `inline_query` is supplied. Saved queries must resolve through that element's exact Look/query/merge dependency closure. A reviewed inline query may change the source query; `source_query_id` identifies its baseline when available and must belong to the element. Its default is the saved query ID, otherwise null. The attachment retains the baseline hash, exact effective definition, changed supplied fields and review reference. A missing baseline remains visible; context references are declarations, not authenticated approvals.
@@ -74,6 +76,7 @@ The source instance comes from operator configuration. Source links, HTML, visua
 | `POST /render_tasks/dashboards/{id}/png` | One reviewed dashboard/tab request with dimensions, filters, style and optional theme |
 | `GET /render_tasks/{id}` and `/results` | Only a task ID returned by the retained submission; PNG validation before attachment |
 | `GET /queries/{id}/run/json_bi` | Reviewed saved query associated with its selected element |
+| `GET /queries/{id}/run/sql`, `POST /queries/run/sql` | Generate SQL for a source-bound saved query or a reviewed filter variation. The host needs read and compile grants. The response is captured as private UTF-8 text. |
 | `POST /queries/run/json_bi` | Reviewed inline query, with original body/options retained |
 
 All paths have `/api/4.0` prefix. Dashboard and dependency responses preserve native IDs, formulas, result-maker strings and unknown fields. `merge_result_id` is a merge-query reference; a result-maker's own `id` is **not** substituted. Source-query IDs from merge metadata are followed. Missing or inaccessible dependencies stop the connected acquisition with retained diagnostic operations. Drill/action/URL links are not followed, and semantic models, imported projects, schedules, alerts and access-policy inventories are outside this closure. [Dashboard](https://docs.cloud.google.com/looker/docs/reference/looker-api/latest/methods/Dashboard/dashboard), [Look](https://docs.cloud.google.com/looker/docs/reference/looker-api/latest/methods/Look/look), [Query](https://docs.cloud.google.com/looker/docs/reference/looker-api/latest/methods/Query/query), [Merge Query](https://docs.cloud.google.com/looker/docs/reference/looker-api/latest/methods/Query/merge_query).
@@ -97,6 +100,10 @@ Every render attachment pins the request/state, dashboard, tab selection, task I
 An immutable operation intent is written before each call. Uncertain submissions, interrupted intents and unexpected responses stop automatic replay. Known throttles can resume after their delay within budgets. Request, runtime, principal and retained-byte changes are checked. The capture brackets dashboard and dependency bytes before/after; differences block completion. Exact raw-response comparison is conservative and may stop on volatile metadata changes. It cannot detect a transient change that reverted or create an atomic data snapshot.
 
 `complete` means requested acquisition finished and the retained configuration bracket matched. `partial` retains pending work, incomplete projection or query flags. `blocked` retains an unresolved contract, failure or coherence issue. None grants target writes, native validation, deployment or business acceptance. The invariant fields remain `target_write_authority:false`, `native_validation:not_performed`, `business_acceptance:not_assessed`. Hashes detect changed evidence; they do not authenticate a maliciously rewritten packet or an approval reference.
+
+## Generated SQL for a migration
+
+Use the [SQL compilation workflow](looker-sql-compilation.md) to build and reconcile state-specific requests. Each attachment records the source query, effective request, bound tile, requested state, observed API user and file digest. The wrapper fixes the SQL format, requests the production model and sets `rebuild_pdts=false`. Compilation errors are reported on this path. Generating SQL requires the separate CLI grant `--allow-source-compile`, or the startup grant `--enable-looker-compile` alongside the pinned Looker capture configuration on the packaged visual MCP server. Enabling a numeric query route alone cannot enable compilation.
 
 ## Translation and numerical evidence
 

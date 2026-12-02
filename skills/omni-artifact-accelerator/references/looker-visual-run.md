@@ -32,6 +32,12 @@ Supply the source access token on stdin. **Renders also require the query grant*
 
 Retain the returned journal filename and entire capture directory. Resume only the same request/runtime with `--resume`; durable limits and intent prevent automatic replay of an uncertain render or inline-query submission. An unknown submission outcome requires reconciliation, not a new directory to bypass the journal. Requested filters/principal/timezone are distinct from independently observed state.
 
+## When authored LookML is unavailable
+
+Start with the selected dashboard IDs, existing BI Archive and checked Looker metadata. The [SQL compilation workflow](../../omni-artifact-translator/references/looker-sql-compilation.md) produces the list of missing tile and filter states. Reuse matching evidence, then request SQL generation only for the uncovered states. An unavailable Git repository alone need not block this stage.
+
+Give DMA the private evidence packet with the observed query states and outstanding definition gaps. Request the specific authored view, parameter branch or PDT definition only where the evidence falls short. Carry the returned Topic and field IDs into the normal artifact workflow. Results, restricted-viewer behavior and acceptance have their own verification steps.
+
 ## Inventory and requirements
 
 ```sh

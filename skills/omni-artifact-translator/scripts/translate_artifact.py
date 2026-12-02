@@ -562,10 +562,13 @@ def read_input(path):
         os.close(fd)
 
 
-def write_new(path, value):
-    path = Path(path).absolute()
+def write_new(path, value, *, windows=None):
     data = encoded(value) + b"\n"
     require(len(data) <= MAX_BYTES * 6, "output.byte_limit")
+    if windows is not None:
+        windows.private_write(path, data)
+        return
+    path = Path(path).absolute()
     fd = directory_fd(path.parent)
     created = False
     try:
@@ -591,9 +594,13 @@ def main(argv=None):
     parser.add_argument("--producer-revision")
     args = parser.parse_args(argv)
     try:
-        result = translate(read_input(args.input), args.format, args.producer_revision)
+        windows = None
+        if sys.platform == "win32" and args.format.startswith("looker-"):
+            windows = looker_module().module("looker_capture").WINDOWS_FILES
+        raw = windows.read_path(args.input, MAX_BYTES) if windows else read_input(args.input)
+        result = translate(raw, args.format, args.producer_revision)
         result["source"]["input_filename"] = args.input.name
-        write_new(args.output, result)
+        write_new(args.output, result, windows=windows)
         print(json.dumps({"status": "projected_with_review_gaps", "assets": len(result["assets"]),
                           "gaps": len(result["gaps"]), "native_validation": "not_run"}))
         return 0

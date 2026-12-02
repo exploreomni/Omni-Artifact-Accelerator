@@ -3,6 +3,7 @@
 import argparse
 import copy
 import hashlib
+from functools import lru_cache
 import importlib
 import importlib.util
 import json
@@ -37,7 +38,20 @@ def seal(value):
     return value
 
 
+@lru_cache(maxsize=1)
+def windows_backend():
+    if os.name != "nt":
+        return None
+    script = Path(__file__).resolve().parents[2] / "omni-artifact-accelerator/scripts/windows_files.py"
+    spec = importlib.util.spec_from_file_location("_dma_frontend_windows_files", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def path(value):
+    if windows_backend():
+        return windows_backend().no_links(value)
     result = Path(value).absolute()
     need(not any(p.is_symlink() for p in (result, *result.parents)), "symlink paths are not allowed")
     need(".." not in result.parts, "parent traversal is not allowed")
@@ -54,9 +68,12 @@ def _pairs(rows):
 
 def read_json(value):
     target = path(value)
-    need(target.is_file() and target.stat().st_size <= MAX_BYTES, "missing or oversized JSON file")
-    with target.open("rb") as stream:
-        raw = stream.read(MAX_BYTES + 1)
+    if windows_backend():
+        raw = windows_backend().read_path(target, MAX_BYTES)
+    else:
+        need(target.is_file() and target.stat().st_size <= MAX_BYTES, "missing or oversized JSON file")
+        with target.open("rb") as stream:
+            raw = stream.read(MAX_BYTES + 1)
     need(len(raw) <= MAX_BYTES, "JSON file exceeds 16 MiB")
     value = json.loads(raw, object_pairs_hook=_pairs,
                        parse_constant=lambda _: (_ for _ in ()).throw(ValueError("nonfinite JSON number")))
@@ -119,7 +136,7 @@ def scoped_material(state, domain_id, *, dma_scripts):
     return copy.deepcopy(value)
 
 
-def export(run_dir, output, *, dma_scripts, domain_id=None, scoped=False):
+def context_bytes(run_dir, *, dma_scripts, domain_id=None, scoped=False):
     gw = trusted_dma(dma_scripts)
     state = gw.load_engagement(path(run_dir))
     scoped = scoped or domain_id is not None
@@ -134,14 +151,23 @@ def export(run_dir, output, *, dma_scripts, domain_id=None, scoped=False):
         **({"snapshot_contract": "dma-scoped-context-v1", "domain_id": domain_id} if scoped else {})})
     raw = json.dumps(value, indent=2, ensure_ascii=False, allow_nan=False).encode() + b"\n"
     need(len(raw) <= MAX_BYTES, "context exceeds 16 MiB; use a bounded engagement")
+    return raw, value["material_sha256"]
+
+
+def export(run_dir, output, *, dma_scripts, domain_id=None, scoped=False):
+    raw, material_sha = context_bytes(run_dir, dma_scripts=dma_scripts, domain_id=domain_id, scoped=scoped)
     destination = path(output)
     need(destination.parent.is_dir(), "context output parent must already exist")
-    fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "wb") as stream:
-        stream.write(raw)
-        stream.flush()
-        os.fsync(stream.fileno())
-    return {"path": str(destination), "sha256": digest(raw), "material_sha256": value["material_sha256"],
+    win = windows_backend()
+    if win:
+        win.private_write(destination, raw)
+    else:
+        fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+    return {"path": str(destination), "sha256": digest(raw), "material_sha256": material_sha,
             "assurance": "saved_state_snapshot_only", "authorizes_target_write": False}
 
 
@@ -207,7 +233,7 @@ def check_frontend(frontend_project, receipt_path, receipt, state, dma_scripts):
     root, project = migration.ap.load_project(path(frontend_project))
     need(receipt.get("project_id") == project["id"], "receipt belongs to another frontend project")
     try:
-        relative = str(path(receipt_path).relative_to(root))
+        relative = path(receipt_path).relative_to(root).as_posix()
     except ValueError:
         raise ValueError("receipt must be inside its frontend project") from None
     if receipt["kind"] == "analyst_migration_scope":

@@ -6,7 +6,6 @@ from __future__ import annotations
 import argparse
 import copy
 from datetime import datetime, timedelta, timezone
-import fcntl
 import importlib.util
 import os
 from pathlib import Path, PurePosixPath
@@ -20,6 +19,9 @@ from urllib.error import HTTPError
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
+if sys.platform != "win32":
+    import fcntl
+
 # Reuse the reviewed passive file boundary, not another platform's acquisition engine.
 _spec = importlib.util.spec_from_file_location(
     "looker_passive_files", Path(__file__).with_name("powerbi_capture_files.py")
@@ -27,10 +29,63 @@ _spec = importlib.util.spec_from_file_location(
 F = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(F)
 CaptureError, need, sha, encoded = F.CaptureError, F.need, F.sha, F.encoded
+
+
+def configure_windows_files(files, windows):
+    """Bind this private instance of the shared reader to native NTFS operations."""
+    def private_directory(value):
+        path = windows.no_links(value)
+        missing = []
+        for candidate in (path, *path.parents):
+            try:
+                with windows.pinned_directory(candidate):
+                    break
+            except FileNotFoundError:
+                missing.append(candidate)
+        for directory in reversed(missing):
+            try:
+                windows.mkdir_private(directory)
+            except FileExistsError:
+                pass  # A concurrent creator must meet the same ACL requirements.
+            windows.check_private_project(directory)
+        return windows.check_private_project(path)
+
+    def write_once(root, name, raw):
+        need(isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,150}", name),
+             "private_filename_rejected")
+        need(len(raw) <= files.MAX_JSON, "private_file_size_limit")
+        with windows.pinned_directory(root, private_root=True) as parent:
+            windows.atomic_write(parent, name, raw, replace=False)
+        return {"path": name, "sha256": files.raw_sha(raw), "bytes": len(raw)}
+
+    files.no_links = windows.no_links
+    files.read_file = lambda path, maximum=files.MAX_FILE: windows.read_path(path, maximum)
+    files.private_directory = private_directory
+    files.write_once = write_once
+
+
+WINDOWS_FILES = None
+if sys.platform == "win32":
+    # Both the checkout and the package installer keep the two skills as siblings.
+    _win_path = Path(__file__).parents[2] / "omni-artifact-accelerator/scripts/windows_files.py"
+    if not _win_path.is_file():
+        raise CaptureError("windows_preview_open_complete_checkout_or_sibling_accelerator_skill")
+    _win_spec = importlib.util.spec_from_file_location("looker_windows_files", _win_path)
+    WINDOWS_FILES = importlib.util.module_from_spec(_win_spec)
+    _win_spec.loader.exec_module(WINDOWS_FILES)
+    configure_windows_files(F, WINDOWS_FILES)
+
+
+def require_live_capture():
+    need(sys.platform != "win32", "windows_preview_use_saved_looker_evidence_live_capture_unqualified")
+
 REQUEST = "looker-visual-capture-request.v1"
 ENVELOPE = "looker-visual-capture.v1"
 DEFAULT_MAX_REQUESTS = 40
 MAX_EMBEDDED_SOURCE_BYTES = 4_000_000
+MAX_CALL_SECONDS = 30
+# The pinned MCP subprocess expires at 60s; leave time for journal writes and exit.
+MCP_COMPILE_WORK_SECONDS = 50
 API = "/api/4.0"
 BASE_GAPS = [
     "requested_state_is_not_observed_state",
@@ -114,7 +169,7 @@ def validate_request(value, *, require_service=False):
         type(value) is dict
         and value.get("schema_version") == REQUEST
         and required <= set(value)
-        and not set(value) - required - set(defaults),
+        and not set(value) - required - set(defaults) - {"compilations"},
         "request_contract_required",
     )
     result = {**defaults, **copy.deepcopy(value)}
@@ -363,6 +418,36 @@ def validate_request(value, *, require_service=False):
                         and 1 <= int(body[key]) <= 100000,
                         "inline_query_limit_rejected",
                     )
+    # Leave pre-compilation requests byte-for-byte unchanged for existing journals.
+    if "compilations" in result:
+        rows = result["compilations"]
+        need(
+            type(rows) is list and 1 <= len(rows) <= 100
+            and not queries and not renders,
+            "compile_only_request_required",
+        )
+        binding_ids = set()
+        elements = {view["element_id"] for view in views}
+        for row in rows:
+            need(
+                type(row) is dict
+                and set(row) == {"binding_id", "element_id", "source_query_id",
+                                 "expected_baseline_sha256", "filter_overrides", "context_reference"}
+                and local_id(row["binding_id"]) and row["binding_id"] not in binding_ids
+                and opaque(row["element_id"]) and row["element_id"] in elements
+                and opaque(row["source_query_id"]) and text(row["context_reference"])
+                and type(row["expected_baseline_sha256"]) is str
+                and re.fullmatch(r"[0-9a-f]{64}", row["expected_baseline_sha256"]),
+                "compile_binding_rejected",
+            )
+            binding_ids.add(row["binding_id"])
+            changes = row["filter_overrides"]
+            need(
+                type(changes) is dict and len(changes) <= 100
+                and all(text(k, 512) and type(v) is str and len(v) <= 4000
+                        for k, v in changes.items()),
+                "compile_filters_rejected",
+            )
     manifest = result["expected_manifest"]
     need(
         type(manifest) is dict
@@ -409,6 +494,110 @@ def query_request(row):
     else:
         method, path, body = "POST", API + "/queries/run/json_bi", row["inline_query"]
     return {"method": method, "path": path + "?" + suffix, "body": body}
+
+
+_INLINE_FIELDS = frozenset({
+    "model", "view", "fields", "pivots", "fill_fields", "filters", "filter_expression",
+    "sorts", "limit", "column_limit", "total", "row_total", "subtotals", "vis_config",
+    "filter_config", "visible_ui_sections", "dynamic_fields", "query_timezone",
+})
+_QUERY_METADATA = frozenset({
+    "can", "id", "slug", "client_id", "share_url", "expanded_share_url", "url", "has_table_calculations",
+})
+_SQL_MEDIA = {"text/plain", "text/sql", "application/sql"}
+
+
+def compilation_spec(row, source):
+    """Build a fixed SQL-format request from the captured, hash-pinned native query."""
+    need(source.get("id") == row["source_query_id"]
+         and sha(source) == row["expected_baseline_sha256"], "compile_baseline_changed")
+    suffix = "?force_production=true&rebuild_pdts=false"
+    changes = row["filter_overrides"]
+    if not changes:
+        return {"method": "GET", "path": API + "/queries/" + segment(source["id"]) + "/run/sql" + suffix,
+                "body": None}
+    need(not set(source) - _INLINE_FIELDS - _QUERY_METADATA, "compile_inline_unknown_field")
+    need(source.get("filter_config") in (None, {}), "compile_opaque_filter_config")
+    need(text(source.get("model")) and text(source.get("view"))
+         and type(source.get("fields")) is list and source["fields"], "compile_query_shape")
+    filters = source.get("filters")
+    need(filters is None or type(filters) is dict, "compile_query_filters")
+    body = {k: copy.deepcopy(v) for k, v in source.items() if k in _INLINE_FIELDS}
+    body["filters"] = {**(filters or {}), **changes}
+    body["filter_config"] = None
+    need(len(encoded(body)) <= 256000, "compile_inline_size_limit")
+    return {"method": "POST", "path": API + "/queries/run/sql" + suffix, "body": body}
+
+
+def compilation_context(request, observed_user_id, source):
+    """Describe the captured request and native query context, retaining unknowns."""
+    return {
+        "source_instance": request["source_instance"], "api_version": request["api_version"],
+        "observed_user_id": observed_user_id,
+        "workspace": "production", "source_revision": request["source_revision"],
+        "revision_evidence": "supplied_reference" if request["source_revision"] else "unknown",
+        "query_timezone": source.get("query_timezone"),
+        "requested_state": request["state"],
+    }
+
+
+def known_context_value(value):
+    return isinstance(value, str) and value.strip().casefold() not in {
+        "", "unknown", "unspecified", "unverified",
+    }
+
+
+def shareable_compilation_context(context):
+    state = context["requested_state"]
+    values = (context["source_instance"], context["api_version"], context["workspace"],
+              context["observed_user_id"], context["source_revision"], context["query_timezone"],
+              *(state[k] for k in ("timezone", "locale", "principal", "data_time_policy")))
+    return all(known_context_value(value) for value in values)
+
+
+def compilation_record(state, row, source):
+    request = state["request"]
+    spec = compilation_spec(row, source)
+    context = compilation_context(request, state["source"]["identity"].get("observed_user_id"), source)
+    need(opaque(context["observed_user_id"]), "observed_compile_principal_required")
+    identity = {"request": spec, "context": context, "source_query_id": row["source_query_id"],
+                "source_query_sha256": row["expected_baseline_sha256"]}
+    # Missing attribution keeps similar-looking tiles independent.
+    if not shareable_compilation_context(context):
+        identity["binding_id"] = row["binding_id"]
+    return {
+        **row,
+        "dashboard_id": request["dashboard_id"],
+        "source_query_sha256": row["expected_baseline_sha256"],
+        "state_sha256": sha(request["state"]),
+        "request": spec,
+        "query_fingerprint": sha(spec),
+        "effective_query_sha256": sha(source if spec["body"] is None else spec["body"]),
+        "context": context,
+        "operation_key": "compile." + sha(identity),
+        "evidence_kind": "compiled_sql_for_query_state",
+        "source_lookml": False,
+        "result_parity_verified": False,
+        "effective_access_verified": False,
+    }
+
+
+def validate_sql(raw):
+    value = F.safe_text(raw)
+    need(all(ord(c) >= 32 or c in "\t\r\n" for c in value), "sql_text_required")
+    # Coarse representation check only. Never parse or execute SQL supplied by Looker.
+    pos = 1 if value.startswith("\ufeff") else 0
+    while True:
+        while pos < len(value) and value[pos].isspace():
+            pos += 1
+        if not value.startswith(("--", "/*", "#"), pos):
+            break
+        delimiter = "*/" if value.startswith("/*", pos) else "\n"
+        end = value.find(delimiter, pos + 1)
+        need(end >= 0, "sql_text_required")
+        pos = end + len(delimiter)
+    need(re.compile(r"[\s(]*(?:select|with|declare|begin|set|explain|values|create|use)\b",
+                    re.IGNORECASE).match(value, pos), "sql_text_required")
 
 
 def dashboard(payload):
@@ -524,6 +713,8 @@ def new_envelope(request, mode, now):
             "mode": mode,
             "script_sha256": F.raw_sha(Path(__file__).read_bytes()),
             "file_validator_sha256": F.raw_sha(Path(F.__file__).read_bytes()),
+            **({"windows_file_validator_sha256": F.raw_sha(Path(WINDOWS_FILES.__file__).read_bytes())}
+               if WINDOWS_FILES else {}),
             "documentation_reviewed": "2026-10-21",
         },
         "captures": [],
@@ -602,6 +793,7 @@ def file_pins(value):
         result.append(source["dashboard_file"])
     result.extend(d["file"] for d in source["dependencies"])
     result.extend(op["response"] for op in value["operations"] if op.get("response"))
+    result.extend(row["sql_file"] for row in value.get("compilations", []))
     return result
 
 
@@ -625,8 +817,16 @@ def check_capture(path):
         and value.get("business_acceptance") == "not_assessed",
         "capture_authority_changed",
     )
+    sql_paths = {r["sql_file"]["path"] for r in value.get("compilations", [])}
+    checked_sql = set()
     for pin in file_pins(value):
+        sql_pin = (pin["path"], pin["sha256"], pin["bytes"]) if pin["path"] in sql_paths else None
+        if sql_pin in checked_sql and set(pin) == {"path", "sha256", "bytes"}:
+            continue
         raw = F.read_pin(path.parent, pin)
+        if sql_pin is not None:
+            validate_sql(raw)
+            checked_sql.add(sql_pin)
         if pin.get("content_utf8") is not None:
             need(raw == pin["content_utf8"].encode("utf-8"), "source_text_changed")
         if pin.get("format") == "png":
@@ -650,6 +850,7 @@ def check_capture(path):
             source["definition_fingerprint"] == fingerprints(source),
             "source_fingerprint_changed",
         )
+    validate_compilations(value)
     return value
 
 
@@ -671,7 +872,9 @@ def load_latest(root, request):
     value = check_capture(paths[-1])
     need(value["request"] == request, "capture_request_changed")
     need(
-        value["producer"]["script_sha256"] == F.raw_sha(Path(__file__).read_bytes())
+        value["producer"]["mode"] == "rest"
+        and "windows_file_validator_sha256" not in value["producer"]
+        and value["producer"]["script_sha256"] == F.raw_sha(Path(__file__).read_bytes())
         and value["producer"]["file_validator_sha256"]
         == F.raw_sha(Path(F.__file__).read_bytes()),
         "capture_runtime_changed",
@@ -682,6 +885,7 @@ def load_latest(root, request):
 def import_api(request, payload_bytes, directory, *, allow_source_read=False):
     need(allow_source_read, "source_read_grant_required")
     request = validate_request(request)
+    need("compilations" not in request, "compile_requires_live_source_capture")
     payload = F.decode(payload_bytes)
     F.secret_check(payload)
     F.safe_text(payload_bytes)
@@ -704,6 +908,7 @@ def import_api(request, payload_bytes, directory, *, allow_source_read=False):
 def import_local(request, source_root, directory, *, allow_source_read=False):
     need(allow_source_read, "source_read_grant_required")
     request = validate_request(request)
+    need("compilations" not in request, "compile_requires_live_source_capture")
     source_root = F.no_links(source_root)
     destination = Path(directory).absolute()
     need(
@@ -713,7 +918,7 @@ def import_local(request, source_root, directory, *, allow_source_read=False):
         "source_directory_rejected",
     )
     files, prefixes, total, dashboards, embedded_bytes = [], {}, 0, [], 0
-    for current, dirs, names in os.walk(source_root, followlinks=False):
+    for current, dirs, names in supplied_directories(source_root):
         need(
             all(not (Path(current) / d).is_symlink() for d in dirs),
             "source_symlink_rejected",
@@ -811,12 +1016,34 @@ def import_local(request, source_root, directory, *, allow_source_read=False):
     return {"status": state["status"], "output": str(output), "capture": state}
 
 
+def supplied_directories(root):
+    if WINDOWS_FILES is None:
+        yield from os.walk(root, followlinks=False)
+        return
+    pending = [root]
+    seen = 0
+    while pending:
+        current = pending.pop()
+        with WINDOWS_FILES.pinned_directory(current) as parent:
+            dirs, names = [], []
+            with os.scandir(parent.path) as entries:
+                for entry in entries:
+                    seen += 1
+                    need(seen <= F.MAX_FILES * 32, "supplied_inventory_limit")
+                    child = WINDOWS_FILES.no_links(parent.path / entry.name)
+                    need(len(child.relative_to(root).parts) <= 32, "source_path_rejected")
+                    (dirs if entry.is_dir(follow_symlinks=False) else names).append(entry.name)
+            yield current, dirs, names
+            pending.extend(current / name for name in dirs)
+
+
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         raise CaptureError("source_redirect_refused")
 
 
 def default_transport(method, url, token, body, maximum, timeout):
+    require_live_capture()
     need(
         timeout > 0
         and threading.current_thread() is threading.main_thread()
@@ -837,7 +1064,9 @@ def default_transport(method, url, token, body, maximum, timeout):
             method=method,
             headers={
                 "Authorization": "token " + token,
-                "Accept": "application/json, image/png",
+                "Accept": ("text/plain, application/sql, text/sql"
+                           if urlsplit(url).path.endswith("/run/sql")
+                           else "application/json, image/png"),
                 "Content-Type": "application/json",
             },
         )
@@ -880,7 +1109,7 @@ class StopCapture(Exception):
 
 
 class Session:
-    def __init__(self, root, state, token, transport, now):
+    def __init__(self, root, state, token, transport, now, compile_deadline=None):
         self.root, self.state, self.token, self.transport, self.now = (
             root,
             state,
@@ -889,6 +1118,7 @@ class Session:
             now,
         )
         self.calls, self.started = 0, time.monotonic()
+        self.compile_deadline = compile_deadline
 
     def stop(self, code, blocked=False):
         self.state["status"] = "blocked" if blocked else "partial"
@@ -896,18 +1126,32 @@ class Session:
         save(self.root, self.state)
         raise StopCapture(code)
 
+    def checkpoint(self, key, reserve):
+        if self.compile_deadline is None or time.monotonic() + reserve < self.compile_deadline:
+            return
+        # This check runs before any new intent. Do not rewrite an existing uncertain operation.
+        pending = "principal" if key.startswith("principal.") else key
+        previous = self.state.get("compile_checkpoint", {})
+        repeated = previous.get("next_operation") == pending
+        self.state["compile_checkpoint"] = {"next_operation": pending, "progress_stalled": repeated}
+        self.stop("mcp_compile_checkpoint_no_progress" if repeated else "mcp_compile_time_checkpoint")
+
     def call(self, key, method, path, payload=None, binary=False):
         state, request = self.state, self.state["request"]
         # Caller constructs only this operation allowlist; never use source URLs.
         base = path.split("?", 1)[0]
-        allowed = method == "GET" and (
+        metadata = method == "GET" and (
             base == API + "/user"
             or re.fullmatch(
                 API + r"/(?:dashboards|looks|queries|merge_queries)/[^/]+", base
             )
-            or re.fullmatch(API + r"/queries/[^/]+/run/json_bi", base)
-            or re.fullmatch(API + r"/render_tasks/[^/]+(?:/results)?", base)
         )
+        sql = ((method == "GET" and re.fullmatch(API + r"/queries/[^/]+/run/sql", base))
+               or (method == "POST" and base == API + "/queries/run/sql"))
+        allowed = metadata or (method == "GET" and (
+            re.fullmatch(API + r"/queries/[^/]+/run/json_bi", base)
+            or re.fullmatch(API + r"/render_tasks/[^/]+(?:/results)?", base)
+        ))
         allowed = allowed or (
             method == "POST"
             and (
@@ -915,6 +1159,8 @@ class Session:
                 or re.fullmatch(API + r"/render_tasks/dashboards/[^/]+/png", base)
             )
         )
+        if "compilations" in request:
+            allowed = metadata or sql
         need(
             allowed and not urlsplit(path).netloc and not urlsplit(path).fragment,
             "operation_not_allowed",
@@ -961,6 +1207,7 @@ class Session:
             self.stop("invocation_request_budget")
         if state["budget"]["requests"] >= request["max_total_requests"]:
             self.stop("total_request_budget", True)
+        self.checkpoint(key, MAX_CALL_SECONDS)
         maximum = min(
             request["max_response_bytes"],
             request["max_total_bytes"]
@@ -997,7 +1244,7 @@ class Session:
                 self.token,
                 body,
                 maximum,
-                min(30, request["max_elapsed_seconds"] - age),
+                min(MAX_CALL_SECONDS, request["max_elapsed_seconds"] - age),
             )
             need(
                 type(code) is int
@@ -1046,7 +1293,11 @@ class Session:
                 "unexpected_accepted_response",
             )
             if code == 200:
-                if binary:
+                if sql:
+                    need(headers.get("content-type", "").split(";")[0].strip().lower() in _SQL_MEDIA,
+                         "sql_media_rejected")
+                    validate_sql(raw)
+                elif binary:
                     need(
                         headers.get("content-type", "").split(";")[0].strip().lower()
                         == "image/png",
@@ -1092,6 +1343,10 @@ class Session:
 
     def snapshot(self, label):
         request, state = self.state["request"], self.state
+        if label == "before" and self.compile_deadline is not None and state["source"].get("metadata_before"):
+            # Resume a completed baseline without appending another journal revision per cached dependency.
+            retained = state["source"]
+            return dashboard(retained["dashboard_export"]), retained["dependencies"], retained["metadata_before"]
         key = label + ".dashboard"
         _, _, raw = self.call(
             key, "GET", API + "/dashboards/" + segment(request["dashboard_id"])
@@ -1354,7 +1609,7 @@ def validate_scope(request, dash, deps):
             "selected_tab_missing",
         )
     dep_index = {(d["kind"], d["id"]): d["payload"] for d in deps}
-    for query in request["queries"]:
+    for query in request["queries"] + request.get("compilations", []):
         element = indexed.get(query["element_id"])
         need(element is not None, "query_element_missing")
         queue, seen = references("dashboard", {"dashboard_elements": [element]}), set()
@@ -1364,7 +1619,11 @@ def validate_scope(request, dash, deps):
                 seen.add(key)
                 if key in dep_index:
                     queue.extend(references(key[0], dep_index[key]))
-        if query["query_id"] is not None:
+        if "expected_baseline_sha256" in query:
+            need(not any(kind == "merge_query" for kind, _ in seen)
+                 and {qid for kind, qid in seen if kind == "query"} == {query["source_query_id"]},
+                 "compile_ambiguous_or_merged_element")
+        if query.get("query_id") is not None:
             need(
                 ("query", query["query_id"]) in seen,
                 "query_not_source_element_dependency",
@@ -1376,6 +1635,75 @@ def validate_scope(request, dash, deps):
             )
 
 
+def compile_bindings(session, deps):
+    state = session.state
+    source = {dep["id"]: dep["payload"] for dep in deps if dep["kind"] == "query"}
+    rows = state.setdefault("compilations", [])
+    seen = {r["binding_id"] for r in rows}
+    total = sum(len(encoded(r)) for r in rows)
+    # Check all baselines before sending any SQL request.
+    records = []
+    for binding in state["request"]["compilations"]:
+        record = compilation_record(state, binding, source[binding["source_query_id"]])
+        if binding["binding_id"] not in seen:
+            total += len(encoded(record))
+            need(total <= MAX_EMBEDDED_SOURCE_BYTES, "embedded_compile_limit")
+            records.append(record)
+    for record in records:
+        session.checkpoint("record." + record["binding_id"], 0)
+        spec, key = record["request"], record["operation_key"]
+        session.call(key, spec["method"], spec["path"], spec["body"])
+        # Point each tile to the exact retained response, including when an operation is reused.
+        rows.append({**record, "sql_file": dict(session.response_pin(key))})
+        save(session.root, state)
+
+
+def validate_compilations(value):
+    """Cross-check per-tile SQL evidence against its frozen request and source operations."""
+    request = value["request"]
+    rows = value.get("compilations", [])
+    need(type(rows) is list, "compile_rows_required")
+    if "compilations" not in request:
+        need(not rows, "unrequested_compilation")
+        return
+    requested = {row["binding_id"]: row for row in request["compilations"]}
+    complete = value["status"] == "complete"
+    if complete:
+        metadata = value["source"]
+        need(metadata.get("metadata_before") is not None
+             and metadata["metadata_before"] == metadata.get("metadata_after")
+             and metadata.get("coherence", {}).get("configuration") == "unchanged_response_bracket",
+             "compiled_capture_without_stable_bracket")
+    need(len(rows) <= len(requested) and (not complete or len(rows) == len(requested)),
+         "compile_count_mismatch")
+    if not rows:
+        return
+    source = value["source"]
+    validate_scope(request, dashboard(source["dashboard_export"]), source["dependencies"])
+    defs = {dep["id"]: dep["payload"] for dep in source["dependencies"] if dep["kind"] == "query"}
+    ops = {op["key"]: op for op in value["operations"]}
+    need(len(ops) == len(value["operations"]), "compile_operation_ambiguous")
+    seen = set()
+    for record in rows:
+        key = record["binding_id"]
+        need(key in requested and key not in seen, "compile_binding_changed")
+        seen.add(key)
+        binding = requested[key]
+        expected = compilation_record(value, binding, defs[binding["source_query_id"]])
+        op = ops.get(expected["operation_key"])
+        spec = expected["request"]
+        op_identity = sha({"method": spec["method"], "url": request["source_instance"] + spec["path"],
+                           "body_sha256": F.raw_sha(encoded(spec["body"])) if spec["body"] is not None else None})
+        need(op and op["method"] == spec["method"] and op["path"] == spec["path"]
+             and op["operation_sha256"] == op_identity and op.get("status") == "complete"
+             and op.get("http_status") == 200 and op["request_sha256"] == value["request_sha256"]
+             and op.get("headers", {}).get("content-type", "").split(";")[0].strip().lower() in _SQL_MEDIA
+             and record == {**expected, "sql_file": op["response"]}, "compiled_observation_changed")
+    if complete:
+        need({op for op in ops if op.startswith("compile.")} == {r["operation_key"] for r in rows},
+             "compiled_operation_scope_changed")
+
+
 def capture(
     request,
     directory,
@@ -1385,10 +1713,16 @@ def capture(
     resume=False,
     allow_source_read=False,
     allow_source_query=False,
+    allow_source_compile=False,
+    mcp_compile_checkpoint=False,
     now=None,
 ):
+    started = time.monotonic()
+    require_live_capture()
     need(allow_source_read, "source_read_grant_required")
     request = validate_request(request, require_service=True)
+    need("compilations" not in request or allow_source_compile, "source_compile_grant_required")
+    need(not mcp_compile_checkpoint or "compilations" in request, "mcp_checkpoint_only_for_compile")
     need(
         not (request["queries"] or request["renders"]) or allow_source_query,
         "source_query_grant_required_for_queries_or_renders",
@@ -1414,7 +1748,8 @@ def capture(
             )
             state = new_envelope(request, "rest", now)
             output = save(root, state)
-        session = Session(root, state, token, transport or default_transport, now)
+        deadline = started + MCP_COMPILE_WORK_SECONDS if mcp_compile_checkpoint else None
+        session = Session(root, state, token, transport or default_transport, now, deadline)
         try:
             _, _, user = session.json_call(
                 "principal." + str(state["journal_revision"]),
@@ -1438,6 +1773,8 @@ def capture(
             save(root, state)
             dash, deps, before = session.snapshot("before")
             validate_scope(request, dash, deps)
+            if "compilations" in request:
+                compile_bindings(session, deps)
             if (
                 any(render["tab_ids"] for render in request["renders"])
                 and type(dash.get("tabs")) is not list
@@ -1536,6 +1873,7 @@ def capture(
                 "configuration": "unchanged_response_bracket",
                 "data_snapshot": "not_established",
             }
+            state.pop("compile_checkpoint", None)
             state["status"] = (
                 "partial"
                 if any(c["status"] != "complete" for c in state["captures"])
@@ -1550,9 +1888,18 @@ def capture(
             output = save(root, state)
         except StopCapture:
             output = sorted(root.glob("capture-*.json"))[-1]
-        except (ValueError, KeyError, TypeError, OSError, IndexError):
+        except (ValueError, KeyError, TypeError, OSError, IndexError) as exc:
             state["status"] = "blocked"
-            state["gaps"].append("source_contract_or_coherence_rejected")
+            # Only fixed diagnostic codes leave the helper, never source text or raw exceptions.
+            diagnostic = str(exc)
+            if "compilations" in request and diagnostic in {
+                "compile_baseline_changed", "compile_ambiguous_or_merged_element", "compile_inline_unknown_field",
+                "compile_opaque_filter_config", "compile_query_filters", "compile_query_shape", "compile_inline_size_limit",
+                "embedded_compile_limit", "source_principal_changed", "source_configuration_changed",
+            }:
+                state["gaps"].append(diagnostic)
+            else:
+                state["gaps"].append("source_contract_or_coherence_rejected")
             output = save(root, state)
         return {"status": state["status"], "output": str(output), "capture": state}
     finally:
@@ -1569,6 +1916,8 @@ def main(argv=None):
         command.add_argument("--allow-source-read", action="store_true")
         if name == "capture":
             command.add_argument("--allow-source-query", action="store_true")
+            command.add_argument("--allow-source-compile", action="store_true")
+            command.add_argument("--mcp-compile-checkpoint", action="store_true")
             command.add_argument("--token-stdin", action="store_true")
             command.add_argument("--resume", action="store_true")
         elif name == "import-local":
@@ -1579,6 +1928,9 @@ def main(argv=None):
     check.add_argument("--capture", required=True, type=Path)
     args = parser.parse_args(argv)
     try:
+        if args.command == "capture" and sys.platform == "win32":
+            print("windows_preview_use_saved_looker_evidence_live_capture_unqualified", file=sys.stderr)
+            return 1
         if args.command == "check":
             value = check_capture(args.capture)
             result = {
@@ -1598,6 +1950,8 @@ def main(argv=None):
                     resume=args.resume,
                     allow_source_read=args.allow_source_read,
                     allow_source_query=args.allow_source_query,
+                    allow_source_compile=args.allow_source_compile,
+                    mcp_compile_checkpoint=args.mcp_compile_checkpoint,
                 )
             elif args.command == "import-local":
                 result = import_local(
@@ -1613,7 +1967,12 @@ def main(argv=None):
                     args.directory,
                     allow_source_read=args.allow_source_read,
                 )
-        print(encoded({k: result[k] for k in ("status", "output")}).decode())
+        summary = {k: result[k] for k in ("status", "output")}
+        if args.command == "capture" and args.mcp_compile_checkpoint:
+            checkpoint = result["capture"].get("compile_checkpoint")
+            if checkpoint:
+                summary["progress_stalled"] = checkpoint["progress_stalled"]
+        print(encoded(summary).decode())
         return 0
     except (ValueError, OSError, TypeError, KeyError):
         print(

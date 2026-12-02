@@ -2,6 +2,7 @@
 import copy
 import importlib.util
 import json
+import os
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -163,7 +164,16 @@ class LateContinuation(unittest.TestCase):
             if Path(dest).name == 'adoption-receipt.json':
                 raise OSError('simulated interruption')
             old(src, dest)
-        with patch.object(C.os,'link',side_effect=interrupt), self.assertRaises(OSError):
+        if os.name == 'nt':
+            writer = self.ap.private_write
+            def interrupt_write(dest, body, *args):
+                if Path(dest).name == 'adoption-receipt.json':
+                    raise OSError('simulated interruption')
+                return writer(dest, body, *args)
+            failure = patch.object(self.ap, 'private_write', side_effect=interrupt_write)
+        else:
+            failure = patch.object(C.os, 'link', side_effect=interrupt)
+        with patch.object(C, '_analyst', return_value=self.ap), failure, self.assertRaises(OSError):
             self.adopt(decision)
         self.assertEqual(self.ap.load_project(self.f.project)[1], before)
         self.assertIsNone(C.project_selection(self.f.project))

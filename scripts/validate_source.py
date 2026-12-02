@@ -43,6 +43,11 @@ CASES = {
     "semantic-governance": "tests/test_semantic_governance.py",
     "semantic-verification": "tests/test_semantic_verification.py",
     "semantic-continuation": "tests/test_semantic_continuation.py",
+    "looker-compile": "tests/test_looker_compilation.py",
+    "looker-compile-plan": "tests/test_looker_compile_plan.py",
+    "looker-compile-handoff": "tests/test_looker_compile_handoff.py",
+    "looker-mcp": "tests/test_looker_mcp.py",
+    "looker-windows-preview": "tests/test_looker_windows_preview.py",
     "semantic-release": "tests/test_semantic_release.py",
     "experience-intent": "tests/test_experience_intent.py",
     "experience-continuity": "tests/test_experience_continuity.py",
@@ -176,6 +181,11 @@ FIRST_PARTY_IMPORTS = {
     "test_experience_quality": ROOT / "tests/test_experience_quality.py",
     "test_design_intent": ROOT / "tests/test_design_intent.py",
     "test_design_review": ROOT / "tests/test_design_review.py",
+    "test_looker_capture": ROOT / "tests/test_looker_capture.py",
+    "test_looker_compilation": ROOT / "tests/test_looker_compilation.py",
+    "test_looker_compile_plan": ROOT / "tests/test_looker_compile_plan.py",
+    "test_looker_visual_bridge": ROOT / "tests/test_looker_visual_bridge.py",
+    "test_tableau_mcp": ROOT / "tests/test_tableau_mcp.py",
 }
 
 

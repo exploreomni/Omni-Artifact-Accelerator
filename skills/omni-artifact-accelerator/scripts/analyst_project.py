@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline analyst engagement helpers; no network, source execution or approvals."""
 import argparse
+import copy
 from contextlib import contextmanager
 from contextvars import ContextVar
 import hashlib
@@ -173,9 +174,12 @@ def local_file_lock(path, *, shared=False, wait=False, single_link=False):
         os.close(handle)
 
 
+def json_bytes(value):
+    return (json.dumps(value, indent=2, ensure_ascii=True, allow_nan=False) + "\n").encode()
+
+
 def write_json(path, value, replace=False):
-    private_write(path, (json.dumps(value, indent=2, ensure_ascii=True,
-                                   allow_nan=False) + "\n").encode(), replace)
+    private_write(path, json_bytes(value), replace)
 
 
 def relative_file(root, relative):
@@ -995,9 +999,34 @@ def dma_catalog(review):
     return output
 
 
+@contextmanager
+def dma_project_lock(root):
+    """Coordinate direct catalog import and continuation adoption for the same project."""
+    if os.name == 'nt':
+        win = routing_helper('windows_files')
+        with win.pinned_directory(root, private_root=True) as directory:
+            with win.locked(directory, '.dma-adoption.lock'):
+                yield
+        return
+    import fcntl
+    directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(directory)
+
+
 def import_dma(root, review, decision=None):
-    root, obj = load_project(root)
+    root = no_links(root)
     output = dma_catalog(review)
+    with dma_project_lock(root):
+        _, existing = load_project(root)
+        return _import_dma(root, existing, output, decision)
+
+
+def _import_dma(root, existing, output, decision):
+    obj = copy.deepcopy(existing)
     if obj.get('dma_continuation'):
         topics = routing_helper('dma_topics')
         selection = topics.peer('continuation').project_selection(root)
@@ -1020,7 +1049,9 @@ def import_dma(root, review, decision=None):
              'existing DMA catalog differs from retained bytes')
         return {"status": "already_imported_candidate", "path": str(root / retained['catalog_path']), "native_verified": False}
     if not obj.get('dma_continuation') and (root / 'contracts/semantic-route-000001.json').is_file():
-        helpers = sys.modules.get(__name__) or routing_helper('visual_workflow').ap
+        # Direct-file callers may load this helper without registering it in sys.modules.
+        from types import SimpleNamespace
+        helpers = sys.modules.get(__name__) or SimpleNamespace(**globals())
         obj['semantic_adoption'] = routing_helper('semantic_lane').check_adoption(root, obj, output, decision, helpers)
     destination = root / "inputs" / "dma-catalog.json"
     if destination.exists():
@@ -1030,7 +1061,9 @@ def import_dma(root, review, decision=None):
     obj["dma_topic_policy"] = "selected-topic-v1"
     obj["dma_import"] = {**output["source"], "catalog_path": "inputs/dma-catalog.json"}
     obj["sources"].append({"id": "dma-catalog", "path": "inputs/dma-catalog.json",
-                           "sha256": digest(destination.read_bytes())})
+                           "sha256": digest(read_bytes(destination))})
+    need(load_project(root)[1] == existing, "project changed during DMA import")
+    need(dma_catalog(output['source']['original_path']) == output, "DMA review changed during import")
     write_json(root / "project.json", obj, replace=True)
     return {"status": "imported_candidate", "path": str(destination), "native_verified": False}
 

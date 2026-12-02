@@ -326,6 +326,8 @@ def validate_capture(value):
     request = value.get("request")
     need(request == capture.validate_request(request) and value.get("request_sha256") == sha(request)
          and value.get("capture_id") == request["capture_id"], "looker.capture_request_hash")
+    if request.get("compilations") or "compilations" in value:
+        capture.validate_compilations(value)
     source = value.get("source")
     need(type(source) is dict, "looker.source_required")
     source_identity = source.get("identity", {})
@@ -366,7 +368,7 @@ def validate_capture(value):
                 need(view["layout_id"] in layouts, "looker.view_layout_mismatch")
         if tabs:
             need(all(tab in tabs for r in request["renders"] for tab in r["tab_ids"]), "looker.render_tab_mismatch")
-    elif request["queries"] or request["renders"]:
+    elif request["queries"] or request["renders"] or request.get("compilations"):
         need(value.get("status") != "complete", "looker.false_capture_completion")
     empty_partial = (not source.get("dashboard_export") and not dependencies and not files and
                      value.get("status") in ("partial", "blocked") and not value.get("attachments"))
@@ -447,10 +449,16 @@ def validate_capture(value):
 def verify_capture_files(value, root):
     validate_capture(value)
     boundary, capture = module("tableau_visual"), module("looker_capture")
+    def read_attachment(relative):
+        if capture.WINDOWS_FILES is not None:
+            with capture.WINDOWS_FILES.pinned_directory(root) as directory:
+                return capture.WINDOWS_FILES.read(directory, relative, boundary.MAX_FILE_BYTES)
+        return boundary.read_confined(root, relative)
+
     verified = {}
     for record in capture.file_pins(value):
         boundary.file_pin(record)
-        raw = boundary.read_confined(root, record["path"])
+        raw = read_attachment(record["path"])
         need(len(raw) == record["bytes"] and sha(raw) == record["sha256"], "looker.actual_file_mismatch")
         if record.get("content_utf8") is not None:
             need(raw == record["content_utf8"].encode(), "looker.actual_text_mismatch")
@@ -467,10 +475,10 @@ def verify_capture_files(value, root):
         verified[record["path"]] = record["sha256"]
     source = value["source"]
     if source.get("dashboard_file"):
-        need(decode(boundary.read_confined(root, source["dashboard_file"]["path"])) == source["dashboard_export"],
+        need(decode(read_attachment(source["dashboard_file"]["path"])) == source["dashboard_export"],
              "looker.dashboard_original_mismatch")
     for dep in source["dependencies"]:
-        need(decode(boundary.read_confined(root, dep["file"]["path"])) == dep["payload"], "looker.dependency_original_mismatch")
+        need(decode(read_attachment(dep["file"]["path"])) == dep["payload"], "looker.dependency_original_mismatch")
     return {"status": "verified_local_bytes", "files": verified, "native_validation": "not_performed"}
 
 

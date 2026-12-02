@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import tempfile
+import uuid
 from urllib.parse import urlsplit
 
 _DMA_SPEC = importlib.util.spec_from_file_location("_continuation_dma_frontend", Path(__file__).with_name("dma_frontend.py"))
@@ -47,7 +48,7 @@ def _id(value):
 def _relative(value):
     _text(value)
     item = Path(value)
-    dma.need(not item.is_absolute() and ".." not in item.parts and "\\" not in value
+    dma.need(not item.is_absolute() and not item.drive and ".." not in item.parts and "\\" not in value
              and item.as_posix() == value and value != ".", "use canonical packet-relative paths")
     return value
 
@@ -140,7 +141,8 @@ def validate_packet(packet_path, *, retained_files=None):
     """Validate all retained bytes before creating a project; return captured bytes."""
     packet_path = dma.path(packet_path)
     ap = _analyst()
-    raw = ap.read_bytes(packet_path, MAX_TOTAL)
+    # Every retained project input must also pass the analyst project's resume reader.
+    raw = ap.read_bytes(packet_path, min(MAX_TOTAL, ap.MAX_BYTES))
     packet = json.loads(raw, object_pairs_hook=dma._pairs)
     dma.need(type(packet) is dict, 'invalid continuation packet')
     version = packet.get("schema_version")
@@ -174,6 +176,11 @@ def validate_packet(packet_path, *, retained_files=None):
     dma.need(type(rows) is list and 0 < len(rows) <= MAX_FILES, "expected 1..128 retained packet files")
     captured, purposes, total = {}, {}, len(raw)
     files_root = packet_path.parent if retained_files is None else dma.path(retained_files)
+    win = dma.windows_backend()
+    if win:
+        # The continuation ID also becomes a physical subdirectory.
+        win.canonical_path(files_root / packet["continuation_id"])
+    physical_names = {}
     for row in rows:
         dma.need(type(row) is dict and set(row) == {"path", "sha256", "purpose"}, "invalid retained file descriptor")
         relative = _relative(row["path"]); _text(row["purpose"])
@@ -182,14 +189,19 @@ def validate_packet(packet_path, *, retained_files=None):
                      {'source_inventory', 'independent_source_listing', 'requirements', 'decisions', 'expectations',
                       'mapping', 'domain_context', 'semantic_review', *EVIDENCE_PURPOSES}, 'unsupported retained context purpose')
         dma.need(relative not in captured, "duplicate retained file path")
+        if win:
+            # Check file and directory name aliases before copying into the NTFS project.
+            for part in (Path(relative), *Path(relative).parents):
+                name = part.as_posix()
+                dma.need(physical_names.setdefault(name.casefold(), name) == name,
+                         "ambiguous Windows continuation input path")
         target = dma.path(files_root / relative)
         dma.need(target != packet_path and target.is_file() and target.stat().st_size <= MAX_TOTAL, "missing or oversized retained input")
-        body = ap.read_bytes(target, MAX_TOTAL)
+        body = ap.read_bytes(target, min(MAX_TOTAL, ap.MAX_BYTES))
         total += len(body)
         dma.need(total <= MAX_TOTAL and dma.digest(body) == row["sha256"], "retained input changed or packet exceeds 16 MiB")
         captured[relative] = body; purposes[relative] = row["purpose"]
-    dma.need(not any(str(parent) in captured for name in captured for parent in Path(name).parents
-                     if str(parent) != "."), "retained file paths overlap")
+    dma.need(not any(parent.as_posix() in captured for name in captured for parent in Path(name).parents), "retained file paths overlap")
     contexts = [name for name, purpose in purposes.items() if purpose == "domain_context"]
     dma.need(len(contexts) == 1, "packet requires one pinned domain_context input")
     context = json.loads(captured[contexts[0]], object_pairs_hook=dma._pairs)
@@ -344,33 +356,30 @@ def _response(receipt, project, reused):
             "receipt_sha256": receipt["sha256"], "project": str(project), "reused": reused}
 
 
-def _stage_packet(staged, project, obj, packet, raw, captured, catalog, run_dir, dma_scripts, ap):
-    """Stage imported material only; the caller owns the final project manifest."""
+def _packet_files(project, obj, packet, raw, captured, catalog, run_dir, dma_scripts, ap):
+    """Prepare immutable bytes in memory. Only the caller commits the project manifest."""
     prefix = 'inputs/continuations/' + packet['continuation_id']
-    retained = staged / prefix
-    retained.mkdir(parents=True, mode=0o700)
-    ap.private_write(retained / 'packet.json', raw)
+    files = {prefix + '/packet.json': raw}
     registrations = []
     for name, body in captured.items():
         location = prefix + '/files/' + name
-        target = staged / location
-        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        ap.private_write(target, body)
+        files[location] = body
         registrations.append({'id': 'continuation-input-' + dma.digest(name.encode())[:24],
                               'path': location, 'sha256': dma.digest(body)})
     context = None
     if packet['mode'] == 'integrated':
         location = prefix + '/backend-context.json'
-        exported = dma.export(run_dir, staged / location, dma_scripts=dma_scripts, domain_id=packet['domain_id'], scoped=True)
-        dma.need(exported['material_sha256'] == packet['scope_sha256'], 'DMA context changed during initiation')
-        context = {'path': location, 'sha256': exported['sha256']}
+        body, scope_sha = dma.context_bytes(run_dir, dma_scripts=dma_scripts, domain_id=packet['domain_id'], scoped=True)
+        dma.need(scope_sha == packet['scope_sha256'], 'DMA context changed during initiation')
+        files[location] = body
+        context = {'path': location, 'sha256': dma.digest(body)}
     if catalog is not None:
         catalog = copy.deepcopy(catalog)
         catalog['source']['original_path'] = str(project / prefix / 'files' / packet['semantic_review']['path'])
         location = 'inputs/dma-catalog.json'
-        ap.write_json(staged / location, catalog)
+        files[location] = ap.json_bytes(catalog)
         obj['dma_import'] = {**catalog['source'], 'catalog_path': location}
-        registrations.append({'id': 'dma-catalog', 'path': location, 'sha256': dma.digest((staged / location).read_bytes())})
+        registrations.append({'id': 'dma-catalog', 'path': location, 'sha256': dma.digest(files[location])})
     paths = {row['path'] for row in obj['sources']}
     ids = {row['id'] for row in obj['sources']}
     dma.need(all(r['id'] not in ids and r['path'] not in paths for r in registrations), 'existing source registration conflicts with packet')
@@ -380,12 +389,36 @@ def _stage_packet(staged, project, obj, packet, raw, captured, catalog, run_dir,
     if packet['schema_version'] == 2:
         obj['dma_continuation_selection'] = _selection(packet, raw)
     receipt = _result(packet, obj['id'], context, obj.get('semantic_continuation_adoption'))
-    ap.write_json(staged / _receipt_path(prefix, obj), receipt)
-    return receipt
+    files[_receipt_path(prefix, obj)] = ap.json_bytes(receipt)
+    dma.need(all(len(body) <= ap.MAX_BYTES for body in files.values()), 'retained continuation exceeds project input limit')
+    return receipt, files
+
+
+def _ensure_parents(root, destination, win):
+    parent = destination.parent
+    if not win:
+        parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        return
+    current = root
+    for part in parent.relative_to(root).parts:
+        current = current / part
+        try:
+            win.mkdir_private(current)
+        except FileExistsError:
+            win.check_private_project(current)
+
+
+def _write_files(root, files, ap, win, *, retry=False):
+    for name, body in files.items():
+        destination = ap.no_links(root / name)
+        _ensure_parents(root, destination, win)
+        try:
+            ap.private_write(destination, body)
+        except FileExistsError:
+            dma.need(retry and ap.read_bytes(destination, MAX_TOTAL) == body, 'concurrent adoption input changed')
 
 
 def _adopt_existing(project, existing, decision, packet_path, packet, raw, captured, catalog, run_dir, dma_scripts, ap):
-    import fcntl
     topics = ap.routing_helper('dma_topics')
     dma.need(decision is not None and not topics.bound(existing, project), 'existing project requires explicit continuation adoption')
     decision_pin = topics.pin(project, decision, ap)
@@ -394,36 +427,37 @@ def _adopt_existing(project, existing, decision, packet_path, packet, raw, captu
     _adoption_decision(project, existing, packet, decision_pin, ap, first=True)
     updated = copy.deepcopy(existing)
     updated['semantic_continuation_adoption'] = decision_pin
-    with tempfile.TemporaryDirectory(prefix='.dma-adoption-', dir=project.parent) as temp:
-        staged = Path(temp)
-        receipt = _stage_packet(staged, project, updated, packet, raw, captured, catalog, run_dir, dma_scripts, ap)
-        # Concurrent adoptions share a directory lock. Keep other writers' manifest
-        # changes, and publish only complete, non-replacing immutable artifacts.
-        directory = os.open(project, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            fcntl.flock(directory, fcntl.LOCK_EX)
-            current = ap.load_project(project)[1]
-            if current.get('dma_continuation') == updated['dma_continuation'] and current.get('semantic_continuation_adoption') == decision_pin:
-                return initiate(packet_path, project, run_dir=run_dir, dma_scripts=dma_scripts, decision=decision)
-            dma.need(current == existing and not topics.bound(current, project), 'existing project changed during adoption')
-            materials = [(src, ap.no_links(project / src.relative_to(staged))) for src in staged.rglob('*') if src.is_file()]
-            for src, dest in materials:
-                dma.need(not dest.exists() or dest.is_file() and ap.read_bytes(dest, MAX_TOTAL) == src.read_bytes(),
-                         'retained adoption path already has different bytes')
-            _current(packet, run_dir, dma_scripts)
-            dma.need(validate_packet(packet_path)[1] == raw, 'incoming packet changed during adoption')
-            _adoption_decision(project, current, packet, decision_pin, ap, first=True)
-            ap.validation_helper().before_mutation()
-            for src, dest in materials:
-                dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-                try:
-                    os.link(src, dest)
-                except FileExistsError:
-                    dma.need(ap.read_bytes(dest, MAX_TOTAL) == src.read_bytes(), 'concurrent adoption input changed')
-            dma.need(ap.load_project(project)[1] == existing, 'existing project changed during adoption')
-            ap.write_json(project / 'project.json', updated, replace=True)
-        finally:
-            os.close(directory)
+    receipt, files = _packet_files(project, updated, packet, raw, captured, catalog, run_dir, dma_scripts, ap)
+    win = dma.windows_backend()
+    with ap.dma_project_lock(project):
+        current = ap.load_project(project)[1]
+        if current.get('dma_continuation') == updated['dma_continuation'] and current.get('semantic_continuation_adoption') == decision_pin:
+            return initiate(packet_path, project, run_dir=run_dir, dma_scripts=dma_scripts, decision=decision)
+        dma.need(current == existing and not topics.bound(current, project), 'existing project changed during adoption')
+        for name, body in files.items():
+            dest = ap.no_links(project / name)
+            dma.need(not dest.exists() or dest.is_file() and ap.read_bytes(dest, MAX_TOTAL) == body,
+                     'retained adoption path already has different bytes')
+        _current(packet, run_dir, dma_scripts)
+        dma.need(validate_packet(packet_path)[1] == raw, 'incoming packet changed during adoption')
+        _adoption_decision(project, current, packet, decision_pin, ap, first=True)
+        ap.validation_helper().before_mutation()
+        if win:
+            _write_files(project, files, ap, win, retry=True)
+        else:
+            # POSIX hard links promote complete private staging files without replacing a conflicting name.
+            with tempfile.TemporaryDirectory(prefix='.dma-adoption-', dir=project.parent) as temp:
+                staged = Path(temp)
+                _write_files(staged, files, ap, None)
+                for name, body in files.items():
+                    dest = ap.no_links(project / name)
+                    _ensure_parents(project, dest, None)
+                    try:
+                        os.link(staged / name, dest)
+                    except FileExistsError:
+                        dma.need(ap.read_bytes(dest, MAX_TOTAL) == body, 'concurrent adoption input changed')
+        dma.need(ap.load_project(project)[1] == existing, 'existing project changed during adoption')
+        ap.write_json(project / 'project.json', updated, replace=True)
     return _response(receipt, project, False)
 
 
@@ -484,16 +518,28 @@ def initiate(packet_path, project, *, run_dir=None, dma_scripts=None, decision=N
     dma.need(decision is None, 'adoption requires an existing project')
     # Publish a complete project once. An interrupted private staging directory
     # never becomes the resumable project or a second imported baseline.
-    with tempfile.TemporaryDirectory(prefix=".dma-continuation-", dir=project.parent) as temporary:
-        staged = Path(temporary) / "project"
+    win = dma.windows_backend()
+    def prepare(staged):
         ap.init(staged, "DMA continuation " + packet["continuation_id"], packet.get('task_mode', 'migration'),
                 'both' if len(surfaces) == 2 else surfaces[0])
         _, obj = ap.load_project(staged)
-        receipt = _stage_packet(staged, project, obj, packet, raw, captured, catalog, run_dir, dma_scripts, ap)
+        receipt, files = _packet_files(project, obj, packet, raw, captured, catalog, run_dir, dma_scripts, ap)
+        _write_files(staged, files, ap, win)
         ap.write_json(staged / "project.json", obj, replace=True)
         _current(packet, run_dir, dma_scripts)
-        dma.need(not project.exists(), "frontend project appeared during initiation; retry against its retained receipt")
-        os.rename(staged, project)
+        dma.need(validate_packet(packet_path)[1] == raw, 'incoming packet changed during initiation')
+        return receipt
+    if win:
+        win.check_workspace(project.parent)
+        staged = project.parent / ('.dma-continuation-' + uuid.uuid4().hex)
+        receipt = prepare(staged)
+        win.publish_directory(staged, project)
+    else:
+        with tempfile.TemporaryDirectory(prefix=".dma-continuation-", dir=project.parent) as temporary:
+            staged = Path(temporary) / "project"
+            receipt = prepare(staged)
+            dma.need(not project.exists(), "frontend project appeared during initiation; retry against its retained receipt")
+            os.rename(staged, project)
     return _response(receipt, project, False)
 
 

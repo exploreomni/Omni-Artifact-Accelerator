@@ -6,6 +6,8 @@ Use your AI coding assistant to build native Omni Apps and dashboards, prepare n
 
 Choose **[Mac setup](#mac-setup)** or **[Windows setup (preview)](docs/windows-setup.md)**. Both use the same accelerator and starter prompt.
 
+Already have saved answers or source files on a locked-down Windows machine? Open your existing workspace and use the [no-install recovery prompt](docs/windows-setup.md#retry-an-interrupted-migration-without-installing-software).
+
 ### Mac setup
 
 Linux users can use these terminal steps too. To continue an existing project, reopen its original workspace and checkout. Use a separate workspace to try a new release while the project is active. [Resuming and upgrading](docs/HOW_TO.md#resume-a-project-on-its-original-version)
@@ -316,7 +318,7 @@ For migrations, choose the documented source path before exporting or running an
 | Platform | Supported starting point | Guide |
 | --- | --- | --- |
 | Hex | Supplied native exports, bounded definition/existing-run image capture, transferred results and DMA producer evidence | [Hex dashboard and App workflow](skills/omni-artifact-accelerator/references/hex-visual-run.md) |
-| Looker | Supplied API/dashboard definitions, bounded capture and typed DMA producer evidence | [Looker workflow](skills/omni-artifact-accelerator/references/looker-visual-run.md) |
+| Looker | BI Archive or dashboard IDs, state-specific generated SQL, supplied LookML, and DMA Topic handoff | [Looker workflow](skills/omni-artifact-accelerator/references/looker-visual-run.md#when-authored-lookml-is-unavailable) |
 | Power BI | Supplied PBIR/Fabric definitions, bounded source capture and DMA evidence | [Power BI workflow](skills/omni-artifact-accelerator/references/powerbi-visual-run.md) |
 | Tableau | Supplied definitions, bounded REST or official-MCP evidence and DMA enrichment | [Tableau workflow](skills/omni-artifact-accelerator/references/tableau-visual-run.md) |
 | Sigma | Dedicated specialist, guided API discovery/capture, verified evidence and reviewed Sigma converter reuse; qualified runtime required | [Sigma workflow](skills/omni-artifact-accelerator/references/sigma-visual-run.md) |

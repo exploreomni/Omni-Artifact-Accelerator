@@ -1,6 +1,14 @@
 # Windows setup (preview)
 
-Use this path for a local Windows 11 x64 workspace, a standard user account, a fixed NTFS drive, Git and an existing approved 64-bit x64 Python 3.9 or later. The preview uses native Windows Python and PowerShell 5.1 or 7. Source checks have been run on macOS. End-to-end operation on Windows still needs verification.
+Use this path for a local Windows 11 x64 workspace, a standard user account, a fixed NTFS drive and an existing approved 64-bit x64 Python 3.9 or later. An existing checkout or approved complete repository copy is sufficient. Git is needed only if you choose to clone. The preview uses native Windows Python and PowerShell 5.1 or 7. Source checks have been run on macOS. End-to-end operation on Windows still needs verification.
+
+## Retry an interrupted migration without installing software
+
+Open the workspace that already contains the accelerator copies and use this prompt:
+
+> Use the local Data Model Accelerator and Omni Artifact Accelerator. Nothing can be installed. Reuse my saved interview answers, model decisions, original captures and SQL files. Check the Windows workspace, resume the last recorded stage, and tell me which specific operation needs attention if you get blocked.
+
+The agent checks each selected copy. For DMA, run its read-only `guided_workflow.py workspace-check` first. If the selected copy does not recognize that command, the fix is absent from that copy. Preserve it and any project state, and report which revision is needed. For a failed first start with saved answers and no committed state, use the matching DMA copy's `start --repo SOURCE --run NEW_RUN --answers ANSWERS`. For existing state or a recoverable revision, use `resume --run EXISTING_RUN`. For OAA, use the workspace check below and its existing project or DMA continuation. Read source captures where they are and verify recorded digests before requesting new data. A standalone SQL file without a query or state binding can still be inventoried as supplied evidence.
 
 ## Open a workspace and start a chat
 
@@ -45,15 +53,15 @@ The result reports the interpreter platform, the local workflow and the connecti
 | Operation | Windows preview scope |
 | --- | --- |
 | Local onboarding, project creation, journal, and resume | Implemented for private single-user projects on local NTFS. The assistant uses the existing `init`, `run-start`, `stage-status` and other stage commands in the selected checkout. Native behavior is pending verification. |
-| Migration and net-new design | Preserve migrations use one source-matched specification. Redesign and net-new work retain three choices. Local controls, assembly and review use the same contracts as Mac. Domo Pro Code planning accepts supplied original files. Individual readers and connected source capture need separate qualification. |
-| Additional migration readers, report imports and Data Model Accelerator handoffs | Windows execution for these paths is pending. Keep the original source evidence and handoff receipts. Use a qualified host for a reader that requires POSIX. |
+| Migration and net-new design | Preserve migrations use one source-matched specification. Redesign and net-new work retain three choices. Local controls, assembly and review use the same contracts as Mac. Domo Pro Code planning accepts supplied original files. Live source connectors and individual importers have separate qualification. |
+| Reviewed Looker files and DMA handoffs | The preview supports checking retained Looker evidence, offline SQL planning and packaging, and local DMA continuation with the matched accelerator versions. Keep the source and packet digests. Live Looker capture, other importers and restricted-user verification have separate requirements. |
 | Existing Omni MCP or CLI | Discover an operation-specific host MCP tool or existing Windows CLI. A declared route still needs identity and access checks. Host-managed read access can support authorized discovery. |
 | Windows CLI release | Existing executable inspection and release planning are available. For a separately approved, pinned binary, a scoped version preview prepares the exact host action. Packaged installation and tenant transport require further Windows qualification. [CLI setup](../skills/omni-artifact-accelerator/references/omni-cli-setup.md) |
 | Native create, update, publication, installed-skill activation and local visual MCP server | Outside this Windows preview. Record the missing operation and retain the candidate for authorized continuation. The host's Omni connector and the optional local visual MCP server are separate tools. |
 
 ## Recovery
 
-If the local gate is blocked, retain the original brief, source evidence and last recorded stage. The assistant can continue permitted read-only discovery. Stop dependent builds and native writes. Avoid generating an alternative App outside the journal or asking the tester to publish a diagnostic App and paste logs.
+If there is no usable interpreter, private local workspace or supported operation, continue the interview and reconcile already approved evidence in the agent. Record the specific missing capability and keep runtime-dependent gates pending. Retain the original brief, source evidence and last recorded stage. The assistant can continue permitted read-only discovery. Stop dependent builds and native writes. Avoid generating an alternative App outside the journal or asking the tester to publish a diagnostic App and paste logs.
 
 New Windows projects are prepared privately under a unique `.oaa-init-*` directory and moved into the requested name only after local initialization completes. After an interruption, leave any staging directory and prior project intact. Resume a completed project from the original workspace. If the requested project was never committed, a new initialization can use the still-unused project name. Inspect leftovers before separately authorized cleanup. Switching machines, changing a checkout in place, or downgrading an upgraded journal requires separate review. [Project continuity](HOW_TO.md#resume-a-project-on-its-original-version)
 

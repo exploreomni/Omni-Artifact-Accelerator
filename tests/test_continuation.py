@@ -7,7 +7,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills/omni-backend-handoff/scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -208,18 +208,62 @@ class ContinuationTests(unittest.TestCase):
         self.assertTrue(Path(obj["dma_import"]["original_path"]).is_file())
         self.assertFalse((self.project / "evidence/migration-scope.json").exists())
 
+    def test_windows_routing_uses_sibling_publish_and_rejects_ntfs_name_aliases(self):
+        # Route simulation checks protocol sequencing. NTFS behavior is qualified on a native host.
+        ap = c._analyst()
+        win = Mock()
+        win.no_links.side_effect = ap.no_links
+        win.read_path.side_effect = ap.read_bytes
+        win.mkdir_private.side_effect = lambda target: target.mkdir(mode=0o700)
+        def publish(src, dest):
+            self.assertEqual(src.parent, dest.parent)
+            self.assertFalse(dest.exists())
+            self.assertTrue((src / "continuation-receipt.json").is_file())
+            src.rename(dest)
+        win.publish_directory.side_effect = publish
+        # On Windows use the installed backend so the synthetic run also verifies real DACLs and moves.
+        backend = dma.windows_backend() or win
+        with patch.object(dma, 'windows_backend', return_value=backend):
+            self.assertFalse(self.initiate()['reused'])
+            self.assertTrue(self.initiate()['reused'])
+            self.assertEqual(c.project_selection(self.project)['topic_names'], ['orders'])
+            if backend is win:
+                win.publish_directory.assert_called_once()
+                win.check_workspace.assert_called_once_with(self.root)
+            else:
+                self.assertEqual(backend.check_private_project(self.project), self.project)
+            self.packet['files'].append({**self.packet['files'][0], 'path': 'Context/extra.json', 'purpose': 'mapping'})
+            self.save()
+            with self.assertRaisesRegex(ValueError, 'ambiguous Windows'):
+                self.initiate()
+
+    def test_windows_integrated_context_export_preserves_wire_bytes_and_refuses_replace(self):
+        win = Mock()
+        ap = c._analyst()
+        win.no_links.side_effect = ap.no_links
+        win.private_write.side_effect = ap.private_write
+        backend = dma.windows_backend() or win
+        target = self.root / 'exported.json'
+        with patch.object(dma, 'windows_backend', return_value=backend), patch.object(dma, 'trusted_dma', return_value=self.gw):
+            expected, material = dma.context_bytes(self.root / 'run', dma_scripts=self.runtime, domain_id='orders')
+            actual = dma.export(self.root / 'run', target, dma_scripts=self.runtime, domain_id='orders')
+            self.assertEqual((actual['sha256'], actual['material_sha256']), (dma.digest(expected), material))
+            self.assertEqual(target.read_bytes(), expected)
+            with self.assertRaises(FileExistsError):
+                dma.export(self.root / 'run', target, dma_scripts=self.runtime, domain_id='orders')
+
     def test_interrupted_import_does_not_publish_partial_project(self):
         ap = c._analyst()
-        real_write = ap.write_json
-        def fail_catalog(target, value, **kwargs):
+        real_write = ap.private_write
+        def fail_catalog(target, value, *args, **kwargs):
             if target.name == "dma-catalog.json":
                 raise OSError("synthetic interruption")
-            return real_write(target, value, **kwargs)
-        with patch.object(c, "_analyst", return_value=ap), patch.object(ap, "write_json", side_effect=fail_catalog):
+            return real_write(target, value, *args, **kwargs)
+        with patch.object(c, "_analyst", return_value=ap), patch.object(ap, "private_write", side_effect=fail_catalog):
             with self.assertRaisesRegex(OSError, "interruption"):
                 self.initiate()
         self.assertFalse(self.project.exists())
-        self.assertFalse(list(self.root.glob(".dma-continuation-*")))
+        self.assertEqual(bool(list(self.root.glob(".dma-continuation-*"))), sys.platform == "win32")
         self.assertFalse(self.initiate()["reused"])
 
     def test_changed_same_id_or_retained_bytes_refuse_overwrite(self):

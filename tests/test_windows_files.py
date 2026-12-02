@@ -106,6 +106,25 @@ except BlockingIOError:
         with self.assertRaises(ValueError):
             W.read_path(path, 100)
 
+    def test_native_ntfs_rejects_shared_outputs_aliases_and_overwrites(self):
+        source = SCRIPTS.parents[1] / "omni-artifact-translator/scripts/looker_capture.py"
+        spec = importlib.util.spec_from_file_location("native_looker_capture", source)
+        capture = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(capture)
+        files = capture.F
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp)
+            with self.assertRaises(ValueError):
+                files.private_directory(parent)
+            root = files.private_directory(parent / "private")
+            pin = files.write_once(root, "original.sql", b"SELECT 1")
+            with self.assertRaises(FileExistsError):
+                files.write_once(root, "original.sql", b"changed")
+            self.assertEqual(files.read_pin(root, pin), b"SELECT 1")
+            for name in ("original.sql:other", "NUL", "original.sql."):
+                with self.assertRaises(ValueError):
+                    files.read_file(root / name)
+
     def test_directory_reparse_points_are_rejected_on_read_and_write(self):
         import _winapi
         destination, alias = self.parent / 'outside', self.root / 'junction'

@@ -57,11 +57,27 @@ class LookerHostTests(unittest.TestCase):
                 command.capture(False)
         self.assertFalse(self.calls)
 
+    def test_compilation_has_an_independent_startup_grant(self):
+        self.write('inputs/compile.json', {'compilations': [{'binding_id': 'day'}]})
+        args = (self.root, sys.executable, 'inputs/compile.json', 'inputs/capture', self.runner)
+        with self.assertRaisesRegex(ValueError, 'compile_not_authorized'):
+            m.LookerCommand(*args, allow_query=True)
+        with patch.dict(os.environ, {'LOOKER_ACCESS_TOKEN': 'synthetic-source'}):
+            m.LookerCommand(*args, allow_query=True, allow_compile=True).capture(False)
+        flags = self.calls[0][0]
+        self.assertIn('--allow-source-compile', flags)
+        self.assertIn('--mcp-compile-checkpoint', flags)
+        self.assertNotIn('--allow-source-query', flags)
+        self.write('inputs/mixed.json', {'compilations': ['day'], 'renders': ['image']})
+        with self.assertRaisesRegex(ValueError, 'compile_requires_separate_request'):
+            m.LookerCommand(self.root, sys.executable, 'inputs/mixed.json', 'inputs/capture',
+                            self.runner, allow_query=True, allow_compile=True)
+
     def test_render_also_requires_query_grant_and_capture_cannot_bypass_file_checks(self):
         self.write('inputs/renders.json', {'capture_id': 'one', 'renders': [{'id': 'reviewed'}]})
         with self.assertRaisesRegex(ValueError, 'query_not_authorized'):
             m.LookerCommand(self.root, sys.executable, 'inputs/renders.json', 'inputs/capture', self.runner)
-        with self.assertRaisesRegex(ValueError, 'looker_format_required'):
+        with self.assertRaisesRegex(ValueError, 'host.enum_rejected'):
             m.Bridge(self.root).call('looker_translate', {'source': 'inputs/request.json',
                 'format': 'looker-capture', 'output': 'evidence/inventory.json'})
 
@@ -77,7 +93,7 @@ p.C.capture=functools.partial(p.C.capture,transport=p.Transport(),now=p.NOW)
 raise SystemExit(p.C.main(sys.argv[2:]))
 '''
         def runner(args, **options):
-            return subprocess.run([args[0], '-c', code, str(Path(__file__).resolve().parent), *args[2:]], **options)
+            return subprocess.run([args[0], '-I', '-S', '-B', '-c', code, str(Path(__file__).resolve().parent), *args[2:]], **options)
         command = m.LookerCommand(self.root, sys.executable, 'inputs/actual-request.json',
                                   'inputs/actual-capture', runner, allow_query=True)
         with patch.dict(os.environ, {'LOOKER_ACCESS_TOKEN': source.p.TOKEN}):
