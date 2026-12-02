@@ -10,6 +10,7 @@ import re
 
 
 NAME = re.compile(r'[a-z_][a-z0-9_]{0,119}\Z')
+NATIVE_ID = re.compile(r'[A-Za-z_][A-Za-z0-9_]{0,254}\Z')
 SHA = re.compile(r'[a-f0-9]{64}\Z')
 AGGREGATES = {'sum', 'count', 'count_distinct', 'average', 'min', 'max'}
 MAX_BYTES = 8 * 1024 * 1024
@@ -49,15 +50,20 @@ def name(value, path):
     return value
 
 
-def names(value, path):
-    result = [name(item, path) for item in array(value, path)]
+def native_id(value, path):
+    require(type(value) is str and NATIVE_ID.fullmatch(value), 'unsupported_identifier', path)
+    return value
+
+
+def names(value, path, identifier=name):
+    result = [identifier(item, path) for item in array(value, path)]
     require(len(result) == len(set(result)), 'duplicate_identifier', path)
     return result
 
 
 def field(value, path):
     parts = string(value, path).split('.')
-    require(len(parts) == 2 and all(NAME.fullmatch(part) for part in parts), 'expected_view_field', path)
+    require(len(parts) == 2 and all(NATIVE_ID.fullmatch(part) for part in parts), 'expected_view_field', path)
     return tuple(parts)
 
 
@@ -129,7 +135,7 @@ def _native_scalar(value):
             return json.loads(value, object_pairs_hook=unique_keys, parse_constant=reject_constant)
         except ValueError:
             # Omni can format simple identifier lists as [ name, view.field ].
-            if re.fullmatch(r'\[\s*[a-z_][a-z0-9_.]*(?:\s*,\s*[a-z_][a-z0-9_.]*)*\s*\]', value):
+            if re.fullmatch(r'\[\s*[A-Za-z_][A-Za-z0-9_.]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_.]*)*\s*\]', value):
                 return [_native_scalar(token.strip()) for token in value[1:-1].split(',')]
             raise
     if (not value or value[0] in '-?:,]}#&*!|>%@`' or ' #' in value or ': ' in value
@@ -139,7 +145,7 @@ def _native_scalar(value):
     return value
 
 
-_NATIVE_KEY = re.compile(r'([a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)?):(?: +(.*))?\Z')
+_NATIVE_KEY = re.compile(r'([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?):(?: +(.*))?\Z')
 
 
 def _native_tokens(text):
@@ -290,15 +296,71 @@ def baseline_inputs(baseline):
     require(isinstance(views, dict) and 0 < len(views) <= 5000, 'physical_views_required', 'baseline.views')
     dimensions, measures = set(), set()
     for view, entry in views.items():
-        name(view, 'baseline.views')
+        native_id(view, 'baseline.views')
         shape(entry, {'physical_binding', 'dimensions', 'measures'}, set(), 'baseline.views.' + view)
         string(entry['physical_binding'], 'baseline.views.' + view + '.physical_binding')
-        dims = names(entry['dimensions'], 'baseline.views.' + view + '.dimensions')
-        mets = names(entry['measures'], 'baseline.views.' + view + '.measures')
+        dims = names(entry['dimensions'], 'baseline.views.' + view + '.dimensions', native_id)
+        mets = names(entry['measures'], 'baseline.views.' + view + '.measures', native_id)
         require(not set(dims).intersection(mets), 'field_name_collision', 'baseline.views.' + view)
         dimensions.update(view + '.' + item for item in dims)
         measures.update(view + '.' + item for item in mets)
     return dimensions, measures
+
+
+def native_view_paths(raw):
+    """Use exact returned file/name pairs. A display directory or basename is not a binding."""
+    files, names = raw.get('files'), raw.get('viewNames')
+    require(isinstance(files, dict) and isinstance(names, dict), 'native_view_map_required', 'viewNames')
+    paths, ids = {}, {}
+    for left, right in names.items():
+        leaf = left.rsplit('/', 1)[-1]
+        if right == '' and left in files and (leaf in ('model', 'relationships', 'model.yaml', 'relationships.yaml')
+                                               or leaf.endswith(('.topic', '.model', '.relationships'))):
+            continue
+        require(isinstance(right, str) and ((left in files) != (right in files)),
+                'unresolved_native_view_map', 'viewNames')
+        path, native_id = (left, right) if left in files else (right, left)
+        require(path.endswith('.view') and NATIVE_ID.fullmatch(native_id)
+                and paths.get(path, native_id) == native_id and ids.get(native_id, path) == path,
+                'ambiguous_native_view_map', 'viewNames')
+        paths[path], ids[native_id] = native_id, path
+    return ids
+
+
+def observed_bindings(raw, requested, resolved_views):
+    """Verify selected native IDs, physical relation components and reviewed fields from supplied originals."""
+    paths = native_view_paths(raw)
+    result = {}
+    for native_id, expected in requested.items():
+        path = paths.get(native_id)
+        require(path is not None, 'native_view_id_unobserved', native_id)
+        require(not path.endswith('.query.view'), 'physical_view_requires_owner_review', path)
+        try:
+            document = _native_document(raw['files'][path])
+        except (ValueError, RecursionError):
+            raise SpecError('unsupported_native_view_document', path) from None
+        require(isinstance(document, dict) and not any(k in document for k in
+                ('sql', 'query', 'materialized_query', 'sql_table_name', 'extends', 'template', 'uploaded_table_name'))
+                and document.get('ignored', False) is False, 'physical_view_requires_owner_review', path)
+        parts = [document['catalog']] if 'catalog' in document else []
+        # Omni documents the view filename as the default table_name. A folder
+        # label does not establish the database schema. Keep identifier case.
+        parts.extend([document.get('schema'), document.get('table_name', path.rsplit('/', 1)[-1][:-5])])
+        require(all(type(part) is str and re.fullmatch(r'[A-Za-z0-9_$-]+', part) for part in parts),
+                'physical_component_requires_review', path)
+        require('.'.join(parts) == expected['physical_binding'], 'physical_binding_changed', path)
+        for key in ('dimensions', 'measures'):
+            if resolved_views is None:
+                fields = document.get(key, {})
+                require(isinstance(fields, dict), 'unsupported_native_fields', path)
+                known = {name for name, field in fields.items() if isinstance(field, dict) and field.get('ignored', False) is False}
+            else:
+                require(native_id in resolved_views, 'native_view_id_unobserved', native_id)
+                known = resolved_views[native_id][key]
+            require(set(expected[key]) <= known, 'native_field_unobserved', path + '.' + key)
+        result[native_id] = {'path': path, 'physical_binding': parts, 'file_sha256': sha(raw['files'][path]),
+                             'checksum': raw['checksums'][path]}
+    return result
 
 
 def join_definitions(rows, base, dimensions, baseline):
@@ -355,7 +417,7 @@ def measure_definitions(rows, dimensions, existing, scope):
     for i, row in enumerate(array(rows, 'measures')):
         path = 'measures.' + str(i)
         shape(row, {'view', 'name', 'field', 'aggregate_type', 'review_ref'}, {'label', 'description', 'filters'}, path)
-        view = name(row['view'], path)
+        view = native_id(row['view'], path)
         member = name(row['name'], path)
         identity = view + '.' + member
         require(view in scope and row['field'] in dimensions and field(row['field'], path)[0] == view,
@@ -398,7 +460,7 @@ def topic_document(spec):
     dimensions, existing = baseline_inputs(baseline)
     shape(topic, {'name', 'base_view', 'label', 'fields'}, {'path', 'description'}, 'topic')
     topic_name = name(topic['name'], 'topic.name')
-    base = name(topic['base_view'], 'topic.base_view')
+    base = native_id(topic['base_view'], 'topic.base_view')
     require(base in baseline['views'], 'base_view_unresolved', 'topic.base_view')
     path = topic_path(topic.get('path', topic_name + '.topic'), topic_name)
     joins, relationships, scope = join_definitions(spec.get('joins', []), base, dimensions, baseline)

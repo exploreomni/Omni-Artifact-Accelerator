@@ -323,6 +323,11 @@ def semantic_definitions(snapshot, bindings, control_bindings=None):
                     ap.need(type(name) is str and name not in fields, "standalone.ambiguous_field_definition")
                     fields[name] = {"kind": kind, "definition": copy.deepcopy(field)}
         ap.need(set(binding["field_ids"]) <= set(fields), "standalone.native_field_missing")
+        query = binding["query"]
+        outputs = set(query.get("fields", []))
+        sorts = {sort["column_name"] for sort in query.get("sorts", [])}
+        ap.need(all(fields[name]["kind"] != "filter_only_fields" for name in (outputs | sorts) if name in fields),
+                "standalone.filter_only_field_requires_filter_use")
         definition = {"query_key": binding["query_key"], "topic": binding["topic"],
                       "fields": {name: fields[name] for name in sorted(binding["field_ids"])}}
         if "control_id" in binding:

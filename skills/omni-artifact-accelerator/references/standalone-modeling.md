@@ -42,6 +42,29 @@ Use `kind: omni_modeling_discovery`, schema 1, `topic_name`, `context`, `invento
 
 The `omni_modeling_inventory` carries that context, `connection_id`, pinned raw `identity` and `models`, full observed `topic_names`, `complete`, `model_visibility` (complete or limited), `physical_status` (ready, missing or unknown), and `suitability` keyed by Topic with `status` (suitable, unsuitable or unknown) and `reason`. Attach a scoped modeling `baseline` pin for authoring. A complete read requires visibility across the model. For an authorized organization credential, also attach a `branch_author` pin identifying a scoped branch edit. It may establish branch authorship under the specific host checks. Effective viewer evidence uses the viewer's own context.
 
+### Bind existing views before authoring a Topic
+
+The BI engineer captures the shared model's combined YAML for the selected development branch with checksums and retains the original JSON. Use the exact native view IDs returned in `viewNames` for the base view, joins, fields and policy. Capture once per scoped inventory and reuse the pin across Topics prepared against that snapshot. A similarly named view in another schema or a renamed display folder is a different binding. Existing governed Topics and DMA-selected Topics use their own readback and ownership paths. [Get model YAML](https://docs.omni.co/api/models/get-model-yaml)
+
+Add a `view_observation` file pin to the discovery inventory or the individual candidate request. Its engagement-local JSON has this shape (replace the placeholders with actual captured values).
+
+```json
+{
+  "kind": "omni_view_binding_observation",
+  "schema_version": 1,
+  "context": {"base_url":"https://example.omni.test","model_id":"shared-id","branch_id":"branch-id","workbook_model_id":null,"principal_id":"membership-id"},
+  "connection_id": "connection-id",
+  "observed_at": "2026-01-15T10:20:00Z",
+  "source_ref": "capture/branch-model-yaml",
+  "request": {"modelId":"shared-id","branchId":"branch-id","mode":"combined","includeChecksums":true},
+  "yaml_response": {"path":"evidence/branch-model-yaml.json","sha256":"<original file digest>"}
+}
+```
+
+A selected native view must map to one exact returned file. Its physical `[catalog.]schema.table` and existing field names must match the reviewed baseline, preserving case. The documented default `table_name` is the view filename. Missing schema, dynamic relations, ambiguous maps and unsupported YAML require model-owner review. If inherited fields do not appear in the file, add a `model_views` pin to the observation. This file contains the same `context`, `request: {"modelId":"shared-id","branch_id":"branch-id"}`, and a `response` pin to the full original model views response (`success`, `views[].name`, `views[].fields[].name` and `type`). The CLI operation is `omni models get-views <shared-id> --branch-id <branch-id>`. With MCP request full detail. Topic-local field overrides require independent review before reuse across Topics. [Omni CLI command schema](https://github.com/exploreomni/cli/blob/main/api/openapi.json) · [View table name](https://docs.omni.co/modeling/views/parameters/table-name)
+
+The resulting version 2 candidate links the observation, physical components, exact native paths and file fingerprints. Local checks establish consistency with supplied captures. Native model validation, data comparison and viewer access still follow. Immediately before preparing a branch request, re-read the combined YAML using the original options and compare its version, identity map, contents and checksums. Retain the full branch YAML for post-write verification, including the selected views. Completed version 1 records remain replayable. To prepare a fresh branch request for a legacy candidate, resume its existing route and write a new candidate receipt with the observation.
+
 An attributable choice carries `role: user`, `reference`, `response_text`, `context`, `topic_name` and `action` (reuse_existing, translate_semantics, create_topic, extend_topic or defer). If the development branch still needs to be created, retain the initial choice as interview history, then bind the actual resolved destination and authority on the next route. Existing Topic updates are limited to additive, reviewed changes with exact source bytes. Do not broaden a policy or overwrite another owner's changes.
 
 For `verify` or `access`, supply `route`, `checks`, and one of the following:

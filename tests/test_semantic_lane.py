@@ -47,6 +47,14 @@ class SemanticLane(unittest.TestCase):
             'views':{'orders':{'physical_binding':'ANALYTICS.ORDERS','dimensions':['id','total'],'measures':[]}},
             'user_attributes':[],'access_grants':[]}
         self.inventory['baseline'] = self.put('evidence/baseline.json', self.baseline)
+        self.view_path = 'model-display-folder/orders.view'
+        self.branch_yaml = {'version':1, 'files':{self.view_path:'schema: ANALYTICS\ntable_name: ORDERS\ndimensions:\n  id: {}\n  total: {}\n'},
+                            'checksums':{self.view_path:'opaque-native-checksum'}, 'viewNames':{self.view_path:'orders'}}
+        self.view_observation = {'kind':'omni_view_binding_observation', 'schema_version':1, 'context':self.context,
+                                 'connection_id':'conn', 'request':{'modelId':'model','branchId':branch,'mode':'combined','includeChecksums':True},
+                                 'observed_at':'2026-10-01T16:00:00Z','source_ref':'capture/branch-yaml',
+                                 'yaml_response':self.put('evidence/original-branch.json', self.branch_yaml)}
+        self.inventory['view_observation'] = self.put('evidence/view-observation.json', self.view_observation)
         self.definition = {'schema_version':1,'topic':{'name':'orders','base_view':'orders','label':'Orders','fields':['orders.n']},
             'policy':{'review_ref':'policy-1','access_filters':[],'required_access_grants':[]},
             'measures':[{'view':'orders','name':'n','aggregate_type':'count','field':'orders.id','review_ref':'definition-1'}]}
@@ -100,6 +108,89 @@ class SemanticLane(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'current_route_required'):
             self.candidate(offer)
         self.assertFalse(candidate['authorizes_target_write'])
+
+    def test_observed_view_maps_only_exact_native_id_to_physical_table(self):
+        # Both names have the same basename. The other schema appears first in the response.
+        other = 'other/orders.view'
+        self.branch_yaml['files'][other] = self.branch_yaml['files'][self.view_path].replace('ANALYTICS','ARCHIVE')
+        self.branch_yaml['checksums'][other] = 'other-native'
+        self.branch_yaml['viewNames'] = {'archive__orders':other,'Analytics__Orders':self.view_path}
+        self.view_observation['yaml_response'] = self.put('evidence/qualified-branch.json',self.branch_yaml)
+        self.inventory['view_observation'] = self.put('evidence/qualified-observation.json',self.view_observation)
+        route = self.route('create_topic')
+        with self.assertRaisesRegex(ValueError,'native_view_id_unobserved'):
+            self.candidate(route)
+        self.baseline['views']['Analytics__Orders'] = self.baseline['views'].pop('orders')
+        self.inventory['baseline'] = self.put('evidence/qualified-baseline.json', self.baseline)
+        route = self.route('create_topic', previous=route, key='qualified')
+        self.definition['topic'].update(base_view='Analytics__Orders', fields=['Analytics__Orders.n'])
+        self.definition['measures'][0].update(view='Analytics__Orders', field='Analytics__Orders.id')
+        wrapped = self.load(self.candidate(route))
+        self.assertEqual(wrapped['view_binding']['views']['Analytics__Orders']['path'], self.view_path)
+        self.assertEqual(set(wrapped['candidate']['files']), {'orders.topic'})
+        self.assertIn('Analytics__Orders', wrapped['candidate']['files']['orders.topic'])
+        self.baseline['views']['Analytics__Orders']['physical_binding'] = 'ARCHIVE.ORDERS'
+        self.inventory['baseline'] = self.put('evidence/wrong-physical.json', self.baseline)
+        route = self.route('create_topic', previous=route, key='wrong-physical-route')
+        with self.assertRaisesRegex(ValueError, 'physical_binding_changed'):
+            self.candidate(route)
+
+    def test_current_branch_plan_rechecks_names_even_if_yaml_bytes_are_unchanged(self):
+        branch = S.specialist('semantic_branch')
+        review = {k:branch.inventory(self.branch_yaml) for k in ('shared','branch')}
+        self.baseline['evidence_ref'] = 'sha256:' + branch.digest(review)
+        self.inventory['baseline'] = self.put('evidence/branch-baseline.json',self.baseline)
+        route = self.route('create_topic')
+        candidate = self.candidate(route)
+        wrapper = self.load(candidate)
+        snapshot = {'kind':'omni_semantic_branch_snapshot','schema_version':1,'context':self.context,'git_enabled':False,
+                    'baseline_ref':self.baseline['evidence_ref'], 'candidate_sha256':wrapper['candidate']['candidate_sha256'],
+                    'identity':self.who, 'models':self.models,'reviewed_baseline':review,
+                    'current':{k:copy.deepcopy(self.branch_yaml) for k in ('shared','branch')}}
+        req = {'candidate':candidate, 'route':route, 'snapshot':self.put('evidence/plan-snapshot.json', snapshot)}
+        result = self.load(self.run_request('branch-plan', req))
+        self.assertEqual([r['body']['fileName'] for r in result['requests']], ['orders.topic'])
+        snapshot['current']['branch']['viewNames'][self.view_path] = 'OTHER__orders'
+        req['snapshot'] = self.put('evidence/changed-names.json',snapshot)
+        with self.assertRaisesRegex(ValueError,'native_view_names_changed'):
+            self.run_request('branch-plan',req,key='changed-names')
+
+    def test_scope_fields_and_observation_pins_are_rechecked(self):
+        route = self.route('create_topic')
+        source = {'route':route,'definition':self.put('contracts/fields.json', self.definition)}
+        for i, (key, value) in enumerate((('connection_id','foreign'), ('context',dict(self.context, principal_id='another')),
+                                         ('request',dict(self.view_observation['request'], branchId='unrelated')))):
+            wrong = self.put('evidence/foreign.json',dict(self.view_observation, **{key:value}))
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'scope_changed'):
+                self.run_request('candidate',dict(source,view_observation=wrong),key='foreign-' + str(i))
+        observed = {'success':True,'views':[{'name':'orders','fields':[{'name':'orders.id','type':'dimension'}]}]}
+        capture = {'context':self.context, 'request':{'modelId':'model','branch_id':'dev'},
+                   'response':self.put('evidence/views.json',observed)}
+        self.view_observation['model_views'] = self.put('evidence/model-views.json',capture)
+        ref = self.put('evidence/with-fields.json',self.view_observation)
+        with self.assertRaisesRegex(ValueError, 'native_field_unobserved'):
+            self.run_request('candidate',dict(source,view_observation=ref),key='missing-field')
+        observed['views'][0]['fields'].append({'name':'total','type':'dimension'})
+        capture['response'] = self.put('evidence/views.json',observed)
+        self.view_observation['model_views'] = self.put('evidence/model-views.json',capture)
+        ref = self.put('evidence/with-fields.json',self.view_observation)
+        pin = self.run_request('candidate',dict(source,view_observation=ref),key='valid-fields')
+        S.checked_candidate(self.root, P.load_project(self.root)[1], pin, route, P, D)
+        self.put('evidence/views.json',{'success':False})
+        with self.assertRaisesRegex(ValueError,'evidence_changed'):
+            S.checked_candidate(self.root, P.load_project(self.root)[1], pin, route, P, D)
+
+    def test_missing_observation_blocks_new_work_and_historical_record_remains_readable(self):
+        del self.inventory['view_observation']
+        route = self.route('create_topic')
+        now = self.candidate(route)
+        self.assertEqual(self.load(now)['candidate']['files'], {})
+        src = self.load(now)['source']
+        legacy = S.candidate_value(self.root, P.load_project(self.root)[1], src, P, D, replay_legacy=True)
+        pin = self.put('contracts/saved-v1.json',legacy)
+        self.assertEqual(S.checked_candidate(self.root, P.load_project(self.root)[1], pin, route, P, D), legacy)
+        with self.assertRaisesRegex(ValueError,'legacy_candidate_requires_view_observation'):
+            self.run_request('branch-plan', {'candidate':pin,'route':route},key='old-plan')
 
     def test_missing_physical_routes_upstream_and_ambiguity_stays_pending(self):
         self.inventory['physical_status'] = 'missing'
@@ -200,7 +291,10 @@ class SemanticLane(unittest.TestCase):
         application = None
         if cand:
             raw = self.load(cand)['candidate']['files']
-            original = self.put('evidence/branch-yaml.json', {'version': 1, 'files':raw, 'checksums':{k:'native-revision' for k in raw}})
+            after = copy.deepcopy(self.branch_yaml)
+            after['files'].update(raw)
+            after['checksums'].update({k:'native-revision' for k in raw})
+            original = self.put('evidence/branch-yaml.json', after)
             application = self.put('evidence/branch-file.json', {'kind':'omni_branch_file_readback','model_id':'dev',
                 'candidate_sha256':digest, 'context':self.context, 'source_ref':'original/branch-model','yaml_response':original})
         case = V.Case(self.context['branch_id'])

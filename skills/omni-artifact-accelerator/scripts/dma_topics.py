@@ -313,8 +313,15 @@ def tile_fields(tile):
 
 def check_kinds(catalog,name,definitions):
     declared = {f['id']:f for f in catalog['dictionary'] if f.get('topic') == name}
+    global_filters = {f['id'] for f in catalog['dictionary']
+                      if f.get('topic') is None and f.get('kind') == 'filter_only_field'}
     for field,native in definitions.items():
         original = declared.get(field)
+        if native['kind'] == 'filter_only_fields' or field in global_filters:
+            need(original is not None and original.get('selected_for_query') is True,
+                 'selected_topic_filter_only_dictionary_row_required')
+            selected = selected_topic_fields(catalog,name)
+            need(selected is None or field in selected, 'filter_only_field_outside_topic_selections')
         if original is None:
             continue  # Timeframe selectors still require explicit catalog selection and exact native membership.
         kind = original.get('kind')
@@ -325,10 +332,20 @@ def check_kinds(catalog,name,definitions):
             need(str(aggregate).lower() == str(original['aggregate_type']).lower(), 'candidate_native_aggregate_changed')
 
 
+def selected_topic_fields(catalog,name):
+    scope = next(t for t in catalog['topics'] if t['id'] == name).get('scope')
+    selections = scope.get('selections') if isinstance(scope, dict) else None
+    if selections is None:
+        return None
+    need(isinstance(selections, dict), 'invalid_topic_selections')
+    fields = selections.get('fields')
+    need(fields is None or isinstance(fields, list) and all(text(field) for field in fields), 'invalid_topic_selections')
+    return fields
+
+
 def candidate_fields(catalog,name):
     allowed = {f['id'] for f in catalog['dictionary'] if f.get('topic') == name and f.get('selected_for_query') is True}
-    scope = next(t for t in catalog['topics'] if t['id'] == name).get('scope',{})
-    allowed.update(scope.get('selections',{}).get('fields',[]) if isinstance(scope,dict) else [])
+    allowed.update(selected_topic_fields(catalog,name) or [])
     return allowed
 
 

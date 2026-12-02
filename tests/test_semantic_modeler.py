@@ -288,6 +288,8 @@ required_access_grants:
 '''
         self.assertTrue(modeler.matches_readback(expected, expected))
         self.assertTrue(modeler.matches_readback(expected, normalized))
+        self.assertTrue(modeler.matches_readback(expected.replace('orders', 'Retail__Orders'),
+                                                normalized.replace('orders', 'Retail__Orders')))
         wrapped = normalized.replace('fields: [ orders.id, orders.net_sales, accounts.region ]',
                                      'fields:\n  [\n    orders.id,\n    orders.net_sales,\n    accounts.region\n  ]').replace(
             'description: |\n          Sum of recorded net order amounts in the selected currency.',
@@ -305,6 +307,20 @@ required_access_grants:
             with self.subTest(before=before, after=after):
                 self.assertFalse(modeler.matches_readback(expected, normalized.replace(before, after)))
         self.assertFalse(modeler.matches_readback(expected, ''))
+
+    def test_native_bindings_reject_ambiguous_registry_and_query_views(self):
+        view = 'folder/Orders.view'
+        raw = {'files':{view:'schema: Sales\ndimensions:\n  Id: {}\n', 'model':'', 'relationships':''},
+               'checksums':{view:'rev'}, 'viewNames':{'Sales__Orders':view, 'model':'','relationships':''}}
+        reviewed = {'Sales__Orders':{'physical_binding':'Sales.Orders','dimensions':['Id'],'measures':[]}}
+        self.assertEqual(modeler.observed_bindings(raw,reviewed,None)['Sales__Orders']['path'], view)
+        raw['viewNames'][view] = 'Other__Orders'
+        with self.assertRaisesRegex(ValueError,'ambiguous_native_view_map'):
+            modeler.observed_bindings(raw,reviewed,None)
+        raw['files']['x.query.view'] = raw['files'][view]
+        raw['viewNames'] = {'Sales__Orders':'x.query.view'}
+        with self.assertRaisesRegex(ValueError,'physical_view_requires_owner_review'):
+            modeler.observed_bindings(raw,reviewed,None)
 
     def test_readback_preserves_literal_policy_value_type(self):
         spec = fixture()

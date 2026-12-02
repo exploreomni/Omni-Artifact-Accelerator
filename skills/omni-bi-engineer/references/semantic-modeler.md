@@ -40,6 +40,10 @@ New measures live in Topic-scoped `views.<view>.measures`. Supported aggregation
 
 Every request carries an explicit `policy.review_ref` and lists of `access_filters` and `required_access_grants`. An empty list records a reviewed absence of that Topic-level rule. Existing user attributes and grant names must resolve against the branch baseline. Optional `always_where_filters` accept literal equality on reachable dimensions. Policies define different behaviors from dashboard filters or hidden fields. A new Topic does not inherit every rule of a separate Topic simply because both have the same base view. Preserve all required population and access restrictions; unsupported controls block generation. Test effective viewer and denied personas separately against the candidate’s branch.
 
+## Exact bindings on an existing target
+
+In the [standalone modeling workflow](../../omni-artifact-accelerator/references/standalone-modeling.md#bind-existing-views-before-authoring-a-topic), the coordinator checks the branch capture before preparing a new target change. For example, if the native name is `retail__orders` and its physical binding is `ANALYTICS.RETAIL.ORDERS`, key the baseline by `retail__orders` and refer to fields as `retail__orders.id`. Keep the same exact ID through the Topic, relationships, access filters and workbook queries. A complete local Topic specification by itself supplies a draft. The separate view observation qualifies its target binding. A DMA-owned Topic follows the existing handoff.
+
 ## Source translation
 
 Use the existing Artifact Translator adapter output, `kind: omni_analyst_source_inventory`, as `source_inventory`. Preserve the source route, inventory and full captured artifacts in the engagement. Add a `source_bindings` record for each reviewed selection:

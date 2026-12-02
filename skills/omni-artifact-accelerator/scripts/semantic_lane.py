@@ -149,7 +149,55 @@ def current_route(root, project, ref, P, D):
     return saved
 
 
-def candidate_value(root, project, source, P, D):
+def view_binding(root, ref, route, inventory, baseline, definition, P, D):
+    """Recheck captured effective branch evidence for only the views this Topic uses."""
+    evidence = D.evidence(root, ref, P)
+    ctx = route['context']
+    expected_request = {'modelId':ctx['model_id'], 'branchId':ctx['branch_id'], 'mode':'combined', 'includeChecksums':True}
+    need(evidence.get('kind') == 'omni_view_binding_observation' and evidence.get('schema_version') == 1
+         and evidence.get('context') == ctx and evidence.get('connection_id') == inventory['connection_id']
+         and evidence.get('request') == expected_request and D.text(evidence.get('source_ref')),
+         'view_observation_scope_changed')
+    D.timestamp(evidence.get('observed_at'))
+    models = D.evidence(root, inventory['models'], P)
+    branch_version = models[ctx['branch_id']].get('modelVersionId')
+    need(baseline.get('model_version_id') in (None, branch_version), 'view_observation_version_changed')
+    raw = D.evidence(root, evidence['yaml_response'], P)
+    branch = specialist('semantic_branch').inventory(raw)
+    selected = {definition['topic']['base_view']}
+    for edge in definition.get('joins', []):
+        selected.update(edge[key].split('.')[0] for key in ('from_field', 'to_field'))
+    resolved = None
+    if 'model_views' in evidence:
+        capture = D.evidence(root, evidence['model_views'], P)
+        need(capture.get('context') == ctx and capture.get('request') == {'modelId':ctx['model_id'], 'branch_id':ctx['branch_id']},
+             'model_views_scope_changed')
+        response = D.evidence(root, capture['response'], P)
+        need(response.get('success') is True and isinstance(response.get('views'), list), 'native_model_views_required')
+        resolved = {}
+        for row in response['views']:
+            need(isinstance(row, dict) and isinstance(row.get('name'), str), 'native_model_view_required')
+            name = row['name']
+            if name not in selected:
+                continue
+            need(name not in resolved and isinstance(row.get('fields'), list), 'ambiguous_or_incomplete_model_view')
+            fields = {'dimensions':set(), 'measures':set()}
+            for field in row['fields']:
+                need(isinstance(field, dict) and D.text(field.get('name'))
+                     and field.get('type') in ('dimension','measure','filter'), 'incomplete_model_view_fields')
+                if field['type'] != 'filter':
+                    field_name = field['name'].removeprefix(name + '.')
+                    fields[field['type'] + 's'].add(field_name)
+            resolved[name] = fields
+    modeler = specialist('semantic_modeler')
+    bindings = modeler.observed_bindings(raw, {v:baseline['views'][v] for v in sorted(selected)}, resolved)
+    return {'observation':ref, 'branch_inventory':branch, 'model_version_id':branch_version,
+            'view_names_sha256':specialist('semantic_branch').digest(raw['viewNames']),
+            'views':bindings, 'connection_id':inventory['connection_id'],
+            'origin_authenticated':False}
+
+
+def candidate_value(root, project, source, P, D, *, replay_legacy=False):
     spec = D.evidence(root, source, P)
     route = current_route(root, project, spec['route'], P, D)
     need(route['route'] in AUTHOR, 'standalone_branch_authoring_required')
@@ -178,14 +226,26 @@ def candidate_value(root, project, source, P, D):
         if gaps:
             value = {**value, 'status':'blocked', 'files':{}, 'changes':[], 'rollback':[], 'candidate_sha256':None,
                      'gaps':[*value['gaps'], {'code':'required_source_mapping_missing','keys':gaps,'blocking':True}]}
-    return {'kind': 'omni_modeling_candidate', 'schema_version': 1, 'source': source,
-            'route': spec['route'], 'context': ctx, 'topic_name': topic, 'candidate': value,
-            'authorizes_target_write': False}
+    wrapper = {'kind': 'omni_modeling_candidate', 'schema_version': 1, 'source': source,
+               'route': spec['route'], 'context': ctx, 'topic_name': topic, 'candidate': value,
+               'authorizes_target_write': False}
+    if replay_legacy:
+        return wrapper
+    wrapper.update(schema_version=2, view_binding=None)
+    if value['status'] == 'candidate':
+        ref = spec.get('view_observation', inventory.get('view_observation'))
+        if ref is None:
+            wrapper['candidate'] = {**value, 'status':'blocked', 'files':{}, 'changes':[], 'rollback':[],
+                                    'candidate_sha256':None, 'gaps':[*value['gaps'],
+                                     {'code':'native_view_observation_required', 'path':'view_observation', 'blocking':True}]}
+        else:
+            wrapper['view_binding'] = view_binding(root, ref, route, inventory, baseline, definition, P, D)
+    return wrapper
 
 
 def checked_candidate(root, project, ref, route_pin, P, D):
     saved = D.evidence(root, ref, P)
-    value = candidate_value(root, project, saved['source'], P, D)
+    value = candidate_value(root, project, saved['source'], P, D, replay_legacy=saved.get('schema_version') == 1)
     need(value == saved and saved['route'] == route_pin and value['candidate']['status'] == 'candidate',
          'current_resolved_candidate_required')
     return value
@@ -234,6 +294,13 @@ def verification(root, project, spec, P, D, *, artifact_sha256=None):
         need(type(raw.get('version')) is int and all(isinstance(files.get(path), str) and D.text(checksums.get(path))
              and specialist('semantic_modeler').matches_readback(expected, files[path])
              for path, expected in generated['files'].items()), 'candidate_branch_file_changed')
+        if candidate.get('view_binding'):
+            profile = specialist('semantic_modeler')
+            actual_paths = profile.native_view_paths(raw)
+            for name, binding in candidate['view_binding']['views'].items():
+                path = binding['path']
+                need(actual_paths.get(name) == path and isinstance(files.get(path), str)
+                     and profile.sha(files[path]) == binding['file_sha256'], 'branch_view_binding_changed')
     else:
         need(route['route'] == 'reuse_existing' and spec.get('candidate') is None, 'resolved_topic_required')
         fingerprint = spec.get('topic_response_sha256')
@@ -339,6 +406,7 @@ def execute(root, P, operation, request, output=None):
             name = output
         elif operation == 'branch-plan':
             wrapper = checked_candidate(root, project, req['candidate'], req['route'], P, D)
+            need(wrapper.get('view_binding'), 'legacy_candidate_requires_view_observation_rebuild')
             value = specialist('semantic_branch').prepare_branch(wrapper, D.evidence(root, req['snapshot'], P))
             name = output
         elif operation == 'governance':

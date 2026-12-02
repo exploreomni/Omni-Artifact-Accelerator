@@ -2,6 +2,8 @@
 import copy
 import importlib.util
 import json
+import subprocess
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -21,9 +23,10 @@ G = module('topic_lifecycle','tests/stage_gate_fixture.py')
 
 
 class Fixture:
-    def __init__(self, root, *, branch='branch'):
+    def __init__(self, root, *, branch='branch', filter_case=False, surface='app'):
+        self.filter_case = filter_case
         self.root = root
-        P.init(root,'Inspection workbook','net-new','app')
+        P.init(root,'Inspection workbook','net-new',surface)
         topics = ['instrument_readings','instrument_samples']
         self.topic = topics[0]
         self.ctx = {'base_url':'https://synthetic.omniapp.co','model_id':'shared',
@@ -35,11 +38,25 @@ class Fixture:
             'dictionary':[{'id':f,'topic':t,'selected_for_query':True,'kind':'dimension' if f == 'lab_group.name' else 'measure'}
                           for t in topics for f in (t+'_base.volume','lab_group.name')],
             'metrics':[],'dependencies':[],'decisions':[],'unknowns':[]}
+        if filter_case:
+            for field, topic, selected in [('band', self.topic, True), ('hidden_band', self.topic, False),
+                                           ('unknown_native', self.topic, True), ('wrong_kind', self.topic, True), ('stale_selection', self.topic, True),
+                                           ('remote_band', topics[1], True)]:
+                self.review['dictionary'].append({'id':'lab_group.' + field, 'topic':topic,
+                    'kind':'filter_only_field', 'selected_for_query':selected, 'selected_for_ai':False})
+            for field in ('global_only', 'scoped_dimension'):
+                self.review['dictionary'].append({'id':'lab_group.' + field, 'kind':'filter_only_field'})
+            self.review['dictionary'].append({'id':'lab_group.scoped_dimension','topic':self.topic,
+                'kind':'dimension','selected_for_query':True})
+            # Broad selector evidence cannot grant an excluded or missing scoped dictionary role.
+            self.review['topics'][0]['scope']['selections'] = {'fields':[
+                'lab_group.' + field for field in ('band','hidden_band','absent','unknown_native','remote_band',
+                                                     'wrong_kind','global_only','scoped_dimension')]}
         self.review['handoff_sha256'] = P.digest(P.canonical(self.review))
         rev = self.put('inputs/semantic-review.json',self.review)
         P.import_dma(root, root/rev['path'])
         self.ref = self.put('evidence/selection.json',{'kind':'dma_topic_choice','role':'user','reference':'offline-brief',
-            'topics':[self.topic],'surfaces':['app'],'request_text':'Use the instrument readings Topic.',
+            'topics':[self.topic],'surfaces':[surface],'request_text':'Use the instrument readings Topic.',
             'destination':{k:self.ctx[k] for k in ('base_url','model_id','branch_id')}})
         self.query = {'fields':[self.topic+'_base.volume','lab_group.name'], 'table':self.topic+'_base','limit':20,
                       'join_paths_from_topic_name':self.topic}
@@ -67,7 +84,7 @@ class Fixture:
             'context':self.ctx,'observation':self.put('evidence/observation.json',self.obs)}
         self.put('contracts/selection.json',self.selection)
         self.access = D.prepare(root,P,'contracts/selection.json','contracts/access.json')
-        self.row = {'consumer_id':'volume-panel','surface':'app','document_id':'instrument-report','query_key':'1',
+        self.row = {'consumer_id':'volume-panel','surface':surface,'document_id':'instrument-report','query_key':'1',
             'topic':self.topic,'question':'How many readings?','grain':'one lab group','population':'eligible readings',
             'access_case':'intended user with area restrictions','expectation_text':'12 for the permitted group',
             'expectation':self.expected,'disposition':'new','tile':self.tile}
@@ -85,9 +102,17 @@ class Fixture:
         self.cycle.evidence = lambda name, content=None: paths.get(name) or original(name,content)
 
     def response(self, t):
-        return {'success':True,'topic':{'name':t,'base_view_name':t+'_base','always_where_filters':{'area':t},
-            'views':[{'name':t+'_base','measures':[{'fully_qualified_name':t+'_base.volume'}]},
-                     {'name':'lab_group','dimensions':[{'fully_qualified_name':'lab_group.name'}]}]}}
+        group = {'name':'lab_group','dimensions':[{'fully_qualified_name':'lab_group.name'}]}
+        if self.filter_case:
+            group['filter_only_fields'] = [{'fully_qualified_name':'lab_group.' + field, 'hidden':True}
+                                            for field in ('band','hidden_band','remote_band','absent','stale_selection')]
+            group['dimensions'].extend({'fully_qualified_name':'lab_group.' + field}
+                                       for field in ('wrong_kind','global_only','scoped_dimension'))
+        topic = {'name':t,'base_view_name':t+'_base','always_where_filters':{'area':t},
+            'views':[{'name':t+'_base','measures':[{'fully_qualified_name':t+'_base.volume'}]}, group]}
+        if self.filter_case:
+            topic['default_filters'] = {'lab_group.band':{'is':'high'}}
+        return {'success':True,'topic':topic}
 
     def put(self,path,value):
         dest = self.root/path
@@ -176,6 +201,106 @@ def assert_shared_app_create(case, cycle, ctx, tile, consumer, document, queries
     case.assertEqual((root / queries['path']).read_bytes(), original_receipt)
     case.assertEqual((root / source['path']).read_bytes(), original_plan)
 
+
+class FilterOnlyBindings(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.f = Fixture(Path(temp.name).resolve()/'project', filter_case=True)
+
+    def spec(self, field, as_control=False):
+        f = self.f
+        query = copy.deepcopy(f.query)
+        control = {'control_key':'band','query_keys':['1'],'surface':'app','document_id':'instrument-report',
+                   'config':{'component_id':'band','topic':f.topic,'query_keys':['1'],'field_ids':[field]},
+                   'field_bindings':[{'field_id':field,'topic':f.topic,'pointer':'/field_ids/0'}]}
+        if not as_control:
+            query['filters'] = {field:{'kind':'EQUALS','type':'string','values':['high']}}
+        row = {**f.row, 'tile':{**f.tile,'query':query}}
+        return {**f.plan,'consumers':[row],'controls':[control] if as_control else []}
+
+    def prepare(self, spec):
+        self.f.put('contracts/test-filter-plan.json', spec)
+        return D.prepare(self.f.root,P,'contracts/test-filter-plan.json','contracts/test-filter-result.json',True)
+
+    def test_filter_and_control_both_work_in_normal_cli(self):
+        f = self.f
+        spec = self.spec('lab_group.band')
+        spec['controls'] = self.spec('lab_group.band', True)['controls']
+        spec['consumers'][0]['tile']['query']['sorts'] = [{'column_name':'lab_group.name','sort_descending':False}]
+        f.put('contracts/test-filter-plan.json', spec)
+        completed = subprocess.run([sys.executable, '-I', '-S', '-B', str(Path(P.__file__)),
+                                   'dma-topic-plan','--project',str(f.root),'--request','contracts/test-filter-plan.json',
+                                   '--output','contracts/test-filter-result.json'], capture_output=True, text=True)
+        self.assertEqual(completed.returncode, 0, completed.stderr + completed.stdout)
+        receipt = D.read(f.root,'contracts/test-filter-result.json',P)[0]
+        self.assertEqual(receipt['kind'], 'dma_topic_queries')
+        self.assertEqual(receipt['consumers'][0]['topic'], f.topic)
+        self.assertFalse(receipt['native_verified'])
+
+    def test_dashboard_guard_preserves_fixed_filter_and_control_scope(self):
+        self.f = f = Fixture(self.f.root.with_name('dashboard'), filter_case=True, surface='dashboard')
+        field = 'lab_group.band'
+        spec = self.spec(field)
+        config = {'field':field,'scope':['1']}
+        spec['controls'] = [{'control_key':'focus','surface':'dashboard','document_id':'instrument-report',
+            'config':config,'query_keys':['1'],'scope_pointer':'/scope',
+            'field_bindings':[{'field_id':field,'topic':f.topic,'pointer':'/field'}]}]
+        pin = self.prepare(spec)
+        original = f.cycle.evidence
+        f.cycle.evidence = lambda k,content=None: pin['path'] if k == 'analysis-queries' else original(k,content)
+        f.cycle.through('analysis')
+        presentations = {'data':{'1':spec['consumers'][0]['tile']},'order':['1']}
+        args = {'surface':'dashboard','document_id':'instrument-report','context':f.ctx,'presentations':presentations,
+                'controls':{'focus':config}}
+        self.assertEqual(D.guard(f.root,P,**args)['queries_sha256'], pin['sha256'])
+        workbook = 'observed-workbook'
+        context = {**f.ctx, 'workbook_model_id':workbook}
+        snapshot = {'target':{**f.ctx,'document_id':'instrument-report'}, 'identity':D.evidence(f.root,f.obs['identity'],P),
+                    'draft_context':{'workbookModelId':workbook}, 'models':{**D.evidence(f.root,f.obs['models'],P),
+                    workbook:{'id':workbook,'modelKind':'WORKBOOK','baseModelId':'branch'}},
+                    'topics':{f.topic:copy.deepcopy(f.views[f.topic])}}
+        self.assertEqual(D.guard(f.root,P,**{**args,'readback':True,'context':context,'snapshot':snapshot})['queries_sha256'], pin['sha256'])
+        snapshot['topics'][f.topic]['topic']['default_filters'] = {}
+        with self.assertRaisesRegex(ValueError,'live_topic_definition_changed'):
+            D.guard(f.root,P,**{**args,'readback':True,'context':context,'snapshot':snapshot})
+        with self.assertRaisesRegex(ValueError, 'control_scope_changed'):
+            D.guard(f.root,P,**{**args,'controls':{}})
+        del presentations['data']['1']['query']['filters']
+        with self.assertRaisesRegex(ValueError, 'saved_query_differs_from_selected_topic_plan'):
+            D.guard(f.root,P,**args)
+
+    def test_scoped_selection_and_native_filter_definition_required(self):
+        for field, reason in [('hidden_band','selected_topic_filter_only_dictionary_row_required'),
+                              ('remote_band','selected_topic_filter_only_dictionary_row_required'),
+                              ('absent','selected_topic_filter_only_dictionary_row_required'),
+                              ('stale_selection','filter_only_field_outside_topic_selections'),
+                              ('unknown_native','native_field_missing'), ('wrong_kind','native_field_kind_changed')]:
+            for control in (False, True):
+                with self.subTest(field=field, control=control), self.assertRaisesRegex(ValueError,reason):
+                    self.prepare(self.spec('lab_group.' + field, control))
+
+    def test_filter_only_projection_and_order_are_rejected_even_when_filtered(self):
+        for use in ('fields','sorts'):
+            spec = self.spec('lab_group.band')
+            query = spec['consumers'][0]['tile']['query']
+            if use == 'fields':
+                query['fields'].append('lab_group.band')
+            else:
+                query['sorts'] = [{'column_name':'lab_group.band','sort_descending':False}]
+            with self.subTest(use=use), self.assertRaisesRegex(ValueError,'filter_only_field_requires_filter_use'):
+                self.prepare(spec)
+
+    def test_global_filter_only_role_requires_explicit_topic_row_when_native_returns_dimension(self):
+        for field, allowed in [('global_only',False), ('scoped_dimension',True)]:
+            spec = self.spec('lab_group.' + field)
+            spec['consumers'][0]['tile']['query']['fields'].append('lab_group.' + field)
+            with self.subTest(field=field):
+                if allowed:
+                    self.assertTrue(self.prepare(spec))
+                else:
+                    with self.assertRaisesRegex(ValueError,'selected_topic_filter_only_dictionary_row_required'):
+                        self.prepare(spec)
 
 class TopicPolicy(unittest.TestCase):
     def setUp(self):
