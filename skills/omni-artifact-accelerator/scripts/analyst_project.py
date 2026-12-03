@@ -313,8 +313,8 @@ def init(output, name, mode, surface, branding=None, website=None, selection_pol
     if os.name == 'nt':
         win = routing_helper('windows_files')
         win.check_workspace(root.parent)
-        # A complete project becomes visible under its requested name in a single
-        # no-replace move. Keep interrupted staging for an explicit recovery.
+        # Publish the private files together. Journal identity depends on the
+        # final path, so its first event must come after the no-replace move.
         staging = root.parent / ('.oaa-init-' + uuid.uuid4().hex)
         win.mkdir_private(staging)
         try:
@@ -323,10 +323,24 @@ def init(output, name, mode, surface, branding=None, website=None, selection_pol
             win.publish_directory(staging, root)
         except (OSError, ValueError) as exc:
             raise ValueError(f"Windows initialization stopped. Inspect private staging at {staging}. {exc}") from exc
-        return {**result, 'project': str(root)}
-    root.mkdir(mode=0o700)
-    return _populate_project(root, intent, name, mode, surface, selected_surfaces,
-                             selection_policy, context_policy, modeling_lane, migration_treatment)
+        result['project'] = str(root)
+    else:
+        root.mkdir(mode=0o700)
+        result = _populate_project(root, intent, name, mode, surface, selected_surfaces,
+                                   selection_policy, context_policy, modeling_lane, migration_treatment)
+    if selection_policy == 'conversation-evidence-v1':
+        try:
+            stage_record(root, {'stage': 'selection_policy', 'selection_policy': selection_policy,
+                'expected_tail_sha256': stage_status(root)['tail_sha256'],
+                'evidence': {'policy_decision': 'evidence/selection-policy.json'}})
+        except (OSError, ValueError) as exc:
+            if os.name != 'nt':
+                raise
+            raise ValueError(f"Windows initialization stopped after creating {root}. "
+                             "Check stage-status there. If the selection policy is missing, "
+                             "record it with stage-record before any other stage. "
+                             f"{exc}") from exc
+    return result
 
 
 def _populate_project(root, intent, name, mode, surface, selected_surfaces, selection_policy,
@@ -390,9 +404,6 @@ def _populate_project(root, intent, name, mode, surface, selected_surfaces, sele
             'kind': 'workflow_selection_policy_configuration',
             'selection_policy': selection_policy, 'source': 'explicit init configuration',
             'choice_received': False, 'authorizes_external_operations': False})
-        stage_record(root, {'stage': 'selection_policy', 'selection_policy': selection_policy,
-            'expected_tail_sha256': stage_status(root)['tail_sha256'],
-            'evidence': {'policy_decision': 'evidence/selection-policy.json'}})
     return {"project": str(root), "status": "initialized", "mode": mode,
             **({"migration_treatment": project["migration_treatment"]} if mode == "migration" else {}),
             "agents_dispatched": False,

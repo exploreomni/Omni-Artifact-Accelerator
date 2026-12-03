@@ -63,7 +63,13 @@ The result reports the interpreter platform, the local workflow and the connecti
 
 If there is no usable interpreter, private local workspace or supported operation, continue the interview and reconcile already approved evidence in the agent. Record the specific missing capability and keep runtime-dependent gates pending. Retain the original brief, source evidence and last recorded stage. The assistant can continue permitted read-only discovery. Stop dependent builds and native writes. Avoid generating an alternative App outside the journal or asking the tester to publish a diagnostic App and paste logs.
 
-New Windows projects are prepared privately under a unique `.oaa-init-*` directory and moved into the requested name only after local initialization completes. After an interruption, leave any staging directory and prior project intact. Resume a completed project from the original workspace. If the requested project was never committed, a new initialization can use the still-unused project name. Inspect leftovers before separately authorized cleanup. Switching machines, changing a checkout in place, or downgrading an upgraded journal requires separate review. [Project continuity](HOW_TO.md#resume-a-project-on-its-original-version)
+Windows `init` prepares project files in a private `.oaa-init-*` directory, moves them to the requested name in one step, then records the conversation selection policy against the final path. On a healthy new project, `stage-status` reports `status: incomplete` and `next_stage: access` and exits with code 1 because access evidence is still due. When conversation evidence was requested, it also reports `selection_policy: conversation-evidence-v1`.
+
+- **Stopped before the move.** Inspect the staging path printed by `init`. Keep it for recovery. Retry at an unused project name.
+- **Stopped after creating the final directory.** Run `stage-status --project PROJECT`. If the requested policy is already recorded, resume there. If the journal is valid and the policy event is absent, use `stage-record` before any other stage. Supply `stage=selection_policy`, `selection_policy=conversation-evidence-v1`, the current `tail_sha256` as `expected_tail_sha256`, and `evidence.policy_decision=evidence/selection-policy.json`. Read the status again before continuing.
+- **An earlier version recorded a temporary path.** If the first status is invalid and the journal's `engagement` points to a former `.oaa-init-*` directory, keep that project intact. Use the fixed checkout to initialize a fresh sibling project and reuse the original source captures through the normal intake. The old journal stays bound to the path where its events were recorded.
+
+Switching machines, changing a checkout in place, or downgrading an upgraded journal requires separate review. [Project continuity](HOW_TO.md#resume-a-project-on-its-original-version)
 
 ## Preview qualification
 

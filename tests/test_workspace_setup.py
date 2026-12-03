@@ -1,5 +1,6 @@
 """Routing and lifecycle checks. Kernel behavior requires a native Windows run."""
 import importlib.util
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import sys
@@ -48,17 +49,9 @@ class WorkspaceSetupTests(unittest.TestCase):
         self.assertEqual(list(self.folder.iterdir()), [])
 
     def test_windows_init_checks_before_mkdir_and_exposes_only_complete_project(self):
-        native = mock.Mock()
-        native.no_links.side_effect = lambda p: Path(p).absolute()
-        native.mkdir_private.side_effect = lambda p: p.mkdir()
-        native.publish_directory.side_effect = lambda p, dest: p.rename(dest)
-        normal = self.ap.routing_helper
-        def route(name):
-            return native if name == 'windows_files' else normal(name)
         target = self.folder / 'My project'
         opts = (target, 'Local preview', 'net-new', 'app')
-        with mock.patch.object(self.ap, 'routing_helper', route), mock.patch.object(self.ap, 'os', wraps=os) as env:
-            env.name = 'nt'
+        with self.windows_init_route() as native:
             native.check_workspace.side_effect = ValueError('unsupported_test_host')
             with self.assertRaisesRegex(ValueError, 'unsupported_test_host'):
                 self.ap.init(*opts)
@@ -74,6 +67,109 @@ class WorkspaceSetupTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'use a new directory'):
                 self.ap.init(*opts)
             self.assertEqual(native.publish_directory.call_count, 1)
+
+    @contextmanager
+    def windows_init_route(self):
+        # Exercise the production Windows control flow and the host's real stage recorder/replayer.
+        # On POSIX, substitute only the Windows filesystem primitives used to populate and rename.
+        route = self.ap.routing_helper
+        native = mock.Mock(wraps=route('windows_files'))
+        if os.name != 'nt':
+            native.check_workspace.return_value = {'status': 'preview'}
+            native.no_links.side_effect = lambda path: Path(path).absolute()
+            native.mkdir_private.side_effect = lambda path: path.mkdir(mode=0o700)
+            def write(path, data, replace=False):
+                with path.open('wb' if replace else 'xb') as stream:
+                    stream.write(data)
+            native.private_write.side_effect = write
+            native.publish_directory.side_effect = lambda stage, final: stage.rename(final)
+        def load_helper(name):
+            return native if name == 'windows_files' else route(name)
+        with mock.patch.object(self.ap, 'os', wraps=os) as env, mock.patch.object(self.ap, 'routing_helper', load_helper):
+            env.name = 'nt'
+            yield native
+
+    def init_migration(self, output, policy='conversation-evidence-v1'):
+        return self.ap.init(output, 'Migration', 'migration', 'dashboard', branding='none',
+                            migration_treatment='preserve', selection_policy=policy)
+
+    def test_published_selection_policy_has_one_event_bound_to_the_final_path(self):
+        journal_name = self.ap.routing_helper('stage_gates').JOURNAL
+        with self.windows_init_route():
+            for policy in ('conversation-evidence-v1', 'host-verified-v1'):
+                with self.subTest(policy=policy):
+                    root = self.folder / policy
+                    self.assertEqual(self.init_migration(root, policy)['project'], str(root))
+                    status = self.ap.stage_status(root)
+                    self.assertEqual(status['next_stage'], 'access', status['findings'])
+                    self.assertEqual(status['selection_policy'], policy)
+                    self.assertEqual(status['completed_stages'], [])
+                    self.assertFalse(status['external_mutations_authorized'])
+                    path = root / journal_name
+                    if policy == 'host-verified-v1':
+                        self.assertFalse(path.exists())
+                        continue
+                    original = path.read_bytes()
+                    journal, _ = self.ap.read_json(path)
+                    self.assertEqual(journal['engagement'], str(root))
+                    self.assertEqual([e['stage'] for e in journal['events']], ['selection_policy'])
+                    self.assertEqual(status['tail_sha256'], journal['events'][0]['sha256'])
+                    self.assertEqual(self.ap.stage_status(root)['tail_sha256'], status['tail_sha256'])
+                    self.assertEqual(path.read_bytes(), original)
+                    moved = self.folder / 'relocated project'
+                    root.rename(moved)
+                    self.assertEqual(self.ap.stage_status(moved)['next_stage'], 'repair_state')
+                    self.assertEqual((moved / journal_name).read_bytes(), original)
+            self.assertEqual(list(self.folder.glob('.oaa-init-*')), [])
+
+    def test_failed_no_replace_publish_preserves_existing_destination_and_staging(self):
+        root = self.folder / 'concurrent destination'
+        journal_name = self.ap.routing_helper('stage_gates').JOURNAL
+        def collision(stage, destination):
+            destination.mkdir()
+            (destination / 'keep').write_text('original')
+            raise FileExistsError('occupied')
+        with self.windows_init_route() as native:
+            native.publish_directory.side_effect = collision
+            with self.assertRaisesRegex(ValueError, 'Inspect private staging') as error:
+                self.init_migration(root)
+            stage, = self.folder.glob('.oaa-init-*')
+            self.assertIn(str(stage), str(error.exception))
+            self.assertTrue((stage / 'project.json').is_file())
+            self.assertFalse((stage / journal_name).exists())
+            self.assertEqual([p.name for p in root.iterdir()], ['keep'])
+            self.assertEqual((root / 'keep').read_text(), 'original')
+
+    def test_policy_record_failure_after_rename_preserves_recoverable_project(self):
+        journal_name = self.ap.routing_helper('stage_gates').JOURNAL
+        with self.windows_init_route():
+            for committed in (False, True):
+                with self.subTest(committed=committed):
+                    root = self.folder / ('recorded' if committed else 'unrecorded')
+                    record = self.ap.stage_record
+                    def interrupt(path, request):
+                        if committed:
+                            record(path, request)
+                        raise OSError('interrupted policy record')
+                    with mock.patch.object(self.ap, 'stage_record', side_effect=interrupt):
+                        with self.assertRaises(ValueError) as error:
+                            self.init_migration(root)
+                    self.assertIn(str(root), str(error.exception))
+                    self.assertNotIn('.oaa-init-', str(error.exception))
+                    self.assertIn('stage-status', str(error.exception))
+                    self.assertTrue((root / 'evidence/selection-policy.json').is_file())
+                    self.assertEqual(list(self.folder.glob('.oaa-init-*')), [])
+                    status = self.ap.stage_status(root)
+                    self.assertEqual(status['next_stage'], 'access')
+                    if not committed:
+                        self.assertFalse((root / journal_name).exists())
+                        self.assertEqual(status['selection_policy'], 'host-verified-v1')
+                        record(root, {'stage': 'selection_policy', 'selection_policy': 'conversation-evidence-v1',
+                                      'expected_tail_sha256': status['tail_sha256'],
+                                      'evidence': {'policy_decision': 'evidence/selection-policy.json'}})
+                    journal, _ = self.ap.read_json(root / journal_name)
+                    self.assertEqual([e['stage'] for e in journal['events']], ['selection_policy'])
+                    self.assertEqual(self.ap.stage_status(root)['tail_sha256'], journal['events'][0]['sha256'])
 
     def test_windows_write_gate_stops_before_consulting_the_host_or_creating_files(self):
         gate = load('preview_write_gate', ROOT / 'skills/omni-app-engineer/scripts/native_write_gate.py')

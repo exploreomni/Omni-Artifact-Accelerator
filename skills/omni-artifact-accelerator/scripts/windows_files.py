@@ -333,16 +333,39 @@ def check_private_project(root):
 
 def no_links(path):
     path = canonical_path(path)
+    parts = path.parts[1:]
     with ExitStack() as stack:
         current = stack.enter_context(_volume(path))
-        for index, part in enumerate(path.parts[1:], 1):
+        matched = 0
+        for index, part in enumerate(parts, 1):
             try:
                 current = stack.enter_context(_child(current, part,
-                    READ_DIR if index < len(path.parts) - 1 else READ_ATTR,
-                    directory=True if index < len(path.parts) - 1 else None))
+                    READ_DIR if index < len(parts) else READ_ATTR,
+                    directory=True if index < len(parts) else None))
             except FileNotFoundError:
                 break
-    return path
+            matched = index
+        # Ask the already verified handle for the NTFS long spelling. Looking
+        # up the caller's string again could follow a link or preserve an 8.3
+        # alias. A not-yet-created suffix retains the requested spelling.
+        api = _api()
+        name = C.create_unicode_buffer(260)
+        size = api.GetFinalPathNameByHandleW(current, name, len(name), 0)
+        if size >= len(name):
+            name = C.create_unicode_buffer(size + 1)
+            size = api.GetFinalPathNameByHandleW(current, name, len(name), 0)
+        _ok(size)
+        prefix = '\\\\?\\'
+        if size >= len(name) or not name.value.startswith(prefix):
+            raise ValueError('direct_local_windows_drive_required')
+        existing = PureWindowsPath(name.value[len(prefix):])
+        if existing.anchor.casefold() != path.anchor.casefold() or len(existing.parts) != matched + 1:
+            raise ValueError('direct_local_windows_drive_required')
+        # Journals compare exact strings. Retain the caller's spelling for
+        # ordinary long components so previously valid engagements still replay.
+        expanded = [given if given.casefold() == actual.casefold() else _component(actual)
+                    for given, actual in zip(parts, existing.parts[1:])]
+        return type(path)(path.anchor, *expanded, *parts[matched:])
 
 
 def mkdir_private(path):
