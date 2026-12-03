@@ -25,7 +25,7 @@ FIELDS = {'schema_version', 'kind', 'packet', 'mode', 'summary', 'decisions', 'c
 OPTIONAL = {'max_packet_bytes', 'budget_reason', 'delta', 'layout'}
 STABLE_LAYOUT = 'stable-prefix-v1'
 STABLE_FIELDS = ('external_mutations_authorized', 'coverage_owner', 'classification', 'disclosure',
-                 'constraints', 'stop_conditions', 'shared_constraint_ids', 'product_constraints',
+                 'constraints', 'stop_conditions', 'shared_constraint_ids', 'product_constraints', 'migration_brief',
                  'selected_intent', 'requirements', 'role')
 INSTRUCTIONS = '''# Bounded specialist task
 
@@ -326,6 +326,8 @@ def prepare(root, request):
             'coverage_owner': 'orchestrator', 'total_requirement_count': len(requirements),
             'disclosure': request['disclosure'], 'classification': request['classification'],
             'external_mutations_authorized': False}
+    if 'migration_brief' in packet:
+        data['migration_brief'] = packet['migration_brief']
     if experience is not None:
         data['product_constraints']['experience_summary'] = experience['summary']
     if request['mode'] == 'delta':

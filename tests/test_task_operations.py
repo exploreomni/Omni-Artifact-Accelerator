@@ -60,6 +60,23 @@ class OperationsTests(unittest.TestCase):
         self.assertEqual(self.claim('attempt-3')['action'], 'reuse')
         self.assertFalse(ops.status(self.root)['execution_verified'])
 
+    def test_owned_command_must_terminate_before_checkpoint_or_review(self):
+        self.claim()
+        command = {'attempt_id': 'attempt-1', 'command_ref': 'query-1', 'state': 'running'}
+        ops.observe_command(self.root, command)
+        self.assertEqual(ops.status(self.root)['tasks'][0]['running_command_refs'], ['query-1'])
+        checkpoint = {'attempt_id':'attempt-1', 'status':'interrupted', 'reason':'stopping', 'outputs':[]}
+        with self.assertRaisesRegex(ValueError, 'still running'):
+            ops.checkpoint(self.root, checkpoint)
+        evidence = self.root / 'evidence' / 'exit.txt'
+        evidence.write_text('host observed command cancellation')
+        ops.observe_command(self.root, {**command, 'state':'cancelled', 'evidence_path':'evidence/exit.txt'})
+        evidence.write_text('modified')
+        with self.assertRaisesRegex(ValueError,'evidence changed'):
+            ops.checkpoint(self.root, checkpoint)
+        evidence.write_text('host observed command cancellation')
+        self.assertEqual(ops.checkpoint(self.root, checkpoint)['status'],'interrupted')
+
     def test_interruption_resume_and_input_drift_do_not_reuse_stale_outputs(self):
         self.claim()
         ops.checkpoint(self.root, {'attempt_id': 'attempt-1', 'status': 'interrupted', 'reason': 'Host confirmed stopped', 'outputs': []})

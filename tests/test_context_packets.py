@@ -86,6 +86,15 @@ class ContextTests(unittest.TestCase):
         self.assertIn('instruction_versions', receipt)
         self.assertEqual((self.root / report['task_path']).stat().st_mode & 0o777, 0o600)
 
+    def test_migration_constraints_reach_the_dispatched_brief(self):
+        project = P.load_project(self.root)[1]
+        project['mode'] = 'migration'
+        P.write_json(self.root / 'project.json', project, replace=True)
+        self.save_packet()
+        report = self.build()
+        rendered = (self.root / report['task_path']).read_text()
+        self.assertIn(self.packet['migration_brief'], rendered)
+
     def test_deterministic_repeat_and_immutable_output(self):
         first = self.build()
         before = (self.root / first['task_path']).stat().st_mtime_ns

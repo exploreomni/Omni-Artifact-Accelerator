@@ -34,6 +34,8 @@ The assistant asks whether you’re migrating or building something new if you h
 
 > Clone `https://github.com/exploreomni/Omni-Artifact-Accelerator.git` into a subfolder named `Omni-Artifact-Accelerator`. Read `Omni-Artifact-Accelerator/AGENTS.md` and help me get started.
 
+For sign-off driven migrations, the [batch migration guide](skills/omni-artifact-accelerator/references/migration-batches.md) covers preflight, scoped parity and verified tracker updates.
+
 ## What to expect
 
 Start with an existing Omni model, bring an exported BI experience, or continue from the companion [Data Model Accelerator](https://github.com/exploreomni/Data-Model-Accelerator). Use only the specialists the task needs.

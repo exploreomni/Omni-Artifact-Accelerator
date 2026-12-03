@@ -2,6 +2,8 @@
 import copy
 import importlib.util
 import json
+import subprocess
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -363,6 +365,39 @@ class SemanticLane(unittest.TestCase):
 
     def test_authored_topic_through_saved_consumer(self):
         self.check_binding(False)
+
+    def test_deployment_wave_handoff_from_normal_cli_keeps_blocked_status_and_exact_scope(self):
+        wave = S.specialist('omni_wave_receipt')
+        route = self.route('create_topic')
+        target = {'instance_url':self.context['base_url'],'model_id':'model','branch_id':'dev'}
+        case = {'case_id':'group','dashboard_id':'doc','wave_id':'current','query_sha256':wave.digest('query'),
+                'state_sha256':wave.digest('filters'),'expected_sha256':wave.digest('rows')}
+        plan = {'kind':'omni_migration_wave','schema_version':1,'target':target,'action':'build','wave_id':'current',
+                'baseline':{**target,'branch_id':None,'revision':9,'authored':{},'resolved':{},'schema':{}},
+                'changes':{'orders.topic':'{"base_view":"order"}'},'resolved_changes':{'orders.topic':'{"base_view":"order"}'},
+                'new_files':['orders.topic'],'portfolio':{'wave_ids':['current'],'dashboard_ids':['doc'],'cases':[case]}}
+        report = {'kind':wave.RECEIPT,'schema_version':1,'target':target,'action':'build','wave_id':'current',
+                  'request_sha256':wave.digest(plan),'execution_mode':'simulation','steps':[],'status':'blocked',
+                  'started_at':'2026-01-01T00:00:00+00:00','finished_at':'2026-01-01T00:00:01+00:00','approvals':[],
+                  'external_authorization_conferred':False,'native_verified':False,'finding':'wave.denied'}
+        report['receipt_sha256'] = wave.digest(report)
+        req = {'route':route,'plan':self.put('inputs/wave.json',plan),'receipt':self.put('evidence/wave.json',report)}
+        self.put('inputs/handoff.json',req)
+        output = 'contracts/deployment-wave-current.json'
+        cli = [sys.executable,'-I','-S','-B',P.__file__,'semantic-model','--operation','deployment-wave','--project',
+               str(self.root),'--request','inputs/handoff.json','--output',output]
+        run = subprocess.run(cli,capture_output=True,text=True)
+        self.assertEqual(run.returncode,0,(run.stdout,run.stderr))
+        saved = self.load(D.pin(self.root,output,P))
+        self.assertEqual(saved['assessment']['observed_status'],'blocked')
+        self.assertEqual(saved['assessment']['case_denominator'],1)
+        self.assertEqual(saved['assessment']['case_status_counts']['not_run'],1)
+        self.assertFalse(saved['authorizes_target_write'])
+        changed = {**plan,'target':{**target,'branch_id':'wrong'}}
+        req['plan'] = self.put('inputs/wrong-wave.json',changed)
+        self.put('inputs/handoff.json',req)
+        with self.assertRaisesRegex(ValueError,'deployment_wave_destination_changed'):
+            S.execute(self.root,P,'deployment-wave','inputs/handoff.json',output)
 
     def test_shared_standalone_topic_prepares_native_app_from_sparse_plan(self):
         self.root = self.root.with_name('shared-app')

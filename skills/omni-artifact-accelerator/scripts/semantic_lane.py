@@ -9,7 +9,7 @@ import tempfile
 
 POLICY = 'omni-modeling-v1'
 FIRST = 'contracts/semantic-route-000001.json'
-OPERATIONS = ('route', 'candidate', 'branch-plan', 'governance', 'verify', 'access', 'queries', 'panels', 'gap', 'delivery')
+OPERATIONS = ('route', 'candidate', 'branch-plan', 'governance', 'verify', 'access', 'queries', 'panels', 'gap', 'delivery', 'deployment-wave')
 AUTHOR = {'create_topic', 'translate_semantics', 'extend_topic'}
 
 
@@ -18,9 +18,9 @@ def need(value, reason):
         raise ValueError('semantic_lane.' + reason)
 
 
-@lru_cache(maxsize=4)
+@lru_cache(maxsize=5)
 def specialist(name):
-    need(name in {'semantic_modeler', 'semantic_verification', 'semantic_branch', 'semantic_governance'}, 'unknown_specialist')
+    need(name in {'semantic_modeler', 'semantic_verification', 'semantic_branch', 'semantic_governance', 'omni_wave_receipt'}, 'unknown_specialist')
     source = Path(__file__).resolve().parents[2] / 'omni-bi-engineer/scripts' / (name + '.py')
     spec = importlib.util.spec_from_file_location('oaa_' + name, source)
     module = importlib.util.module_from_spec(spec)
@@ -374,6 +374,31 @@ def execute(root, P, operation, request, output=None):
     root, project = P.load_project(root)
     D = P.routing_helper('dma_topics')
     need(not set(project['surfaces']) - D.SURFACES, 'app_or_dashboard_required')
+    if operation == 'deployment-wave':
+        need(isinstance(output,str) and re.fullmatch(r'contracts/deployment-wave-[a-zA-Z0-9_.-]+[.]json',output),
+             'deployment_wave_output_required')
+        with P.validation_operation(root):
+            source = D.pin(root,request,P)
+            req = D.evidence(root,source,P)
+            owner = 'access' if D.bound(project,root) else 'route'
+            need(set(req) == {'plan','receipt',owner}, 'deployment_wave_request')
+            if owner == 'access':
+                access, _, _ = D.checked_access(root,project,req['access'],P)
+                need(access['status'] == 'observed_from_supplied_evidence', 'deployment_wave_context_unverified')
+                ctx = access['context']
+            else:
+                route = current_route(root,project,req['route'],P,D)
+                need(route['route'] in AUTHOR | {'reuse_existing'},'deployment_wave_context_unverified')
+                ctx = route['context']
+            plan = D.evidence(root,req['plan'],P)
+            target = {'instance_url':ctx['base_url'],'model_id':ctx['model_id'],'branch_id':ctx['branch_id']}
+            need(plan['target'] == target,'deployment_wave_destination_changed')
+            receipt = D.evidence(root,req['receipt'],P)
+            assessment = specialist('omni_wave_receipt').verify_receipt(receipt,plan)
+            value = {'kind':'omni_migration_wave_handoff','schema_version':1,'project_id':project['id'],
+                     'source':source,'wave_id':plan['wave_id'],'target':target,'assessment':assessment,
+                     'authorizes_target_write':False}
+        return store(root,output,value,P,D)
     if operation == 'route' and D.bound(project, root):
         selection, _, catalog = D.current(root, project, P)
         return {'route':'dma_handoff', 'owner':'dma', 'authorizes_target_write':False,

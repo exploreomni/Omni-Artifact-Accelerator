@@ -31,7 +31,7 @@ are rejected on invocation, not just omitted from discovery.
 | `execution_status` | Current stage, choice bindings, blockers and task progress |
 | `execution_contract` | Small request contract for one fixed operation |
 | `execution_prepare` | Work packet, bounded context, preflight or reservation |
-| `execution_record` | Supplied dispatch, checkpoint, usage, blocker or review |
+| `execution_record` | Supplied dispatch, owned command observation, checkpoint, usage, blocker or review |
 | `execution_lifecycle` | Existing startup, guidance, phase, stage, intent selection/check, product brief/check and freeze |
 | `execution_review` | Explicit review policy, impact, carry or manifest |
 | `execution_analysis` | Explicit result identity and independent comparison intake |

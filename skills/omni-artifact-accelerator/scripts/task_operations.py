@@ -221,6 +221,44 @@ def record_dispatch(root, request):
         return receipt
 
 
+def observe_command(root, request):
+    """Register an owned command before launch and attach a terminal host observation on return."""
+    keys = {'attempt_id', 'command_ref', 'state'}
+    ap.need(isinstance(request, dict) and keys <= request.keys() <= keys | {'evidence_path'},
+            'Invalid command observation')
+    ref, state_label = request['command_ref'], request['state']
+    rules.text(ref)
+    ap.need(len(ref) <= 256 and state_label in {'running', 'completed', 'failed', 'cancelled'},
+            'Invalid command identity or state')
+    with locked(root) as (root, project, ledger):
+        record = attempt(ledger, request['attempt_id'])
+        ap.need(record['status'] == 'active', 'Background work must belong to an active attempt')
+        commands = record.setdefault('commands', {})
+        prior = commands.get(ref)
+        if state_label == 'running':
+            ap.need('evidence_path' not in request and (prior is None or prior['state'] == 'running'),
+                    'Terminal command identity cannot be reused')
+            ap.need(prior or len(commands) < 256, 'Too many commands in one assignment')
+            if not prior:
+                commands[ref] = {'state': 'running', 'observed_at': now()}
+        else:
+            ap.need(prior and 'evidence_path' in request, 'Register the command and retain its terminal observation')
+            pins = capture(root, [request['evidence_path']])
+            ap.need(prior['state'] == 'running' or (prior['state'] == state_label and prior['evidence'] == pins),
+                    'Terminal command observation differs')
+            if prior['state'] == 'running':
+                commands[ref] = {'state': state_label, 'evidence': pins, 'observed_at': now()}
+        return {'command_ref': ref, 'state': commands[ref]['state'], 'assurance': 'host_reported'}
+
+
+def reconcile_commands(root, record, require_success):
+    for command in record.get('commands', {}).values():
+        ap.need(command['state'] != 'running', 'An owned command is still running; wait or reconcile cancellation')
+        ap.need(not require_success or command['state'] == 'completed',
+                'Failed commands require an interrupted checkpoint before a new attempt')
+        ap.need(capture(root, list(command['evidence'])) == command['evidence'], 'Terminal command evidence changed')
+
+
 def checkpoint(root, request):
     ap.need(set(request) == {'attempt_id', 'status', 'reason', 'outputs'}, 'Invalid checkpoint fields')
     ap.need(request['status'] in {'interrupted', 'outputs_recorded'}, 'Invalid checkpoint status')
@@ -228,6 +266,7 @@ def checkpoint(root, request):
     with locked(root) as (root, project, state):
         record = attempt(state, request['attempt_id'])
         ap.need(record['status'] == 'active', 'Checkpoint requires active work')
+        reconcile_commands(root, record, request['status'] == 'outputs_recorded')
         launch = record.get('host_launch')
         if launch:
             ap.need(launch['status'] in {'completed', 'failed', 'cancelled', 'absent'},
@@ -252,6 +291,8 @@ def review_work(root, request):
         record = attempt(state, request['attempt_id'])
         ap.need(record.get('assignment'), 'Review requires an explicit assignment')
         action = request['action']
+        if action != 'status':
+            reconcile_commands(root, record, require_success=action != 'correct')
         paths = record['assignment']['outputs']
         artifacts = capture(root, paths)
         assignment, pin = read_packet(root, project, record['packet'])
@@ -287,6 +328,7 @@ def review_work(root, request):
                 successor.pop(key, None)
             successor.pop('usage_observation', None)
             successor.pop('host_launch', None)
+            successor.pop('commands', None)
             ap.need(not record.get('host_launch') or record['host_launch']['status'] in {'completed', 'failed', 'cancelled', 'absent'},
                     'Reconcile host termination before reserving a correction')
             if record['status'] == 'active':
@@ -371,6 +413,7 @@ def _status_rows(root, project, state):
                     review = {'action': 'stale'}
         rows.append({'task_id': record['task_id'], 'domain_id': assignment['domain_id'], 'stage': assignment['stage'],
                      'role': assignment['role'], 'status': state_label, 'authoring_mode': assignment['authoring_mode'],
+                     'running_command_refs': [ref for ref, command in record.get('commands', {}).items() if command['state'] == 'running'],
                      'outputs': list(record['outputs']), 'unknowns': assignment['unknowns'], 'review_status': review['action'],
                      'next_action': 'Refresh changed evidence' if stale else review.get('reason') or
                         ('Invoke or locate the reserved host worker' if state_label == 'reserved' else

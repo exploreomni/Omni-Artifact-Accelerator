@@ -431,7 +431,7 @@ def validate_request(value, *, require_service=False):
         for row in rows:
             need(
                 type(row) is dict
-                and set(row) == {"binding_id", "element_id", "source_query_id",
+                and set(row) - {"merge_component"} == {"binding_id", "element_id", "source_query_id",
                                  "expected_baseline_sha256", "filter_overrides", "context_reference"}
                 and local_id(row["binding_id"]) and row["binding_id"] not in binding_ids
                 and opaque(row["element_id"]) and row["element_id"] in elements
@@ -441,6 +441,11 @@ def validate_request(value, *, require_service=False):
                 "compile_binding_rejected",
             )
             binding_ids.add(row["binding_id"])
+            if "merge_component" in row:
+                component = row["merge_component"]
+                need(type(component) is dict and set(component) == {"merge_id", "ordinal"} and
+                     opaque(component["merge_id"]) and type(component["ordinal"]) is int and
+                     0 <= component["ordinal"] < 100, "compile_merge_component_required")
             changes = row["filter_overrides"]
             need(
                 type(changes) is dict and len(changes) <= 100
@@ -1620,9 +1625,17 @@ def validate_scope(request, dash, deps):
                 if key in dep_index:
                     queue.extend(references(key[0], dep_index[key]))
         if "expected_baseline_sha256" in query:
-            need(not any(kind == "merge_query" for kind, _ in seen)
-                 and {qid for kind, qid in seen if kind == "query"} == {query["source_query_id"]},
-                 "compile_ambiguous_or_merged_element")
+            merges = {qid for kind, qid in seen if kind == "merge_query"}
+            if "merge_component" in query:
+                component = query["merge_component"]
+                need(merges == {component["merge_id"]}, "compile_merge_owner_changed")
+                sources = dep_index.get(("merge_query", component["merge_id"]), {}).get("source_queries", [])
+                need(component["ordinal"] < len(sources) and
+                     sources[component["ordinal"]].get("query_id") == query["source_query_id"],
+                     "compile_merge_component_changed")
+            else:
+                need(not merges and {qid for kind, qid in seen if kind == "query"} == {query["source_query_id"]},
+                     "compile_ambiguous_or_merged_element")
         if query.get("query_id") is not None:
             need(
                 ("query", query["query_id"]) in seen,

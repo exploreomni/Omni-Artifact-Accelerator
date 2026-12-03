@@ -3,7 +3,7 @@ import copy
 
 OPERATIONS = {
     'execution_prepare': ('work', 'context', 'preflight', 'claim', 'recipe'),
-    'execution_record': ('dispatch', 'checkpoint', 'usage', 'blocker', 'review'),
+    'execution_record': ('dispatch', 'command', 'checkpoint', 'usage', 'blocker', 'review'),
     'execution_lifecycle': ('host_entry_check', 'host_entry_prepare', 'entry_prepare', 'entry_check', 'start', 'guidance', 'phase', 'stage', 'migration_select', 'concept_preflight', 'freeze', 'product_brief', 'product_check', 'intent_select', 'intent_check'),
     'execution_review': ('policy', 'impact', 'carry', 'manifest', 'requests'),
     'execution_qualification': ('catalog', 'record', 'check'),
@@ -28,6 +28,7 @@ FIELDS = {
     ('execution_prepare', 'recipe'): (['schema_version', 'idempotency_key', 'work', 'context', 'context_output', 'action', 'attempt_id'], ['execution_mode']),
     ('execution_record', 'dispatch'): (['attempt_id', 'host_run_reference', 'observed_model', 'observed_effort',
         'requested_model', 'requested_effort', 'execution_mode', 'fallback_reason'], []),
+    ('execution_record', 'command'): (['attempt_id', 'command_ref', 'state'], ['evidence_path']),
     ('execution_record', 'checkpoint'): (['attempt_id', 'status', 'reason', 'outputs'], []),
     ('execution_record', 'usage'): (['attempt_id', 'observation_id', 'host_run_reference', 'context_mode', 'evidence'],
         ['usage', 'elapsed_ms', 'host_instruction_bytes']),

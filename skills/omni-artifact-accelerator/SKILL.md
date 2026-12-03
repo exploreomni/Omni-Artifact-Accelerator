@@ -7,6 +7,8 @@ description: Orchestrate Omni dashboard, native App and Reports Beta design, ana
 
 Begin a new engagement with [work intent](references/work-intent.md). Ask migration or net-new, then preservation or redesign if needed. Preserve a named source in one spec, and carry its controls into implementation and QA. Three concepts apply to net-new or explicit redesign. A saved route or clear original request answers its question.
 
+For batch migrations, run the [migration preflight and sign-off workflow](references/migration-batches.md) before scoping. Bind source and target identities, visible populations and the selected asset IDs. Reuse its receipts across model and artifact work. Verify the scoped branch and post-merge results before updating a tracker.
+
 For [one-for-one dashboards](references/work-intent.md#one-for-one-dashboards), rebuild the checklist from the latest requested IDs. The design handoff maps the confirmed source to target bindings. Prepare one local candidate per selected dashboard while resolving its native draft destination.
 
 Use the [Windows preview entry](references/engagement-entry.md#windows-preview) when running under native Windows Python. Other platforms use their existing entry.

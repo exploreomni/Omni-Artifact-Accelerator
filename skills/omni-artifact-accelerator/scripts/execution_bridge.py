@@ -20,7 +20,7 @@ def definitions(tool, string, runtime=None):
         {'tool': {**string, 'enum': list(OPERATIONS)}, 'operation': string}, read=True))
     descriptions = {
         'execution_prepare': 'Prepare scoped work, bounded context, consolidated preflight or reservation using existing contracts.',
-        'execution_record': 'Retain a supplied dispatch, checkpoint, usage, blocker or review; supplied records do not authenticate execution.',
+        'execution_record': 'Retain a supplied dispatch, owned command observation, checkpoint, usage, blocker or review; supplied records do not authenticate execution.',
         'execution_lifecycle': 'Advance the existing engagement through guarded startup, guidance, phase, stage and candidate operations.',
         'execution_review': 'Inspect or explicitly adopt incremental source-review policy; no native or human acceptance implied.',
         'execution_qualification': 'Inspect fixed qualification requirements or retain/check separately qualified supplied evidence.',
@@ -151,7 +151,7 @@ def _call(root, name, args, runtime=None, host_context=None):
             helper = P.routing_helper('execution_efficiency')
             return (helper.record_usage if operation == 'usage' else helper.record_blocker)(root, request)
         helper = P.routing_helper('task_operations')
-        return {'dispatch': helper.record_dispatch, 'checkpoint': helper.checkpoint, 'review': helper.review_work}[operation](root, request)
+        return {'dispatch': helper.record_dispatch, 'command': helper.observe_command, 'checkpoint': helper.checkpoint, 'review': helper.review_work}[operation](root, request)
     if name == 'execution_lifecycle':
         if operation == 'migration_select':
             return P.select_migration_treatment(root, request['migration_treatment'])
