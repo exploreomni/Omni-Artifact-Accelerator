@@ -25,6 +25,12 @@ def fixture():
     return json.loads(guide.split('```json\n', 1)[1].split('\n```', 1)[0])
 
 
+def review_again(spec):
+    # The fixture reviewer confirms the same explicit choices for this changed synthetic input.
+    spec['placement']['input_sha256']=modeler.placement_review(spec)['input_sha256']
+    return spec
+
+
 def digest(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
@@ -92,7 +98,7 @@ class SemanticModelerTests(unittest.TestCase):
         b['baseline']['branch_id'] = 'another-development-branch'
         c = copy.deepcopy(a)
         c['measures'][0]['review_ref'] = 'updated-definition-reference'
-        values = [modeler.build_candidate(x) for x in (a, b, c)]
+        values = [modeler.build_candidate(review_again(x)) for x in (a, b, c)]
         self.assertEqual(len({r['candidate_sha256'] for r in values}), 3)
         for value in values:
             material = {k: value[k] for k in ('destination', 'spec_sha256', 'files', 'changes')}
@@ -102,6 +108,7 @@ class SemanticModelerTests(unittest.TestCase):
         spec = fixture()
         edge = dict(spec['joins'][0]); edge.pop('review_ref')
         spec['baseline']['relationships'] = [edge]
+        review_again(spec)
         obj = topic(modeler.build_candidate(spec)['files']['order_review.topic'])
         self.assertNotIn('relationships', obj)
         self.assertIn('accounts', obj['joins'])
@@ -115,8 +122,9 @@ class SemanticModelerTests(unittest.TestCase):
     def test_fixed_policy_and_measure_filters_are_distinct_from_viewer_access(self):
         spec = fixture()
         spec['measures'][0]['filters'] = {'orders.account_id': {'is': 12}}
+        review_again(spec)
         spec['policy']['always_where_filters'] = {'accounts.region': {'is': 'West: "HQ"'}}
-        obj = topic(modeler.build_candidate(spec)['files']['order_review.topic'])
+        obj = topic(modeler.build_candidate(review_again(spec))['files']['order_review.topic'])
         self.assertEqual(obj['always_where_filters'], spec['policy']['always_where_filters'])
         self.assertEqual(obj['views']['orders']['measures']['net_sales']['filters'], spec['measures'][0]['filters'])
         spec['policy']['access_filters'][0]['user_attribute'] = 'unknown'
@@ -178,7 +186,7 @@ class SemanticModelerTests(unittest.TestCase):
         binding = {'asset_key': inventory['assets'][0]['asset_key'], 'target': 'orders.net_sales',
                    'review_ref': 'formula-review', 'semantics': 'Sum net amounts once per order and currency.'}
         spec['source_bindings'] = [binding]
-        result = modeler.build_candidate(spec)
+        result = modeler.build_candidate(review_again(spec))
         self.assertEqual(result['status'], 'candidate')
         mapped, other = result['crosswalk']
         self.assertEqual((mapped['source_id'], mapped['scope'], mapped['semantics']), ('orders.net_sales', 'model-22', binding['semantics']))
@@ -244,16 +252,156 @@ class SemanticModelerTests(unittest.TestCase):
         binding = {'asset_key': tile['asset_key'], 'target': 'orders.net_sales', 'review_ref': 'query-contract',
                    'semantics': 'A reviewed total in one currency at order grain.'}
         spec['source_bindings'] = [binding]
-        candidate = modeler.build_candidate(spec)
+        candidate = modeler.build_candidate(review_again(spec))
         self.assertEqual(candidate['status'], 'candidate', candidate['gaps'])
         self.assertEqual(next(r for r in candidate['crosswalk'] if r['asset_key'] == tile['asset_key'])['status'], 'reviewed_mapping')
         binding['target'] = 'access_filter:orders.tenant_id:tenant'
         held = self.assert_blocked(spec, 'reviewed_source_mapping_required')
         self.assertTrue(all(row['status'] == 'unresolved' for row in held['crosswalk']))
 
+    def test_placement_interview_and_shared_owner_return_preserve_inputs(self):
+        spec = fixture()
+        del spec['placement']
+        before = copy.deepcopy(spec)
+        pending = self.assert_blocked(spec, 'measure_placement_interview_required')
+        self.assertEqual(pending['placement']['status'], 'needs_decision')
+        self.assertEqual(spec,before)
+        self.assertEqual({o['object_id'] for o in pending['placement']['objects'] if o['status']=='needs_decision'},
+                         {'orders.net_sales','relationship:orders->accounts'})
+        self.assertNotIn('placement',modeler._legacy_candidate(spec))
+        # A simple reuse-only Topic remains eligible with no per-object interview.
+        reused = copy.deepcopy(spec)
+        reused.update(measures=[], joins=[])
+        reused['topic']['fields']=['orders.id']
+        self.assertEqual(modeler.build_candidate(reused)['placement']['status'],'ready')
+        spec = fixture()
+        spec['placement']['decisions']['orders.net_sales']['consumer_topics'].append('other_topic')
+        result=self.assert_blocked(spec, 'shared_consumer_requires_model_owner')
+        self.assertEqual(result['owner_requests'][0]['object_id'],'orders.net_sales')
+        self.assertEqual(result['owner_requests'][0]['consumer_topics'],['order_review','other_topic'])
+        spec=fixture()
+        spec['baseline']['branch_id']='new-branch'
+        self.assert_blocked(spec,'stale_placement_decision')
+        reuse=copy.deepcopy(reused)
+        reuse['topic']['fields'].append('orders.missing_dimension')
+        result=self.assert_blocked(reuse,'selected_field_unresolved')
+        self.assertEqual(result['owner_requests'][0]['kind'],'field')
+
+    def test_malformed_new_spec_is_blocked_before_candidate_construction(self):
+        for key, value in [('measures', [{}]), ('joins', [{'to_field': 'orders.id'}]), ('topic', {})]:
+            with self.subTest(key=key):
+                spec = fixture()
+                spec[key] = value
+                blocked = self.assert_blocked(spec, 'invalid_placement_input')
+                self.assertEqual(blocked['files'], {})
+
+    def test_equivalent_shared_measure_rebinds_selection_and_crosswalk(self):
+        spec=fixture()
+        view=spec['baseline']['views']['orders']
+        native={'aggregate_type':'sum','sql':'${orders.net_amount}','description':'Shared definition'}
+        view.update(measures=['total_sales'],measure_definitions={'total_sales':native})
+        spec['topic']['fields'].append('orders.total_sales')
+        # Use the regular source translator and retain the original native ID through the rebind.
+        original={'schema_version':1,'kind':'omni_analyst_inventory_input','platform':'looker',
+                  'assets':[{'kind':'definition','source_id':'upstream.total','scope':'source_model','evidence_refs':['q'],
+                             'facets':{'query':{'status':'observed','value':{'formula':'SUM(amount)'}}}}]}
+        inventory=translator.translate(json.dumps(original).encode(),'normalized-inventory')
+        spec['source_inventory']=inventory
+        spec['source_bindings']=[{'asset_key':inventory['assets'][0]['asset_key'],'target':'orders.net_sales',
+                                  'review_ref':'source-review','semantics':'Matched independently to SUM(amount)'}]
+        result=modeler.build_candidate(review_again(spec))
+        self.assertEqual(result['status'],'candidate',result['gaps'])
+        built=topic(result['files']['order_review.topic'])
+        self.assertNotIn('views',built)
+        self.assertEqual(built['fields'].count('orders.total_sales'),1)
+        self.assertNotIn('orders.net_sales',built['fields'])
+        self.assertEqual(result['crosswalk'][0]['source_id'],'upstream.total')
+        self.assertEqual(result['crosswalk'][0]['target'],'orders.total_sales')
+        # A grant, fixed population or data type changes semantics.
+        native['required_access_grants']=['restricted']
+        result=modeler.build_candidate(review_again(spec))
+        self.assertEqual(result['status'],'blocked')
+        self.assertIn('existing_shared_measure_access_requires_review',[g['code'] for g in result['gaps']])
+
+    def test_current_local_definition_preserved_peer_definition_escalated(self):
+        spec=fixture()
+        current=modeler.build_candidate(spec)['files']['order_review.topic']
+        existing(spec,current)
+        native={'aggregate_type':'sum','sql':'${orders.net_amount}'}
+        spec['baseline']['views']['orders'].update(measures=['net_sales'],measure_definitions={'net_sales':native})
+        spec['baseline']['relationships']=[{k:v for k,v in spec['joins'][0].items() if k!='review_ref'}]
+        del spec['placement']
+        result=modeler.build_candidate(spec)
+        self.assertEqual(result['status'],'candidate',result['gaps'])
+        self.assertEqual(result['changes'],[])
+        self.assertEqual(result['files']['order_review.topic'],current)
+        peer=fixture()
+        peer['baseline']['topic_files']={'other.topic':current}
+        peer['baseline']['topic_names']=['other']
+        result=self.assert_blocked(review_again(peer),'peer_topic_uses_related_measure')
+        self.assertEqual({r['kind'] for r in result['owner_requests']},{'measure','relationship'})
+
+    def test_native_inventory_rejects_hidden_names_missing_peers_and_undeclared_edges(self):
+        spec=fixture()
+        base=spec['baseline']
+        files={key+'.view':json.dumps({'schema':'GOLD','dimensions':{f:{} for f in v['dimensions']}})
+               for key,v in base['views'].items()}
+        selected=set(base['views'])
+        def inventory():
+            raw={'files':files,'checksums':{k:'c' for k in files},'viewNames':{v+'.view':v for v in selected}}
+            return modeler.qualified_placement_inventory(raw,base,selected,definition=spec)
+        self.assertEqual(inventory()['scope'],'selected_views')
+        changed=json.loads(files['orders.view'])
+        changed['dimensions']['net_sales']={'ignored':True}
+        initial=files['orders.view']
+        files['orders.view']=json.dumps(changed)
+        with self.assertRaisesRegex(modeler.SpecError,'shared_field_name_reserved'):
+            inventory()
+        files['orders.view']=initial
+        edge={'join_from_view':'orders','join_to_view':'accounts','join_type':'left','relationship_type':'many_to_one',
+              'on_sql':'${orders.account_id} = ${accounts.id}'}
+        for name in ('relationships','relationships.yaml','relationships.yml'):
+            files[name]=json.dumps([edge])
+            with self.assertRaisesRegex(modeler.SpecError,'shared_relationship_inventory_changed'):
+                inventory()
+            del files[name]
+        files['unrelated.topic'] = 'extends: another_model\nviews:\n  unrelated_resource: !!unsupported {anything: [1,2]}\n'
+        self.assertEqual(inventory()['scope'],'selected_views')
+        files['other.topic']=modeler.build_candidate(spec)['files']['order_review.topic']
+        with self.assertRaisesRegex(modeler.SpecError,'peer_topic_usage_missing'):
+            inventory()
+
+    def test_shared_reuse_skips_peer_parsing_and_mixed_access_requires_owner(self):
+        spec=fixture()
+        spec.pop('placement')
+        spec['joins']=[]
+        spec['topic']['fields']=['orders.net_sales']
+        base=spec['baseline']
+        definition={'sql':'${orders.net_amount}','aggregate_type':'sum'}
+        view=base['views']['orders']
+        view.update(measures=['total'],measure_definitions={'total':definition})
+        base['topic_files']={'unrelated.topic': 'extends: an_unrelated_parent\nviews:\n  orders: !!complex\n'}
+        original=modeler._placement_topic_file
+        def unexpected(*args):
+            self.fail('Exact shared reuse must not parse peer Topic files')
+        modeler._placement_topic_file=unexpected
+        try:
+            result=modeler.build_candidate(spec)
+            self.assertEqual(result['status'],'candidate',result['gaps'])
+            self.assertEqual(topic(result['files']['order_review.topic'])['fields'], ['orders.total'])
+            files={'orders.view':json.dumps({'schema':'GOLD','measures':{'total':definition}}),**base['topic_files']}
+            raw={'files':files,'viewNames':{'orders.view':'orders'}}
+            self.assertEqual(modeler.qualified_placement_inventory(raw,base,{'orders'},definition=spec,
+                                                                   review=result['placement'])['scope'],'selected_views')
+        finally:
+            modeler._placement_topic_file=original
+        view['measures'].append('restricted_total')
+        view['measure_definitions']['restricted_total']={**definition,'required_access_grants':['reviewers']}
+        self.assert_blocked(spec,'existing_shared_measure_access_requires_review')
+
     def test_native_normalization_and_semantically_different_readbacks(self):
         spec = fixture()
-        expected = modeler.build_candidate(spec)['files']['order_review.topic']
+        expected = modeler.build_candidate(review_again(spec))['files']['order_review.topic']
         normalized = '''base_view: orders
 label: Order review
 
@@ -325,7 +473,7 @@ required_access_grants:
     def test_readback_preserves_literal_policy_value_type(self):
         spec = fixture()
         spec['policy']['always_where_filters'] = {'orders.id': {'is': 1}}
-        expected = modeler.build_candidate(spec)['files']['order_review.topic']
+        expected = modeler.build_candidate(review_again(spec))['files']['order_review.topic']
         document = topic(expected)
         document['always_where_filters']['orders.id']['is'] = True
         self.assertFalse(modeler.matches_readback(expected, json.dumps(document)))

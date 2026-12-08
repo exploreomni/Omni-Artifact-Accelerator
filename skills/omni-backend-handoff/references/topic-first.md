@@ -26,6 +26,8 @@ For connected work, retain these source records in the private engagement:
 
 ## Stage B. Map consumers and surface gaps before design
 
+An existing shared field that is missing only from the Topic’s selection can be exposed by its model owner. Preserve its native ID in the request. If a shared definition or join must change, group its affected consumers in the semantic reconstruction exchange. For a `request` row, supply the typed `semantic_placement` and the independent `expected_cases`. When selecting the returned candidate, attach the `placement_observations` pin to the Stage B plan for its dependent queries and controls. Keep unresolved consumers as `request` or `defer` so unrelated queries can proceed. [Request, return and evidence contract](cowork-contract.md)
+
 Prepare `kind: dma_topic_consumer_plan`, `schema_version: 1`, the Stage A receipt pin in `access`, and `consumers`. For each consumer supply `consumer_id`, `surface`, `document_id` (exact published locator or planned slug), `topic`, `question`, `grain`, `population`, `access_case`, `expectation_text`, and a pin to the independent `expectation`.
 
 - For `disposition: new`, include a document-scoped `query_key` and the full semantic `tile`. Set its type to query, `isSql` to false, `topicName` to the selected Topic and `query.join_paths_from_topic_name` to the same Topic. Set `query.table` to its actual base view and specify fields and limit. Qualify filters and sort fields too. This DMA authoring profile also requires the explicit query origin for an alternate-Topic exception. Unsupported calculations, composite/cross-model or SQL routes remain a gap.

@@ -28,7 +28,8 @@ class BranchPlanTest(unittest.TestCase):
                   "createdByPrincipal": json.dumps({"type":"USER", "userId":"user", "membershipId":"member"}),
                   "userId": "user", "hasGit": False}
         models = {"s": {"id": "s", "modelKind": "SHARED", "connectionId": "c"}, "b": branch}
-        raw = {"version": 1, "checksums": {"items.view":"opaque"}, "files":{"items.view":"fields"}}
+        raw = {"version": 1, "checksums": {"items.view":"opaque"}, "files":{"items.view":"fields"},
+               "viewNames":{"items.view":"items"}}
         review = {k: B.inventory(raw) for k in ("shared", "branch")}
         baseline_ref = "sha256:" + B.digest(review)
         self.spec = {"schema_version":1, "baseline":{"model_id":"s", "branch_id":"b",
@@ -36,7 +37,9 @@ class BranchPlanTest(unittest.TestCase):
             "views":{"items":{"dimensions":["category"],"measures":[],"physical_binding":"existing.items"}}},
             "topic":{"name":"inventory","label":"Inventory","base_view":"items","fields":["items.category"]},
             "policy":{"review_ref":"access-review","access_filters":[],"required_access_grants":[]}}
-        self.wrapper = {"kind":"omni_modeling_candidate", "context":self.ctx, "topic_name":"inventory",
+        self.wrapper = {"kind":"omni_modeling_candidate", "schema_version":3, "context":self.ctx, "topic_name":"inventory",
+                        "view_binding":{"connection_id":"c", "branch_inventory":review["branch"],
+                                        "model_version_id":None, "view_names_sha256":B.digest(raw["viewNames"])},
                         "candidate":M.build_candidate(self.spec)}
         self.snapshot = {"kind":"omni_semantic_branch_snapshot","schema_version":1, "context":self.ctx,
             "identity":{"keyScope":"user", "user":{"id":"user","membershipId":"member"},
@@ -57,6 +60,12 @@ class BranchPlanTest(unittest.TestCase):
         self.assertEqual(plan["requests"], [{"model_id":"s", "operation":"models yaml-create",
             "body":{"branchId":"b", "mode":"combined", "fileName":"inventory.topic",
                     "yaml":self.wrapper["candidate"]["files"]["inventory.topic"]}}])
+
+    def test_old_candidate_cannot_prepare_a_new_write(self):
+        for version in (None, 1, 2):
+            self.wrapper["schema_version"] = version
+            with self.assertRaisesRegex(ValueError, "rebuild_candidate_after_placement_review"):
+                self.prepare()
 
     def test_inventory_and_ancestry_drift(self):
         raw = self.snapshot["current"]["branch"]
@@ -97,6 +106,7 @@ class BranchPlanTest(unittest.TestCase):
             current["files"][path] = original
             current["checksums"][path] = "opaque-before"
         reviewed = {k: B.inventory(v) for k, v in self.snapshot["current"].items()}
+        self.wrapper["view_binding"]["branch_inventory"] = reviewed["branch"]
         reference = "sha256:" + B.digest(reviewed)
         self.spec["baseline"].update(topic_names=["inventory"], topic_files={path:original}, evidence_ref=reference)
         self.snapshot.update(baseline_ref=reference, reviewed_baseline=reviewed)

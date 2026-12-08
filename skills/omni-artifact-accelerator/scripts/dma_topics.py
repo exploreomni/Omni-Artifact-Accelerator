@@ -87,7 +87,9 @@ def current(root, project, P):
         return selection, None, None
     path = imported['catalog_path']
     if imported.get('exchange_id') is not None:
-        peer('cowork').select(root,imported['exchange_id'],verify_only=True)
+        cowork = peer('cowork')
+        cowork.select(root,imported['exchange_id'],verify_only=True)
+        path = cowork.selected_catalog_path(project)
     else:
         need(path == 'inputs/dma-catalog.json' and not project.get('cowork_history'), 'selected_exchange_required')
         if selection and selection.get('semantic_review'):
@@ -96,7 +98,8 @@ def current(root, project, P):
                  (root / review['path']) == Path(imported['original_path']), 'continuation_semantic_review_changed')
     saved, raw = read(root, path, P)
     file = {'path':path,'sha256':P.digest(raw)}
-    need(any(all(r.get(k) == v for k,v in file.items()) for r in project['sources']), 'catalog_registration_changed')
+    need(any(r.get('path') == imported['catalog_path'] and r.get('sha256') == file['sha256']
+             for r in project['sources']), 'catalog_registration_changed')
     rebuilt = P.validation_helper().derive(('dma_catalog_rebuild_v1',str(root),file['sha256'],imported['original_sha256']),
         lambda: P.dma_catalog(imported['original_path']))
     need(imported['original_sha256'] == rebuilt['source']['original_sha256'] and same(saved, rebuilt, P),
@@ -363,13 +366,23 @@ def gap_spec(project, rows, route, access, source, P):
          {'source_platform','route','route_reference','migration_scope_path','source_inventory_paths'}
          and text(route['route_reference']), 'backend_route_decision_required')
     stamp = P.digest(P.canonical([project['id'],access['catalog'],access['review_sha256'],source,requests,route]))[:20]
+    requirements, bindings = [], {}
+    for row in requests:
+        consumer = row['consumer_id']
+        asset = row.get('asset_id', consumer)
+        cases = [{'case_id':consumer + '-source', 'expectation':row['expectation_text']}]
+        requirement = {'id':consumer, 'question':row['question'], 'change_class':row.get('change_class','binding'),
+                       'frontend_asset_ids':[asset], 'metric_ids':row['fields'], 'grain':row['grain'],
+                       'population':row['population'], 'access_case':row['access_case'],
+                       'original_expectation':row['expectation'], 'expected_cases':cases}
+        if 'semantic_placement' in row:
+            requirement.update(semantic_placement=row['semantic_placement'], expected_cases=row.get('expected_cases',cases))
+        requirements.append(requirement)
+        binding = bindings.setdefault(asset, {'asset_id':asset, 'topic_ids':[], 'field_ids':[], 'dependency_complete':False})
+        binding['topic_ids'] = list(dict.fromkeys([*binding['topic_ids'], row['topic']]))
+        binding['field_ids'] = list(dict.fromkeys([*binding['field_ids'], *row['fields']]))
     return {'kind':'analyst_backend_request_spec','schema_version':1,'request_id':'topic-gap-'+stamp,
-            **route,'requirements':[{'id':r['consumer_id'],'question':r['question'],
-            'change_class':r.get('change_class','binding'),'frontend_asset_ids':[r.get('asset_id',r['consumer_id'])], 'metric_ids':r['fields'],
-            'grain':r['grain'],'population':r['population'],'access_case':r['access_case'],'original_expectation':r['expectation'],
-            'expected_cases':[{'case_id':r['consumer_id']+'-source','expectation':r['expectation_text']}]} for r in requests],
-            'consumer_bindings':[{'asset_id':r.get('asset_id',r['consumer_id']),'topic_ids':[r['topic']], 'field_ids':r['fields'],
-                                  'dependency_complete':False} for r in requests]}
+            **route,'requirements':requirements, 'consumer_bindings':list(bindings.values())}
 
 
 def plan_value(root, project, source, P, prior=None):
@@ -387,6 +400,8 @@ def _plan_value(root, project, source, P, prior):
     consumers = spec.get('consumers')
     need(isinstance(consumers,list) and 0 < len(consumers) <= 256, 'consumer_inventory_required')
     index, entries, ids, active = {}, [], set(), []
+    exchange = (project.get('dma_import') or {}).get('exchange_id')
+    governed = {}
     for row in consumers:
         need(isinstance(row,dict) and row.get('surface') in project['surfaces'] and row['surface'] in SURFACES
              and all(text(row.get(k)) for k in ('consumer_id','document_id','question','grain','population','access_case',
@@ -441,6 +456,8 @@ def _plan_value(root, project, source, P, prior):
         core = {'topic':name, 'query':tile['query']}
         need(key not in index or same(index[key],core,P), 'conflicting_consumers_for_saved_key')
         index[key] = core
+        if exchange:
+            governed[key] = set(fields)
         active.append(row)
         entries.append({k:row[k] for k in ('consumer_id','document_id','surface','query_key','topic','disposition')})
     controls = spec.get('controls',[])
@@ -466,12 +483,18 @@ def _plan_value(root, project, source, P, prior):
             topic, field = ref['topic'], ref['field_id']
             need(topic in topics and all(index.get((*key[:2],q),{}).get('topic') == topic for q in ctrl['query_keys'])
                  and peer('standalone').pointer(ctrl['config'], ref['pointer']) == field, 'control_binding_changed')
+            if exchange:
+                for query_key in ctrl['query_keys']:
+                    governed[(*key[:2], query_key)].add(field)
             if topic in access['topics']:
                 need(field in (access['fields'] if standalone else candidate_fields(catalog,topic)), 'control_field_outside_candidate')
             definitions = peer('standalone').semantic_definitions({'topics':{topic:topics[topic]}},
                         [{'topic':topic,'field_ids':[field],'query_key':None,'query':{}}])
             if topic in access['topics'] and not standalone:
                 check_kinds(catalog,topic,definitions[0]['fields'])
+    if exchange and active:
+        affected = [{**row, 'fields':sorted(governed[query_identity(row)])} for row in active]
+        peer('cowork').require_live_placement(root, exchange, access['context'], affected, spec.get('placement_observations'))
     result = {'kind':'omni_topic_queries' if standalone else 'dma_topic_queries','schema_version':1,'source':source,'access':spec['access'],
               'consumers':entries,'backend_request':gap_spec(project, consumers, spec.get('backend'), access, source, P), 'native_verified':False}
     if result['backend_request']:

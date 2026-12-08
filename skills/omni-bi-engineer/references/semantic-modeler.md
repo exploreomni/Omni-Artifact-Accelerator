@@ -6,7 +6,9 @@ Use the project’s guarded semantic modeling route for a reviewed standalone au
 
 The first-party pure function `build_candidate(spec)` in `scripts/semantic_modeler.py` accepts JSON values. The project workflow loads the pinned baseline and optional source inventory. The reviewable `files` dictionary contains UTF-8 native YAML. There is no standalone execution entrypoint. The function does not fetch, install, change a branch, grant access, execute warehouse SQL or deploy content.
 
-A complete synthetic input follows. Counts, identities and evidence references belong to an invented fixture. For actual work, use the exact branch inventory and review references.
+Start by selecting the canonical shared measure, such as `orders.total_sales`, directly in `topic.fields`. An empty `measures` list reuses that definition. When the required join already exists, use its observed operands, direction, type and cardinality so the Topic can reference it. Neither case needs a local definition.
+
+The following synthetic input illustrates a different case where the reviewed population and join role are specific to one Topic. Counts, identities and evidence references belong to an invented fixture. For actual work, use the exact branch inventory and review references.
 
 ```json
 {
@@ -28,15 +30,44 @@ A complete synthetic input follows. Counts, identities and evidence references b
     "label": "Net sales", "description": "Sum of recorded net order amounts in the selected currency.",
     "review_ref": "net-sales-definition"}],
   "policy": {"review_ref": "tenant-and-entitlement-review", "access_filters": [{"field": "orders.tenant_id", "user_attribute": "tenant"}],
-    "required_access_grants": ["analyst"]}
+    "required_access_grants": ["analyst"]},
+  "placement": {
+    "schema_version": 1,
+    "inventory_ref": "branch-inventory-17",
+    "input_sha256": "cdadf97b5eb788f32ece1ce87994f199ce815a4d84ce5a170f235e8d10fd0277",
+    "decisions": {
+      "orders.net_sales": {
+        "scope": "topic_only",
+        "consumer_topics": [
+          "order_review"
+        ],
+        "basis": "topic_population",
+        "reason": "This pilot calculates net sales only for its reviewed order population. Other order Topics use a different population.",
+        "review_ref": "review-of-pilot-population"
+      },
+      "relationship:orders->accounts": {
+        "scope": "topic_only",
+        "consumer_topics": [
+          "order_review"
+        ],
+        "basis": "local_role",
+        "reason": "The accounts lookup serves the account role and grain of this Topic. Other planned Topics use different roles.",
+        "review_ref": "review-of-account-role"
+      }
+    }
+  }
 }
 ```
 
 `baseline.topic_names` is the complete selected-branch inventory of regular Topic IDs. `baseline.views` records confirmed native view/field IDs and their existing warehouse bindings. All references are to exact known identities. Supply the branch’s existing global relationship inventory in `baseline.relationships` when requesting joins. For each relevant relationship use `from_field`, `to_field`, `join_type`, and `relationship_type`. Each physical mapping, definition, grain, cardinality, entitlement and policy review remains attributable to the original evidence. The helper checks declarations locally. A reference string cannot authenticate its observer.
 
-The candidate has an explicit base view, selected fields and direct joins. Optional `topic.description` and `topic.path` preserve reviewed wording and model conventions. The default path is `<name>.topic`. A selected conventional path may end with `.topic`, `.topic.yml` or `.topic.yaml`. Lowercase identifier segments only. An existing name anywhere in the model or an existing equivalent path blocks creation. Existing global relationships with the exact requested operands, direction, type and cardinality are reused. A new single equality relationship stays local to the Topic. This writer supports `left`, `always_left` and `inner` with a reviewed `many_to_one` or `one_to_one` lookup. Multiple roles, temporal or composite keys, bridges, fanout and conflicting existing edges require owner review.
+The candidate has an explicit base view, selected fields and direct joins. Optional `topic.description` and `topic.path` preserve reviewed wording and model conventions. The default path is `<name>.topic`. A selected conventional path may end with `.topic`, `.topic.yml` or `.topic.yaml`. Lowercase identifier segments only. An existing name anywhere in the model or an existing equivalent path blocks creation. Existing global relationships with the exact requested operands, direction, type and cardinality are reused. A new single equality relationship may be authored inside the Topic after the user confirms a specific scope and the branch inventory supports that decision. This writer supports `left`, `always_left` and `inner` with a reviewed `many_to_one` or `one_to_one` lookup. Multiple roles, temporal or composite keys, bridges, fanout and conflicting existing edges require owner review.
 
-New measures live in Topic-scoped `views.<view>.measures`. Supported aggregations are `sum`, `count`, `count_distinct`, `average`, `min` and `max` over one existing dimension of that view. `count` counts non-null values of the specified dimension. Optional `filters` are maps of qualified same-view dimension names to `{"is": literal}`. No arithmetic is inferred for ratios, distinct-on measures, semi-additive facts, conversion, window functions, authored SQL or LODs. Freeze currency, nulls, aggregation grain, filter semantics, type expectations and independent results in the source definition and QA materials. Use the owning model workflow for reusable cross-Topic measures or new warehouse structures.
+The placement interview uses the source and branch inventory to identify existing shared fields and global relationships, prior Topic-local objects and missing definitions. Already-modeled fields are selected by their canonical IDs. A single metadata-equivalent shared measure can satisfy a differently named request. Keep access, population, grain, filters and the exact operands intact. Reused objects appear in the placement receipt.
+
+A new Topic-only measure or direct Topic-only relationship requires a pinned scope decision with consumer Topics, a Topic-specific reason and a review reference. Compute `input_sha256` with `placement_review(spec)` before answering. The digest covers the model, branch, complete reviewed baseline, source, policy and proposed changes. New shared or ambiguous objects produce named requests for the semantic model owner. Existing scoped objects keep their original definitions. The original combined branch capture must confirm the inventory before a branch plan can use it. Supply exact native `measure_definitions` by field name for other shared measures on the view, and retain peer Topic files with overlapping local definitions.
+
+Approved Topic-only measures live in Topic-scoped `views.<view>.measures`. Supported aggregations are `sum`, `count`, `count_distinct`, `average`, `min` and `max` over one existing dimension of that view. `count` counts non-null values of the specified dimension. Optional `filters` are maps of qualified same-view dimension names to `{"is": literal}`. No arithmetic is inferred for ratios, distinct-on measures, semi-additive facts, conversion, window functions, authored SQL or LODs. Freeze currency, nulls, aggregation grain, filter semantics, type expectations and independent results in the source definition and QA materials. Use the owning model workflow for reusable cross-Topic measures or new warehouse structures.
 
 Every request carries an explicit `policy.review_ref` and lists of `access_filters` and `required_access_grants`. An empty list records a reviewed absence of that Topic-level rule. Existing user attributes and grant names must resolve against the branch baseline. Optional `always_where_filters` accept literal equality on reachable dimensions. Policies define different behaviors from dashboard filters or hidden fields. A new Topic does not inherit every rule of a separate Topic simply because both have the same base view. Preserve all required population and access restrictions; unsupported controls block generation. Test effective viewer and denied personas separately against the candidate’s branch.
 

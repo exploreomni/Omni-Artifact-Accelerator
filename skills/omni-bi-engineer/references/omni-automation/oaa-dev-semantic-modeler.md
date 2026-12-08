@@ -5,6 +5,8 @@ description: Build and verify a regular Omni Topic from existing modeled relatio
 
 # Build a bounded Omni Topic
 
+Inspect shared fields and relationships first. A matching field keeps its native identity and a matching join uses the shared path. Expose an existing field through the Topic when appropriate. Before drafting a Topic-local field or relationship, return the proposed exception and its business reason to the coordinator for the interview. Reuse the user's scoped decision. Hand a shared change or an unresolved definition to DMA or the model owner with its affected consumers and expected results.
+
 Accept one assignment from the Omni Artifact Accelerator. Return to the calling agent with the verified Topic or the smallest actionable gap. This skill supports existing warehouse bindings and one development branch. The caller retains the product conversation and A–F gates.
 
 **Inspect.** Preserve the original source/domain IDs, source definitions, review references, intended viewers, data grain, source population, selected Topic and target identity. Inspect accessible Topics, views, measures, keys, joins, filters and existing security rules. Confirm visibility with a model-authorized principal before treating a Topic as absent. Existing DMA scope or a conflicting model owner routes any model change back to its owner.

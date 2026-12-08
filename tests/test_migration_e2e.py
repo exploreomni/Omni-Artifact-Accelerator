@@ -32,6 +32,7 @@ def load(name, relative):
 bridge = load("migration_e2e_cowork", "skills/omni-backend-handoff/scripts/cowork.py")
 ap = bridge.ap
 fixtures = load("migration_e2e_fixtures", "tests/test_migration_sources.py")
+stage_fixture = load("migration_e2e_stage_fixture", "tests/stage_gate_fixture.py")
 
 
 def write_json(path, value):
@@ -50,7 +51,12 @@ class MigrationJourney(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.base = Path(self.temporary.name).resolve()
         self.root = self.base / "frontend"
-        ap.init(self.root, "Synthetic source-to-frontend journey", "migration", "both")
+        ap.init(self.root, "Synthetic source-to-frontend journey", "migration", "both",
+                migration_treatment="preserve")
+        (self.root / "inputs/brief.txt").write_text(
+            "Preserve the exported source behavior and document unresolved gaps for independent QA.\n"
+        )
+        stage_fixture.bootstrap(self.root, ap, experience=True, historical_migration=False, app_release=True)
 
     def source(self, platform, route="warehouse_first_refactor"):
         """Freeze original bytes and actual translator outputs, including unknowns."""
@@ -66,7 +72,7 @@ class MigrationJourney(unittest.TestCase):
                 fixtures.DOMO if platform == "domo" else fixtures.SIGMA)
             inventory_path = write_json(self.root / f"inputs/{platform}-{name}-inventory.json", inventory)
             for path, role in ((raw_path, "original"), (inventory_path, "inventory")):
-                relative = str(path.relative_to(self.root))
+                relative = path.relative_to(self.root).as_posix()
                 ap.register(self.root, "sources", relative, f"{platform}-{name}-{role}")
                 paths.append(relative)
             self.assertEqual(inventory["source"]["input_sha256"], sha(raw_path))
@@ -140,7 +146,7 @@ class MigrationJourney(unittest.TestCase):
         return output
 
     def receive(self, response):
-        return bridge.receive(self.root, str(self.request_path.relative_to(self.root)), response)
+        return bridge.receive(self.root, self.request_path.relative_to(self.root).as_posix(), response)
 
     def select(self):
         return bridge.select(self.root, json.loads(self.request_path.read_text())["request_id"])
@@ -242,6 +248,27 @@ class MigrationJourney(unittest.TestCase):
         write_json(self.root / f"contracts/{name}-spec.json", spec)
         return migration.prepare_return(self.root, "evidence/migration-scope-v1.json",
                                         f"contracts/{name}-spec.json", f"evidence/{name}.json")
+
+    def assert_domo_return(self, result, units):
+        receipt = json.loads(Path(result["path"]).read_bytes())
+        self.assertCountEqual([(row["asset_id"], row["surface"], unit_id) for row in receipt["assets"]
+                               for unit_id in row["unit_ids"]],
+                              [(asset_id, surface, unit["unit_id"]) for unit in units
+                               for asset_id in unit["frontend_asset_ids"] for surface in unit["surfaces"]])
+        pins = {record["path"]: record["sha256"] for record in receipt["files"]}
+        for row in receipt["assets"]:
+            self.assertEqual(set(row["files"]), {"query", "design", "implementation", "qa"})
+            for paths in row["files"].values():
+                self.assertTrue(paths)
+                for path in paths:
+                    self.assertEqual(pins[path], sha(self.root / path))
+        report = result["report"]
+        self.assertEqual(report["candidate_coverage"], "incomplete")
+        self.assertEqual(report["coverage_basis"], "declared_scope_files_and_recomputed_surface_evidence")
+        self.assertIn({"code": "missing_surface_delivery", "surface": "dashboard"}, report["gaps"])
+        for lane in [*bridge.LANES, "native", "operations", "business"]:
+            self.assertIn({"code": "pending_qa_lane", "lane": lane, "status": "not_run"}, report["gaps"])
+        self.assertTrue(any(gap["code"] == "retained_source_inventory_gaps" for gap in report["gaps"]))
 
 
 class MigrationE2ETests(MigrationJourney):
@@ -385,7 +412,7 @@ class MigrationE2ETests(MigrationJourney):
         write_json(design, changed)
         self.assertEqual(ap.project_check(self.root)["status"], "inconsistent")
         with self.assertRaisesRegex(ValueError, "changed since registration"):
-            ap.packet(self.root, "qa-analyst", [str(design.relative_to(self.root))], self.root / "tasks/stale-qa.json")
+            ap.packet(self.root, "qa-analyst", [design.relative_to(self.root).as_posix()], self.root / "tasks/stale-qa.json")
 
     def test_backend_revision_preserves_frontend_history_and_requires_recheck(self):
         self.source("domo")
@@ -424,9 +451,8 @@ class MigrationE2ETests(MigrationJourney):
         self.assert_local_boundary(selected)
         spec = self.return_spec(selected, scope, units)
         result = self.prepare_return(migration, spec)
-        self.assertEqual(result["report"]["candidate_coverage"], "complete", result)
+        self.assert_domo_return(result, units)
         self.assertEqual(result["report"]["acceptance"], "not_assessed")
-        self.assertTrue(result["report"]["gaps"], "Source gaps must remain visible after all files exist")
         verified = migration.verify_return(self.root, "evidence/return-v1.json")
         self.assertEqual(verified["status"], "consistent")
         self.assertEqual(verified["native_verification"], "not_assessed")
@@ -581,7 +607,7 @@ print(json.dumps({"review": str(output / REVIEW_PATH), "static_status": result["
         selected = self.select()
         self.assert_local_boundary(selected)
         returned = self.prepare_return(migration, self.return_spec(selected, scope, units))
-        self.assertEqual(returned["report"]["candidate_coverage"], "complete")
+        self.assert_domo_return(returned, units)
         self.assertEqual(migration.verify_return(self.root, "evidence/return-v1.json")["business_acceptance"], "not_assessed")
         self.assertEqual(review.read_bytes(), original)
 

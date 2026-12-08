@@ -154,15 +154,15 @@ def prepare_branch(checked_wrapper, snapshot):
                 "prior_attempt_scope_changed")
         return {**result, "status": "reconcile_prior_attempt", "attempt_reference": attempt["reference"]}
     require(review["branch"] == observed["branch"], "branch_changed_since_review")
-    if wrapper.get('schema_version') == 2:
-        binding = object_value(wrapper.get('view_binding'), "verified_view_binding_required")
-        require(binding.get('connection_id') == child['connectionId'] and binding.get('branch_inventory') == observed['branch']
-                and binding.get('model_version_id') == child.get('modelVersionId'),
-                "reviewed_view_binding_snapshot_changed")
-        # The existing file fingerprint predates viewNames. Check the original native
-        # identity map as well, including collisions and remaps with identical YAML.
-        require(digest(current["branch"].get("viewNames")) == binding.get('view_names_sha256'),
-                "native_view_names_changed")
+    require(wrapper.get('schema_version') == 3 and candidate.get('placement', {}).get('status') == 'ready',
+            "rebuild_candidate_after_placement_review")
+    binding = object_value(wrapper.get('view_binding'), "verified_view_binding_required")
+    require(binding.get('connection_id') == child['connectionId'] and binding.get('branch_inventory') == observed['branch']
+            and binding.get('model_version_id') == child.get('modelVersionId'),
+            "reviewed_view_binding_snapshot_changed")
+    # The existing file fingerprint predates viewNames. Check native identity even when YAML bytes match.
+    require(digest(current["branch"].get("viewNames")) == binding.get('view_names_sha256'),
+            "native_view_names_changed")
     suffixes = {name.casefold() + suffix for suffix in (".topic", ".topic.yaml", ".topic.yml")}
     branch_files = current["branch"]["files"]
     for origin in ("shared", "branch"):

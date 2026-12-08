@@ -42,6 +42,8 @@ Start with an existing Omni model, bring an exported BI experience, or continue 
 
 **Building in Omni from tables you already have?** Ask the Accelerator to reuse a suitable Topic or prepare one on a development branch, translate any scoped legacy metrics, and verify who can see the results. The [standalone Omni modeling workflow](skills/omni-artifact-accelerator/references/standalone-modeling.md) works with this download alone. An incoming DMA handoff keeps its original model owner.
 
+The Accelerator reuses shared fields and join paths by default. If a calculation or join needs different behavior in one Topic, it explains the difference during the interview. A shared model change goes to DMA or your model owner with the affected dashboards, Apps and expected results. [How the placement decision works](skills/omni-artifact-accelerator/references/standalone-modeling.md#explain-placement-during-the-interview)
+
 **Current package: [0.40.0](package.json), with 30 registered skills.** Run it through
 your approved AI host using a repository checkout or an already approved skill
 installation. The host supplies model execution, connections and native-write

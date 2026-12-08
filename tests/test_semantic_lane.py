@@ -46,11 +46,11 @@ class SemanticLane(unittest.TestCase):
             'identity':self.put('evidence/model-user.json',self.who),'models':self.put('evidence/models.json',self.models),
             'model_visibility':'complete','complete':True,'physical_status':'ready','topic_names':[],'suitability':{}}
         self.baseline = {'model_id':'model','branch_id':branch,'evidence_ref':'readback-1','topic_names':[],
-            'views':{'orders':{'physical_binding':'ANALYTICS.ORDERS','dimensions':['id','total'],'measures':[]}},
+            'views':{'orders':{'physical_binding':'ANALYTICS.ORDERS','dimensions':['id','total'],'measures':['n']}},
             'user_attributes':[],'access_grants':[]}
         self.inventory['baseline'] = self.put('evidence/baseline.json', self.baseline)
         self.view_path = 'model-display-folder/orders.view'
-        self.branch_yaml = {'version':1, 'files':{self.view_path:'schema: ANALYTICS\ntable_name: ORDERS\ndimensions:\n  id: {}\n  total: {}\n'},
+        self.branch_yaml = {'version':1, 'files':{self.view_path:'schema: ANALYTICS\ntable_name: ORDERS\ndimensions:\n  id: {}\n  total: {}\nmeasures:\n  n:\n    aggregate_type: count\n    sql: ${orders.id}\n'},
                             'checksums':{self.view_path:'opaque-native-checksum'}, 'viewNames':{self.view_path:'orders'}}
         self.view_observation = {'kind':'omni_view_binding_observation', 'schema_version':1, 'context':self.context,
                                  'connection_id':'conn', 'request':{'modelId':'model','branchId':branch,'mode':'combined','includeChecksums':True},
@@ -58,8 +58,7 @@ class SemanticLane(unittest.TestCase):
                                  'yaml_response':self.put('evidence/original-branch.json', self.branch_yaml)}
         self.inventory['view_observation'] = self.put('evidence/view-observation.json', self.view_observation)
         self.definition = {'schema_version':1,'topic':{'name':'orders','base_view':'orders','label':'Orders','fields':['orders.n']},
-            'policy':{'review_ref':'policy-1','access_filters':[],'required_access_grants':[]},
-            'measures':[{'view':'orders','name':'n','aggregate_type':'count','field':'orders.id','review_ref':'definition-1'}]}
+            'policy':{'review_ref':'policy-1','access_filters':[],'required_access_grants':[]}}
         self.response = {'success':True,'topic':{'name':'orders','base_view_name':'orders',
             'views':[{'name':'orders','measures':[{'fully_qualified_name':'orders.n','aggregate_type':'count'}]}]}}
         self.query = {'fields':['orders.n'],'table':'orders','limit':2,'join_paths_from_topic_name':'orders'}
@@ -126,7 +125,6 @@ class SemanticLane(unittest.TestCase):
         self.inventory['baseline'] = self.put('evidence/qualified-baseline.json', self.baseline)
         route = self.route('create_topic', previous=route, key='qualified')
         self.definition['topic'].update(base_view='Analytics__Orders', fields=['Analytics__Orders.n'])
-        self.definition['measures'][0].update(view='Analytics__Orders', field='Analytics__Orders.id')
         wrapped = self.load(self.candidate(route))
         self.assertEqual(wrapped['view_binding']['views']['Analytics__Orders']['path'], self.view_path)
         self.assertEqual(set(wrapped['candidate']['files']), {'orders.topic'})
@@ -172,7 +170,7 @@ class SemanticLane(unittest.TestCase):
         ref = self.put('evidence/with-fields.json',self.view_observation)
         with self.assertRaisesRegex(ValueError, 'native_field_unobserved'):
             self.run_request('candidate',dict(source,view_observation=ref),key='missing-field')
-        observed['views'][0]['fields'].append({'name':'total','type':'dimension'})
+        observed['views'][0]['fields'].extend([{'name':'total','type':'dimension'}, {'name':'n','type':'measure'}])
         capture['response'] = self.put('evidence/views.json',observed)
         self.view_observation['model_views'] = self.put('evidence/model-views.json',capture)
         ref = self.put('evidence/with-fields.json',self.view_observation)
@@ -204,6 +202,163 @@ class SemanticLane(unittest.TestCase):
         bridge = host.Bridge(self.root, tool_profile='selected', enabled_tools=['semantic_model_prepare'])
         actual = bridge.call('semantic_model_prepare', {'operation':'route','request':'inputs/route-input.json'})
         self.assertEqual(actual, expected)
+        spec = {'route':expected, 'definition':self.put('contracts/mcp-definition.json', self.definition)}
+        cli = self.run_request('placement', spec)
+        mcp = bridge.call('semantic_model_prepare', {'operation':'placement', 'request':'inputs/placement.json',
+                                                     'output':'contracts/placement-receipt.json'})
+        self.assertEqual(cli, mcp)
+
+    def test_interview_scopes_answer_before_any_new_topic_measure(self):
+        self.root = self.root.with_name('returns-app')
+        self.setup_project(surface='app')
+        self.baseline['views']['orders']['measure_definitions'] = {'n':{'aggregate_type':'count','sql':'${orders.id}'}}
+        self.inventory['baseline'] = self.put('evidence/definition-baseline.json', self.baseline)
+        route = self.route('create_topic')
+        name = 'orders.inspected_total'
+        self.definition['topic']['fields'].append(name)
+        self.definition['measures'] = [{'view':'orders', 'name':'inspected_total', 'field':'orders.total',
+                                       'aggregate_type':'sum', 'filters':{'orders.id':{'is':17}},
+                                       'review_ref':'source/inspection-definition'}]
+        req = {'route':route, 'definition':self.put('contracts/local.json', self.definition)}
+        before = self.load(self.run_request('placement', req))
+        self.assertIn('orders.n', before['interview']['summary'])
+        self.assertEqual([row['object_id'] for row in before['interview']['exceptions']], [name])
+        exception = before['interview']['exceptions'][0]
+        self.assertIn('other Topics', exception['question'])
+        self.assertIn('orders.id', exception['question'])
+        self.assertIn('only to orders', exception['explanation'])
+        self.assertFalse(self.load(self.run_request('candidate', req))['candidate']['files'])
+
+        decision = {'scope':'topic_only','consumer_topics':['orders'],'basis':'topic_population',
+                    'reason':'Only inspected orders qualify for this report.','review_ref':'chat/17'}
+        decisions = {name:decision}
+        self.definition['placement'] = {'schema_version':1,'input_sha256':before['review']['input_sha256'],
+                                        'inventory_ref':self.baseline['evidence_ref'],'decisions':decisions}
+        req['definition'] = self.put('contracts/local-reviewed.json', self.definition)
+        with self.assertRaisesRegex(ValueError,'record_topic_exception_answer'):
+            self.run_request('candidate', req, key='missing-answer')
+        answer = {'kind':'omni_topic_placement_choice','role':'user','reference':'chat/17',
+                  'response_text':'Only for inspected orders in this Topic.', 'topic_name':self.topic,
+                  'context':self.context,'input_sha256':before['review']['input_sha256'],
+                  'view_observation':before['view_observation'], 'decisions':decisions}
+        req['placement_choice'] = self.put('evidence/exception-answer.json', answer)
+        result = self.run_request('candidate', req, key='reviewed-candidate')
+        self.assertIn('inspected_total', self.load(result)['candidate']['files']['orders.topic'])
+        self.assertEqual(result, self.run_request('candidate', req, key='reviewed-candidate'))
+        req['placement_choice'] = self.put('evidence/other-answer.json', dict(answer, topic_name='archive'))
+        with self.assertRaisesRegex(ValueError,'topic_exception_answer_changed'):
+            self.run_request('candidate', req, key='wrong-answer')
+        req['placement_choice'] = self.put('evidence/other-message.json', dict(answer, reference='chat/other-discussion'))
+        with self.assertRaisesRegex(ValueError,'topic_exception_answer_changed'):
+            self.run_request('candidate', req, key='wrong-message')
+
+        # The intake may settle separate exceptions in different conversation turns.
+        other = 'orders.inspected_max'
+        second = {**self.definition['measures'][0], 'name':'inspected_max','aggregate_type':'max'}
+        self.definition['measures'].append(second)
+        self.definition['topic']['fields'].append(other)
+        self.definition.pop('placement')
+        req['definition'] = self.put('contracts/two-proposals.json', self.definition)
+        review = self.load(self.run_request('placement', req, key='two-proposals'))['review']
+        other_decision = {**decision,'review_ref':'chat/19','reason':'The highest inspected amount is needed only here.'}
+        self.definition['placement'] = {'schema_version':1, 'input_sha256':review['input_sha256'],
+            'inventory_ref':self.baseline['evidence_ref'],'decisions':{**decisions, other:other_decision}}
+        req['definition'] = self.put('contracts/two-decisions.json', self.definition)
+        first_answer = {**answer,'input_sha256':review['input_sha256']}
+        next_answer = {**first_answer,'reference':'chat/19','response_text':other_decision['reason'],
+                       'decisions':{other:other_decision}}
+        pins = [self.put('evidence/first.json', first_answer), self.put('evidence/second.json', next_answer)]
+        req['placement_choice'] = pins[:1]
+        with self.assertRaisesRegex(ValueError, 'missing_topic_exception_answer'):
+            self.run_request('candidate', req, key='partial-answers')
+        req['placement_choice'] = pins
+        reviewed = self.load(self.run_request('candidate', req, key='original-answers'))
+        self.assertEqual(reviewed['candidate']['status'], 'candidate')
+
+    def test_previous_unreviewed_local_candidate_replays_but_cannot_prepare_branch(self):
+        route = self.route('create_topic')
+        self.definition['measures'] = [{'view':'orders', 'name':'other', 'field':'orders.total',
+                                       'aggregate_type':'sum','review_ref':'source/legacy'}]
+        self.definition['topic']['fields'].append('orders.other')
+        req = {'route':route, 'definition':self.put('contracts/old-definition.json', self.definition)}
+        source = self.put('inputs/old-candidate-input.json', req)
+        project = P.load_project(self.root)[1]
+        legacy = S.candidate_value(self.root, project, source, P, D, replay_v2=True)
+        pin = self.put('contracts/old-candidate.json', legacy)
+        self.assertEqual(legacy, S.checked_candidate(self.root, project, pin, route, P, D))
+        with self.assertRaisesRegex(ValueError, 'rebuild_candidate_after_placement_review'):
+            self.run_request('branch-plan', {'route':route, 'candidate':pin,
+                                             'snapshot':self.put('evidence/preflight.json', {})}, key='old-write')
+
+    def test_shared_field_gap_uses_semantic_handoff_on_ready_warehouse(self):
+        route = self.route('create_topic')
+        self.definition['topic']['fields'].append('orders.region')
+        req = {'route':route, 'definition':self.put('contracts/region.json', self.definition)}
+        review = self.run_request('placement', req)
+        self.assertEqual(['orders.region'], [r['object_id'] for r in self.load(review)['review']['owner_requests']])
+        placement = {'scope':'shared','kind':'field','owner':'sales-model','baseline_revision':'readback-1',
+                     'target':{'instance_url':self.context['base_url'],'model_id':'model','branch_id':'dev'},
+                     'definition':{'field_id':'orders.region'}, 'topics':['orders'], 'native_candidates':[],
+                     'grain':'one row per order', 'access_cases':[{'case_id':'reader','persona':'analyst','expected':'allowed'}]}
+        spec = {'schema_version':1,'kind':'analyst_backend_request_spec','route':'omni_semantic_reconstruction',
+                'route_reference':'chat/shared-region','source_platform':'omni','request_id':'region-1',
+                'requirements':[{'id':'region','question':'Which sales region owns each order?',
+                                 'change_class':'dimension','frontend_asset_ids':['regional-sales','sales-app'],
+                                 'metric_ids':['orders.region'],'semantic_placement':placement,
+                                 'expected_cases':[{'case_id':'east','expectation':'first order belongs to East','expected':'East'}]}],
+                'consumer_bindings':[]}
+        gap = {'route':route, 'placement':review, 'requirements':self.put('inputs/region-owner.json', spec)}
+        self.assertEqual(self.load(self.run_request('gap', gap)), spec)
+        placement['baseline_revision'] = 'old'
+        gap['requirements'] = self.put('inputs/old-owner.json', spec)
+        with self.assertRaisesRegex(ValueError, 'owner_request_target_changed'):
+            self.run_request('gap', gap, key='wrong-owner')
+
+        # A shared metric ID alone cannot distinguish the requested sum from the existing count.
+        self.definition['topic']['fields'] = ['orders.n']
+        measure = {'field':'orders.total','aggregate_type':'sum','filters':{'orders.id':{'is':17}}}
+        self.definition['measures'] = [{'view':'orders','name':'n','review_ref':'calc/change',**measure}]
+        req['definition'] = self.put('contracts/sum-definition.json', self.definition)
+        gap['placement'] = self.run_request('placement', req, key='sum-placement')
+        placement.update(baseline_revision='readback-1', definition={'field_id':'orders.n'})
+        spec['requirements'][0].update(metric_ids=['orders.n'], change_class='metric')
+        gap['requirements'] = self.put('inputs/sum-owner-incomplete.json', spec)
+        with self.assertRaisesRegex(ValueError, 'owner_request_measure_changed'):
+            self.run_request('gap', gap, key='incomplete-sum')
+        placement['definition']['semantics'] = measure
+        gap['requirements'] = self.put('inputs/sum-owner.json', spec)
+        self.assertEqual(self.load(self.run_request('gap', gap, key='complete-sum')), spec)
+
+    def test_two_topics_select_same_native_field_and_join_without_local_copies(self):
+        self.branch_yaml['files']['customers.view'] = 'schema: ANALYTICS\ntable_name: CUSTOMERS\ndimensions:\n  id: {}\n'
+        self.branch_yaml['checksums']['customers.view'] = 'customer-checksum'
+        self.branch_yaml['viewNames']['customers.view'] = 'customers'
+        self.baseline['views']['customers'] = {'physical_binding':'ANALYTICS.CUSTOMERS','dimensions':['id'],'measures':[]}
+        edge = {'from_field':'orders.id','to_field':'customers.id','relationship_type':'one_to_one','join_type':'left'}
+        self.baseline['relationships'] = [edge]
+        self.branch_yaml['files']['relationships'] = json.dumps([{'join_from_view':'orders',
+            'join_to_view':'customers', 'relationship_type':'one_to_one','join_type':'left',
+            'on_sql':'${orders.id} = ${customers.id}'}])
+        self.branch_yaml['checksums']['relationships'] = 'edge-checksum'
+        self.inventory['baseline'] = self.put('evidence/shared-baseline.json', self.baseline)
+        self.view_observation['yaml_response'] = self.put('evidence/shared-model.json', self.branch_yaml)
+        self.inventory['view_observation'] = self.put('evidence/shared-observation.json', self.view_observation)
+        self.definition['joins'] = [dict(edge, review_ref='source/customer-grain')]
+        self.definition['topic']['fields'].append('customers.id')
+        prior = None
+        for name in ('sales','returns'):
+            self.topic = name
+            self.definition['topic']['name'] = name
+            prior = self.route('create_topic', previous=prior, key=name)
+            request = {'route':prior, 'definition':self.put('contracts/' + name + '.json', self.definition)}
+            review = self.load(self.run_request('placement', request, key=name+'-placement'))
+            self.assertFalse(review['interview']['exceptions'])
+            wrapped = self.load(self.run_request('candidate', request, key=name+'-candidate'))
+            files = wrapped['candidate']['files']
+            self.assertEqual(set(files), {name + '.topic'})
+            doc, _ = S.specialist('semantic_modeler').yaml_subset(files[name + '.topic'])
+            self.assertEqual((doc['fields'],doc['joins']), (['orders.n','customers.id'],{'customers':{}}))
+            self.assertTrue({'relationships','views'}.isdisjoint(doc))
 
     def test_translation_requires_a_disposition_for_every_scoped_source_item(self):
         translator = module('semantic_source_test', 'skills/omni-artifact-translator/scripts/translate_artifact.py')

@@ -37,6 +37,7 @@ CASES = {
     "dma-topic-policy": "tests/test_dma_topic_policy.py",
     "dma-native-topics": "tests/test_dma_native_topics.py",
     "semantic-lane": "tests/test_semantic_lane.py",
+    "semantic-placement-handoff": "tests/test_cowork_placement.py",
     "semantic-modeler": "tests/test_semantic_modeler.py",
     "semantic-branch": "tests/test_semantic_branch.py",
     "semantic-native": "tests/test_semantic_native.py",

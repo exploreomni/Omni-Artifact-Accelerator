@@ -297,10 +297,13 @@ def baseline_inputs(baseline):
     dimensions, measures = set(), set()
     for view, entry in views.items():
         native_id(view, 'baseline.views')
-        shape(entry, {'physical_binding', 'dimensions', 'measures'}, set(), 'baseline.views.' + view)
+        shape(entry, {'physical_binding', 'dimensions', 'measures'}, {'measure_definitions'}, 'baseline.views.' + view)
         string(entry['physical_binding'], 'baseline.views.' + view + '.physical_binding')
         dims = names(entry['dimensions'], 'baseline.views.' + view + '.dimensions', native_id)
         mets = names(entry['measures'], 'baseline.views.' + view + '.measures', native_id)
+        definitions = entry.get('measure_definitions',{})
+        require(isinstance(definitions,dict) and set(definitions)<=set(mets) and
+                all(isinstance(value,dict) for value in definitions.values()),'invalid_shared_measure_definitions',view)
         require(not set(dims).intersection(mets), 'field_name_collision', 'baseline.views.' + view)
         dimensions.update(view + '.' + item for item in dims)
         measures.update(view + '.' + item for item in mets)
@@ -363,7 +366,7 @@ def observed_bindings(raw, requested, resolved_views):
     return result
 
 
-def join_definitions(rows, base, dimensions, baseline):
+def join_definitions(rows, base, dimensions, baseline, preserved=()):
     joins, relationships = {}, []
     scope = {base}
     observed = {}
@@ -389,7 +392,7 @@ def join_definitions(rows, base, dimensions, baseline):
         if matching:
             require(len(matching) == 1 and all(row[k] == v for k, v in matching[0].items()),
                     'relationship_conflicts_with_baseline', path)
-        else:
+        if not matching or 'relationship:'+left+'->'+right in preserved:
             relationships.append({'join_from_view': left, 'join_to_view': right, 'join_type': row['join_type'],
                                   'relationship_type': row['relationship_type'],
                                   'on_sql': '${' + row['from_field'] + '} = ${' + row['to_field'] + '}'})
@@ -412,7 +415,7 @@ def literal_filters(filters, dimensions, scope, path):
     return result
 
 
-def measure_definitions(rows, dimensions, existing, scope):
+def measure_definitions(rows, dimensions, existing, scope, preserved=()):
     overrides, generated = {}, set()
     for i, row in enumerate(array(rows, 'measures')):
         path = 'measures.' + str(i)
@@ -424,7 +427,8 @@ def measure_definitions(rows, dimensions, existing, scope):
                 'measure_operand_unresolved', path)
         require(type(row['aggregate_type']) is str and row['aggregate_type'] in AGGREGATES,
                 'unsupported_measure_aggregation', path)
-        require(identity not in existing | dimensions | generated, 'measure_name_collision', path)
+        require(identity not in dimensions | generated and (identity not in existing or identity in preserved),
+                'measure_name_collision', path)
         string(row['review_ref'], path + '.review_ref')
         definition = {'sql': '${' + row['field'] + '}', 'aggregate_type': row['aggregate_type']}
         if 'filters' in row:
@@ -455,7 +459,7 @@ def reviewed_policy(policy, baseline, dimensions, scope):
             'always_where_filters': literal_filters(policy.get('always_where_filters', {}), dimensions, scope, 'policy.always_where_filters')}
 
 
-def topic_document(spec):
+def topic_document(spec, *, preserved=()):
     baseline, topic = spec['baseline'], spec['topic']
     dimensions, existing = baseline_inputs(baseline)
     shape(topic, {'name', 'base_view', 'label', 'fields'}, {'path', 'description'}, 'topic')
@@ -463,8 +467,8 @@ def topic_document(spec):
     base = native_id(topic['base_view'], 'topic.base_view')
     require(base in baseline['views'], 'base_view_unresolved', 'topic.base_view')
     path = topic_path(topic.get('path', topic_name + '.topic'), topic_name)
-    joins, relationships, scope = join_definitions(spec.get('joins', []), base, dimensions, baseline)
-    overrides, generated = measure_definitions(spec.get('measures', []), dimensions, existing, scope)
+    joins, relationships, scope = join_definitions(spec.get('joins', []), base, dimensions, baseline, preserved)
+    overrides, generated = measure_definitions(spec.get('measures', []), dimensions, existing, scope, preserved)
     targets = {f for f in dimensions | existing | generated if f.split('.')[0] in scope}
     fields = array(topic['fields'], 'topic.fields')
     for identifier in fields:
@@ -636,7 +640,305 @@ def source_crosswalk(spec, targets, gaps):
     return crosswalk
 
 
+LOCAL_BASES = {'topic_population', 'topic_grain', 'topic_access', 'join_graph', 'local_role'}
+
+
+def qualified_placement_inventory(raw, reviewed_baseline, selected_views, resolved_views=None, *, definition=None, review=None):
+    """Verify the inventory against original native combined files before proposing a new local object."""
+    selected = set(selected_views)
+    requested = {view:reviewed_baseline['views'][view] for view in selected}
+    proposals = (definition or {}).get('measures', [])
+    paths = native_view_paths(raw)
+    for view, expected in requested.items():
+        path = paths[view]
+        doc = _native_document(raw['files'][path])
+        for proposal in proposals:
+            if proposal['view'] != view:
+                continue
+            member = proposal['name']
+            live_dimensions = (resolved_views or {}).get(view, {}).get('dimensions', ())
+            require(member not in doc.get('dimensions', {}) and member not in doc.get('filters', {})
+                    and member not in live_dimensions and member not in (resolved_views or {}).get(view, {}).get('filters', ()),
+                    'shared_field_name_reserved', view+'.'+member)
+            declared = doc.get('measures', {}).get(member, {})
+            require(isinstance(declared, dict) and not declared.get('ignored', False),
+                    'shared_field_name_reserved', view+'.'+member)
+        measures = doc.get('measures', {})
+        require(isinstance(measures,dict), 'unqualified_shared_measure_inventory', view)
+        visible = {key for key,obj in measures.items() if isinstance(obj,dict) and obj.get('ignored',False) is False}
+        resolved = resolved_views[view]['measures'] if resolved_views is not None else visible
+        require(set(expected['measures']) == set(resolved) and visible <= set(resolved),
+                'incomplete_shared_measure_inventory', view)
+        definitions = expected.get('measure_definitions',{})
+        require(all(key in measures and canonical(definition)==canonical(measures[key])
+                    for key,definition in definitions.items()), 'shared_measure_definition_changed', view)
+    if (definition or {}).get('joins') and 'relationships' in reviewed_baseline:
+        edges = []
+        for key, text in raw['files'].items():
+            if key.rsplit('/',1)[-1] not in ('relationships','relationships.yaml','relationships.yml'):
+                continue
+            try:
+                source = json.loads(text) if text.lstrip().startswith(('[','{')) else _native_document(text) if text.strip() else []
+            except (ValueError, RecursionError):
+                raise SpecError('unqualified_shared_relationship_inventory', key) from None
+            rows = source.get('relationships',[]) if isinstance(source,dict) and set(source)<={'relationships'} else source
+            require(isinstance(rows,list),'unqualified_shared_relationship_inventory',key)
+            for row in rows:
+                require(isinstance(row,dict),'unqualified_shared_relationship_inventory',key)
+                left, right = row.get('join_from_view'), row.get('join_to_view')
+                require(isinstance(left,str) and isinstance(right,str),'unqualified_shared_relationship_inventory',key)
+                if not {left,right}<=selected:
+                    continue
+                match = re.fullmatch(r'\s*\$\{([^}]+)\}\s*=\s*\$\{([^}]+)\}\s*', str(row.get('on_sql','')))
+                require(match and field(match[1],key)[0]==left and field(match[2],key)[0]==right and
+                        not set(row)-{'join_from_view','join_to_view','on_sql','join_type','relationship_type','label','description'},
+                        'shared_relationship_requires_owner_review',key)
+                edges.append({'from_field':match[1],'to_field':match[2], 'join_type':row.get('join_type'),
+                              'relationship_type':row.get('relationship_type')})
+        expected_edges = [r for r in reviewed_baseline['relationships'] if
+                          {field(r[k],'baseline.relationships')[0] for k in ('from_field','to_field')} <= selected]
+        require(sorted(map(canonical,expected_edges))==sorted(map(canonical,edges)),
+                'shared_relationship_inventory_changed','baseline.relationships')
+    if definition:
+        if review is None:
+            review = placement_review({**definition, 'baseline':reviewed_baseline})
+        pending = {row['object_id'] for row in review['objects'] if row['status'] in ('needs_decision','topic_only')}
+        if pending:
+            files = reviewed_baseline.get('topic_files', {})
+            for path, text, related_objects in peer_usage(raw['files'], definition, pending):
+                require(files.get(path) == text, 'peer_topic_usage_missing', path)
+    return {'views':sorted(selected), 'scope':'selected_views'}
+
+
+def measure_semantics(row):
+    result = {'aggregate_type':row['aggregate_type'],'sql':'${'+row['field']+'}'}
+    if row.get('filters'):
+        result['filters'] = row['filters']
+    return result
+
+
+def meaning(definition):
+    return canonical({k:v for k,v in definition.items() if k not in ('label','description') and not (k=='filters' and v=={})})
+
+
+def _placement_topic_file(text, path):
+    try:
+        try:
+            return yaml_subset(text)[0]
+        except SpecError:
+            value = _native_document(text)
+            require(isinstance(value,dict), 'peer_topic_requires_model_owner', path)
+            return value
+    except (ValueError, RecursionError):
+        raise SpecError('peer_topic_requires_model_owner',path) from None
+
+
+def peer_placements(doc, spec):
+    found = set()
+    for row in spec.get('measures',[]):
+        view = row['view']
+        for name, definition in doc.get('views',{}).get(view,{}).get('measures',{}).items():
+            if row['name']==name or meaning(definition)==canonical(measure_semantics(row)):
+                found.add(view+'.'+row['name'])
+    for row in spec.get('joins',[]):
+        left, right = (field(row[key],'joins')[0] for key in ('from_field','to_field'))
+        for edge in doc.get('relationships',[]):
+            if {edge.get('join_from_view'),edge.get('join_to_view')}=={left,right}:
+                found.add('relationship:'+left+'->'+right)
+    return found
+
+
+def peer_usage(files, spec, active):
+    """Parse only files capable of introducing a second local definition for a pending proposal."""
+    if not active:
+        return
+    topic = spec['topic']
+    own_path = topic.get('path', topic['name']+'.topic')
+    measures = [r for r in spec.get('measures',[]) if r['view']+'.'+r['name'] in active]
+    joins = [r for r in spec.get('joins',[]) if 'relationship:'+field(r['from_field'],'joins')[0]+'->'+field(r['to_field'],'joins')[0] in active]
+    relevant_views = {r['view'] for r in measures}
+    edge_views = {(field(r['from_field'],'joins')[0],field(r['to_field'],'joins')[0]) for r in joins}
+    for path, text in files.items():
+        if path == own_path or not path.endswith(('.topic','.topic.yml','.topic.yaml')):
+            continue
+        # Unknown inherited scope, aliases and YAML merges require owner review when they might affect a selected view.
+        escaped = '\\u' in text or '\\x' in text
+        has_measure = 'views' in text and 'measures' in text and any(v in text for v in relevant_views)
+        has_edge = 'relationships' in text and any(left in text and right in text for left,right in edge_views)
+        relevant_section = (measures and 'views' in text) or (joins and 'relationships' in text)
+        if not (has_measure or has_edge or escaped and relevant_section):
+            continue
+        doc = _placement_topic_file(text,path)
+        require('extends' not in doc and '<<' not in text, 'peer_topic_requires_model_owner', path)
+        found = peer_placements(doc, {'measures':measures,'joins':joins})
+        if found:
+            yield path, text, found
+
+
+def scope_decision(placement, decision, report, baseline, topic, identifier):
+    require(placement['input_sha256']==report['input_sha256'] and placement['inventory_ref']==baseline['evidence_ref'],
+            'stale_placement_decision',identifier)
+    shape(decision,{'scope','consumer_topics','basis','reason','review_ref'},set(),identifier)
+    consumers=names(decision['consumer_topics'],identifier+'.consumer_topics')
+    reason = string(decision['reason'],identifier+'.reason').strip()
+    require(reason.casefold() not in {'n/a','unknown','tbd','approved','topic only', 'topic_only','shared'}
+            and reason != decision['review_ref'] and reason != decision['basis'],
+            'explain_placement_reason', identifier+'.reason')
+    string(decision['review_ref'],identifier+'.review_ref')
+    scope=decision['scope']
+    require(topic in consumers and scope in ('topic_only','shared_required','unresolved') and
+            decision['basis'] in LOCAL_BASES|{'cross_topic','unresolved'},'invalid_scope_decision',identifier)
+    if scope=='topic_only' and (consumers != [topic] or decision['basis']=='cross_topic'):
+        return 'shared_required','shared_consumer_requires_model_owner'
+    require(scope!='topic_only' or decision['basis'] in LOCAL_BASES,'topic_specific_basis_required',identifier)
+    return scope, {'topic_only':'explicit_topic_specific_scope','shared_required':'shared_definition_requires_model_owner',
+                   'unresolved':'scope_requires_model_owner'}[scope]
+
+
+def placement_review(spec):
+    """Classify requested fields and joins. A decision applies only to one exact reviewed input."""
+    report={'schema_version':1,'kind':'omni_semantic_placement_review','input_sha256':None,
+            'status':'ready','objects':[],'owner_requests':[],'gaps':[]}
+    try:
+        require(isinstance(spec,dict), 'invalid_placement_input', 'spec')
+        material=canonical({k:v for k,v in spec.items() if k!='placement'})
+        require(len(material)<=MAX_BYTES,'spec_too_large','spec')
+        report['input_sha256']=sha(material)
+        _classify_placement(spec,report)
+    except (SpecError,KeyError,TypeError,AttributeError,ValueError) as exc:
+        code = exc.code if isinstance(exc,SpecError) else 'invalid_placement_input'
+        path = exc.path if isinstance(exc,SpecError) else 'placement'
+        report['gaps'].append({'code':code,'path':path,'blocking':True})
+    if report['gaps']:
+        report['status']='owner_required' if report['owner_requests'] else 'needs_decision'
+    return report
+
+
+def record_placement(report, spec, objects, identifier, kind, status, code, **extra):
+    baseline, topic = spec['baseline'], spec['topic']['name']
+    placement = spec.get('placement') or {}
+    decisions = placement.get('decisions', {})
+    require(identifier not in objects,'duplicate_placement_identity',identifier)
+    row={'object_id':identifier,'kind':kind,'status':status,'reason':code,**extra}
+    objects[identifier]=row
+    if status=='needs_decision' and identifier in decisions:
+        choice=decisions[identifier]
+        status,code=scope_decision(placement,choice,report,baseline,topic,identifier)
+        row.update(status=status,reason=code,decision=choice)
+    report['objects'].append(row)
+    if status in ('shared_required','unresolved'):
+        report['owner_requests'].append({'object_id':identifier,'kind':kind,'reason':code,
+            'topic':topic,'model_id':baseline['model_id'],'branch_id':baseline['branch_id'],
+            'definition':extra.get('requested'), 'next_action':'Request the canonical definition or relationship from the semantic model owner.',
+            'known_targets':extra.get('known_targets',[]), 'consumer_topics':row.get('decision',{}).get('consumer_topics',[topic])})
+    if status in ('needs_decision','shared_required','unresolved'):
+        report['gaps'].append({'code':code,'path':identifier,'blocking':True})
+
+
+def _classify_placement(spec, report):
+    baseline,topic=spec['baseline'],spec['topic']['name']
+    dims,mets=baseline_inputs(baseline)
+    definitions={}
+    for view,row in baseline['views'].items():
+        for key,val in row.get('measure_definitions',{}).items():
+            definitions[view+'.'+key]=val
+    old={}
+    if 'update' in spec:
+        path=topic_path(spec['topic'].get('path',topic+'.topic'),topic)
+        text=baseline.get('topic_files',{}).get(path)
+        if isinstance(text,str) and sha(text)==spec['update'].get('expected_sha256'):
+            old,_=yaml_subset(text)
+    placement=spec.get('placement')
+    decisions={}
+    if placement is not None:
+        shape(placement,{'schema_version','inventory_ref','input_sha256','decisions'},set(),'placement')
+        require(type(placement['schema_version']) is int and placement['schema_version']==1 and
+                isinstance(placement['decisions'],dict),'invalid_placement_input','placement')
+        decisions=placement['decisions']
+    candidates = []
+    for row in spec.get('measures',[]):
+        view=row['view']
+        identifier=view+'.'+row['name']
+        # A canonical rebind must meet the same field, operator and policy contract as a new measure.
+        if identifier not in dims:
+            measure_definitions([row], dims, set(), set(baseline['views']))
+        desired=canonical(measure_semantics(row))
+        existing_local=old.get('views',{}).get(view,{}).get('measures',{}).get(row['name'])
+        view_definitions = {key: definition for key, definition in definitions.items() if key.split('.')[0] == view}
+        known = sorted(key for key, definition in view_definitions.items() if meaning(definition) == desired)
+        restricted = [key for key, definition in view_definitions.items()
+                      if definition.get('sql') == measure_semantics(row)['sql']
+                      and definition.get('aggregate_type') == row['aggregate_type']
+                      and any('access' in setting or 'mask' in setting for setting in definition)]
+        if identifier in dims:
+            status,code='unresolved','measure_name_collision'
+        elif existing_local is not None and meaning(existing_local)==desired:
+            status,code='preserved_local','unchanged_existing_topic_measure'
+        elif identifier in mets:
+            status,code=('reuse_shared','existing_shared_definition_matches') if identifier in known else ('unresolved','shared_definition_needs_reconciliation')
+        elif any(key.split('.')[0]==view and key not in definitions for key in mets):
+            status,code='unresolved','shared_measure_definitions_incomplete'
+        elif restricted:
+            status,code='unresolved','existing_shared_measure_access_requires_review'
+        elif len(known)==1:
+            status,code='reuse_shared','existing_shared_definition_matches'
+        elif known:
+            status,code='unresolved','ambiguous_shared_measure_equivalents'
+        else:
+            status,code='needs_decision','measure_placement_interview_required'
+        canonical_target = identifier if identifier in known else known[0] if len(known)==1 else None
+        candidates.append((identifier,'measure',status,code,
+                           {'requested':row, 'known_targets':known, 'canonical_target':canonical_target}))
+    for row in spec.get('joins',[]):
+        left=field(row['from_field'],'joins')[0]
+        right=field(row['to_field'],'joins')[0]
+        key='relationship:'+left+'->'+right
+        expected={k:row[k] for k in ('from_field','to_field','relationship_type','join_type')}
+        matching=[r for r in baseline.get('relationships',[]) if {r['from_field'].split('.')[0],r['to_field'].split('.')[0]}=={left,right}]
+        local={'join_from_view':left,'join_to_view':right,'on_sql':'${'+row['from_field']+'} = ${'+row['to_field']+'}',
+               'join_type':row['join_type'],'relationship_type':row['relationship_type']}
+        if local in old.get('relationships',[]) and (not matching or matching==[expected]):
+            status,code='preserved_local','unchanged_existing_topic_relationship'
+        elif matching==[expected]:
+            status,code='reuse_shared','existing_shared_relationship_matches'
+        elif matching:
+            status,code='unresolved','relationship_conflicts_with_baseline'
+        elif row['relationship_type'] not in ('many_to_one','one_to_one') or row['join_type'] not in ('left','inner','always_left') or left!=spec['topic']['base_view']:
+            status,code='unresolved','unsupported_join_semantics'
+        else:
+            status,code='needs_decision','join_placement_interview_required'
+        candidates.append((key,'relationship',status,code,{'requested':expected}))
+    pending = {key for key, _, status, _, _ in candidates if status=='needs_decision'}
+    peer_topics = {}
+    for path, _, related in peer_usage(baseline.get('topic_files',{}),spec,pending):
+        for key in related:
+            peer_topics.setdefault(key,[]).append(path)
+    objects = {}
+    for key,kind,status,code,details in candidates:
+        if key in peer_topics:
+            status, code = 'shared_required', 'peer_topic_uses_related_'+kind
+            details['peer_topics'] = peer_topics[key]
+        record_placement(report,spec,objects,key,kind,status,code,**details)
+    for key in spec['topic']['fields']:
+        if key not in objects:
+            kind='measure' if key in mets else 'dimension'
+            if key in dims|mets:
+                record_placement(report,spec,objects,key,kind,'reuse_shared','selected_existing_shared_field')
+            else:
+                record_placement(report,spec,objects,key,'field','unresolved','selected_field_unresolved',requested={'field':key})
+    require(set(decisions)<=objects.keys(),'decision_for_unknown_object','placement.decisions')
+
+
 def build_candidate(spec):
+    return _candidate(spec, legacy=False)
+
+
+def _legacy_candidate(spec):
+    """Reproduce old receipt bytes. The coordinator forbids new branch plans using legacy receipts."""
+    return _candidate(spec, legacy=True)
+
+
+def _candidate(spec, *, legacy):
     """Return candidate YAML + guarded inverse, or a blocked result with no files."""
     result = {'schema_version': 1, 'kind': 'oaa_semantic_model_candidate', 'status': 'blocked',
               'files': {}, 'changes': [], 'rollback': [], 'crosswalk': [], 'gaps': [], 'candidate_sha256': None,
@@ -645,19 +947,42 @@ def build_candidate(spec):
         encoded = canonical(spec)
         require(len(encoded) <= MAX_BYTES, 'spec_too_large', 'spec')
         shape(spec, {'schema_version', 'baseline', 'topic', 'policy'},
-              {'measures', 'joins', 'source_inventory', 'source_bindings', 'update'}, 'spec')
+              {'measures', 'joins', 'source_inventory', 'source_bindings', 'update'} | (set() if legacy else {'placement'}), 'spec')
         require(type(spec['schema_version']) is int and spec['schema_version'] == 1, 'unsupported_spec_version', 'schema_version')
+        model = spec
+        if not legacy:
+            evaluation = placement_review(spec)
+            result['placement'] = evaluation
+            result['owner_requests'] = evaluation['owner_requests']
+            invalid_placement = any(gap['code'] == 'invalid_placement_input' for gap in evaluation['gaps'])
+            if evaluation['owner_requests'] or invalid_placement:
+                result['gaps'].extend(evaluation['gaps'])
+                result['crosswalk'] = source_crosswalk(spec, set(), result['gaps'])
+                return result
+            shared = {o['object_id']:o['canonical_target'] for o in evaluation['objects']
+                      if o['kind']=='measure' and o['status']=='reuse_shared' and o.get('canonical_target')}
+            model = {**spec, 'measures':[r for r in spec.get('measures',[]) if r['view']+'.'+r['name'] not in shared]}
+            if shared:
+                fields=spec['topic']['fields']
+                require(len(set(fields))==len(fields),'unique_explicit_fields_required','topic.fields')
+                model['topic']={**spec['topic'],'fields':list(dict.fromkeys(shared.get(f,f) for f in fields))}
+                model['source_bindings']=[{**row,'target':shared.get(row['target'],row['target'])}
+                                         for row in spec.get('source_bindings',[])]
         try:
-            path, document, targets = topic_document(spec)
+            preserved=() if legacy else {o['object_id'] for o in evaluation['objects'] if o['status']=='preserved_local'}
+            path, document, targets = topic_document(model,preserved=preserved)
         except SpecError:
             # A blocked target does not erase the reviewed source denominator.
             result['crosswalk'] = source_crosswalk(spec, set(), result['gaps'])
             raise
-        result['crosswalk'] = source_crosswalk(spec, targets, result['gaps'])
+        result['crosswalk'] = source_crosswalk(model, targets, result['gaps'])
         if spec.get('source_inventory') is not None:
             require(any(row['status'] == 'reviewed_mapping' for row in result['crosswalk']),
                     'reviewed_source_mapping_required', 'source_bindings')
         native, old = plan_change(spec, path, document)
+        if not legacy and evaluation['gaps']:
+            result['gaps'].extend(evaluation['gaps'])
+            return result
         change = 'create' if old is None else ('unchanged' if old == native else 'update')
         after, before = sha(native), None if old is None else sha(old)
         scope = {key: spec['baseline'][key] for key in ('model_id', 'branch_id', 'model_version_id', 'evidence_ref') if key in spec['baseline']}
@@ -673,6 +998,8 @@ def build_candidate(spec):
             result['gaps'].append({'code': code, 'path': path, 'blocking': False})
     except SpecError as exc:
         result['gaps'].append({'code': exc.code, 'path': exc.path, 'blocking': True})
+    except (KeyError, AttributeError):
+        result['gaps'].append({'code': 'invalid_model_spec', 'path': 'spec', 'blocking': True})
     except (TypeError, ValueError, RecursionError, UnicodeError):
         result['gaps'].append({'code': 'invalid_json_value', 'path': 'spec', 'blocking': True})
     return result

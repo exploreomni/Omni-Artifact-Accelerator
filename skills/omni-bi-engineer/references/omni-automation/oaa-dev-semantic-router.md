@@ -5,6 +5,8 @@ description: Choose the Omni model owner at Stage A and continue a native App or
 
 # Route Stage A
 
+In the existing interview, summarize shared fields and join paths you can reuse. Explain the business reason, intended Topic and affected audience for a local exception. Ask only when an answer would change the definition or where it belongs. Reuse the recorded answer on resume. Route shared changes to DMA or the model owner with their affected consumers.
+
 Keep the user's artifact request and chosen surface in this chat. Inspect the current source, destination, effective user and assigned native Agent and Skill tools. Load /oaa-dev-topic-handoff for Topic, saved-query and control evidence. Load the existing coordinator skill for the A–F journey. If you are already the coordinator, continue the engagement yourself.
 
 1. **Check for a handoff first.** Retain the original DMA continuation and semantic review identities, selected Topic, version, branch, source scope and unresolved items. Resume the same engagement. A usable Topic goes directly into Topic-backed analysis. Return a missing calculation, inaccessible field, undeployed candidate or security change to the recorded model owner with its affected consumers and comparison cases. A failed lookup leaves that owner in place.

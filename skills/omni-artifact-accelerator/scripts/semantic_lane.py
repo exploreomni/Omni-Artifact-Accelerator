@@ -9,7 +9,7 @@ import tempfile
 
 POLICY = 'omni-modeling-v1'
 FIRST = 'contracts/semantic-route-000001.json'
-OPERATIONS = ('route', 'candidate', 'branch-plan', 'governance', 'verify', 'access', 'queries', 'panels', 'gap', 'delivery', 'deployment-wave')
+OPERATIONS = ('route', 'placement', 'candidate', 'branch-plan', 'governance', 'verify', 'access', 'queries', 'panels', 'gap', 'delivery', 'deployment-wave')
 AUTHOR = {'create_topic', 'translate_semantics', 'extend_topic'}
 
 
@@ -149,7 +149,7 @@ def current_route(root, project, ref, P, D):
     return saved
 
 
-def view_binding(root, ref, route, inventory, baseline, definition, P, D):
+def view_binding(root, ref, route, inventory, baseline, definition, P, D, *, placement_review=None):
     """Recheck captured effective branch evidence for only the views this Topic uses."""
     evidence = D.evidence(root, ref, P)
     ctx = route['context']
@@ -167,6 +167,7 @@ def view_binding(root, ref, route, inventory, baseline, definition, P, D):
     selected = {definition['topic']['base_view']}
     for edge in definition.get('joins', []):
         selected.update(edge[key].split('.')[0] for key in ('from_field', 'to_field'))
+    need(selected <= baseline['views'].keys(), 'view_inventory_incomplete')
     resolved = None
     if 'model_views' in evidence:
         capture = D.evidence(root, evidence['model_views'], P)
@@ -181,26 +182,24 @@ def view_binding(root, ref, route, inventory, baseline, definition, P, D):
             if name not in selected:
                 continue
             need(name not in resolved and isinstance(row.get('fields'), list), 'ambiguous_or_incomplete_model_view')
-            fields = {'dimensions':set(), 'measures':set()}
+            fields = {'dimensions':set(), 'measures':set(), 'filters':set()}
             for field in row['fields']:
                 need(isinstance(field, dict) and D.text(field.get('name'))
                      and field.get('type') in ('dimension','measure','filter'), 'incomplete_model_view_fields')
-                if field['type'] != 'filter':
-                    field_name = field['name'].removeprefix(name + '.')
-                    fields[field['type'] + 's'].add(field_name)
+                field_name = field['name'].removeprefix(name + '.')
+                fields[field['type'] + 's'].add(field_name)
             resolved[name] = fields
     modeler = specialist('semantic_modeler')
     bindings = modeler.observed_bindings(raw, {v:baseline['views'][v] for v in sorted(selected)}, resolved)
+    if placement_review is not None and (definition.get('measures') or definition.get('joins')):
+        modeler.qualified_placement_inventory(raw, baseline, selected, resolved, definition=definition, review=placement_review)
     return {'observation':ref, 'branch_inventory':branch, 'model_version_id':branch_version,
             'view_names_sha256':specialist('semantic_branch').digest(raw['viewNames']),
             'views':bindings, 'connection_id':inventory['connection_id'],
             'origin_authenticated':False}
 
 
-def candidate_value(root, project, source, P, D, *, replay_legacy=False):
-    spec = D.evidence(root, source, P)
-    route = current_route(root, project, spec['route'], P, D)
-    need(route['route'] in AUTHOR, 'standalone_branch_authoring_required')
+def modeling_inputs(root, spec, route, P, D):
     inventory = D.evidence(root, route['inventory'], P)
     baseline = D.evidence(root, inventory['baseline'], P)
     definition = D.evidence(root, spec['definition'], P)
@@ -209,11 +208,152 @@ def candidate_value(root, project, source, P, D, *, replay_legacy=False):
          baseline.get('model_id') == ctx['model_id'] and baseline.get('branch_id') == ctx['branch_id'] and
          sorted(baseline.get('topic_names', [])) == sorted(inventory['topic_names'])
          and definition.get('topic', {}).get('name') == topic, 'baseline_or_topic_changed')
-    need(('update' in definition) == (route['route'] == 'extend_topic'), 'reviewed_edit_scope_required')
+    need(('update' in definition) == (route['route'] in ('extend_topic', 'offer_extend_topic')), 'reviewed_edit_scope_required')
     model = {**definition, 'baseline': baseline}
     if route['source_inventory']:
         model['source_inventory'] = D.evidence(root, route['source_inventory'], P)
-    value = specialist('semantic_modeler').build_candidate(model)
+    return inventory, model
+
+
+def placement_interview(review, topic, observed):
+    if not observed:
+        return {'summary':'Obtain the visible shared fields and relationships for this branch before choosing placement.',
+                'exceptions':[]}
+    reused, exceptions = [], []
+    for row in review['objects']:
+        status, name = row['status'], row['object_id']
+        if status == 'reuse_shared':
+            if row['kind'] == 'relationship':
+                edge = row['requested']
+                reused.append(f"the join from {edge['from_field']} to {edge['to_field']}")
+            else:
+                reused.append(row.get('canonical_target') or name)
+            continue
+        case = {'object_id':name, 'status':status}
+        if status == 'preserved_local':
+            case['explanation'] = f"The existing {topic} Topic already defines this {row['kind']}. Keeping it here preserves its current behavior for this migration."
+        elif status == 'topic_only':
+            case['explanation'] = f"Only {topic} will use this definition. " + row['decision']['reason']
+        elif status == 'needs_decision':
+            requested = row['requested']
+            if row['kind'] == 'relationship':
+                detail = f"the join from {requested['from_field']} to {requested['to_field']}"
+            else:
+                detail = f"the {requested['aggregate_type']} calculation for {name}"
+                if requested.get('filters'):
+                    detail += ' filtered by ' + ', '.join(sorted(requested['filters']))
+            case['question'] = f"Is {detail} specific to {topic}, or should other Topics use it?"
+            case['explanation'] = f"A local definition applies only to {topic}. The model owner can make a shared definition available to other Topics."
+        else:
+            if status == 'shared_required':
+                case['explanation'] = row.get('decision', {}).get('reason') or 'Other Topics use this logic. A shared definition keeps their results consistent.'
+            elif row.get('known_targets'):
+                case['explanation'] = 'The existing definitions need review to confirm the intended meaning and access.'
+            else:
+                case['explanation'] = 'The captured model does not establish a shared definition with the required meaning and access.'
+            case['next_action'] = 'Resolve the definition and intended scope with the model owner.'
+        exceptions.append(case)
+    unique = list(dict.fromkeys(reused))
+    summary = 'No shared match was selected for this request.'
+    if unique:
+        summary = 'I’ll reuse ' + ', '.join(unique[:5])
+        if len(unique) > 5:
+            summary += f' and {len(unique) - 5} more shared fields or joins'
+        summary += '.'
+    if review['gaps'] and not exceptions:
+        summary += ' The placement review still has unresolved evidence. Check the reported gaps before building.'
+    return {'summary':summary, 'exceptions':exceptions}
+
+
+def placement_value(root, project, source, P, D):
+    spec = D.evidence(root, source, P)
+    route = current_route(root, project, spec['route'], P, D)
+    if route['route'] not in AUTHOR and not route['route'].startswith('offer_'):
+        reuse = route['route'] == 'reuse_existing'
+        return {'kind':'omni_semantic_placement_review','schema_version':1,'source':source,'route':spec['route'],
+                'context':route['context'],'topic_name':route['topic_name'],'inventory_status':route['route'],
+                'interview':{'summary':(f"Use the existing {route['topic_name']} Topic. Verify the requested fields and join paths against its current definition at Stage A."
+                                        if reuse else 'Resolve the current discovery or access decision before choosing placement.'),
+                             'exceptions':[]},'authorizes_target_write':False}
+    inventory, model = modeling_inputs(root, spec, route, P, D)
+    review = specialist('semantic_modeler').placement_review(model)
+    ref = spec.get('view_observation', inventory.get('view_observation'))
+    if ref:
+        view_binding(root, ref, route, inventory, model['baseline'], model, P, D, placement_review=review)
+    return {'kind':'omni_semantic_placement_review', 'schema_version':1, 'source':source,
+            'route':spec['route'], 'topic_name':route['topic_name'], 'context':route['context'],
+            'review':review, 'inventory_status':'observed' if ref else 'pending',
+            'interview':placement_interview(review, route['topic_name'], ref is not None),
+            'view_observation':ref, 'authorizes_target_write':False}
+
+
+def semantic_gap(root, project, req, route, requirements, P, D):
+    saved = D.evidence(root, req['placement'], P)
+    need(saved.get('kind') == 'omni_semantic_placement_review' and saved.get('route') == req['route']
+         and saved == placement_value(root, project, saved['source'], P, D), 'current_placement_review_required')
+    missing = {item['object_id']:item for item in saved.get('review', {}).get('owner_requests', [])}
+    need(missing and requirements['route'] == 'omni_semantic_reconstruction', 'semantic_owner_requirement_required')
+    ctx = route['context']
+    target = {'instance_url':ctx['base_url'], 'model_id':ctx['model_id'], 'branch_id':ctx['branch_id']}
+    inventory = D.evidence(root, route['inventory'], P)
+    baseline = D.evidence(root, inventory['baseline'], P)
+    revision = baseline.get('model_version_id') or ctx.get('model_version_id') or baseline['evidence_ref']
+    shared = {row['object_id'] for row in saved['review']['objects'] if row['status'] == 'shared_required'}
+    for item in requirements['requirements']:
+        placement = item.get('semantic_placement')
+        need(isinstance(placement, dict) and placement.get('target') == target and placement['baseline_revision'] == revision
+             and route['topic_name'] in placement['topics'], 'owner_request_target_changed')
+        definition = placement['definition']
+        identity = (definition['field_id'] if placement['kind'] == 'field' else
+                    'relationship:' + definition['from_view'] + '->' + definition['to_view'])
+        need(identity in missing and set(missing[identity]['consumer_topics']) <= set(placement['topics']),
+             'owner_request_object_changed')
+        need(identity not in shared or placement['scope'] == 'shared', 'owner_request_placement_changed')
+        requested = missing[identity]['definition']
+        if missing[identity]['kind'] == 'measure' and requested:
+            semantics = {key:requested[key] for key in ('field','aggregate_type','filters') if key in requested}
+            need(definition.get('semantics') == semantics, 'owner_request_measure_changed')
+        if placement['kind'] == 'relationship':
+            edge = requested
+            need(definition['join_type'] == edge['join_type'] and definition['cardinality'] == edge['relationship_type']
+                 and definition['predicate'] == '${' + edge['from_field'] + '} = ${' + edge['to_field'] + '}',
+                 'owner_request_relationship_changed')
+
+
+def checked_placement_choice(root, spec, route, model, review, observation, P, D):
+    scoped = {row['object_id'] for row in review['objects'] if row['status'] == 'topic_only'}
+    if not scoped:
+        return
+    choice = spec.get('placement_choice')
+    need(choice, 'record_topic_exception_answer')
+    pins = choice if isinstance(choice, list) else [choice]
+    need(len(pins) <= len(scoped), 'topic_exception_answer_changed')
+    remaining = scoped.copy()
+    for pin in pins:
+        answer = D.evidence(root, pin, P)
+        decisions = answer.get('decisions')
+        need(answer.get('kind') == 'omni_topic_placement_choice' and answer.get('role') == 'user'
+             and D.text(answer.get('reference')) and D.text(answer.get('response_text'))
+             and answer.get('context') == route['context'] and answer.get('topic_name') == route['topic_name']
+             and answer.get('input_sha256') == review['input_sha256'] and answer.get('view_observation') == observation
+             and isinstance(decisions, dict) and decisions and decisions.keys() <= remaining,
+             'topic_exception_answer_changed')
+        for key, decision in decisions.items():
+            need(decision == model['placement']['decisions'][key] and decision['review_ref'] == answer['reference'],
+                 'topic_exception_answer_changed')
+        remaining.difference_update(decisions)
+    need(not remaining, 'missing_topic_exception_answer')
+
+
+def candidate_value(root, project, source, P, D, *, replay_legacy=False, replay_v2=False):
+    spec = D.evidence(root, source, P)
+    route = current_route(root, project, spec['route'], P, D)
+    need(route['route'] in AUTHOR, 'standalone_branch_authoring_required')
+    inventory, model = modeling_inputs(root, spec, route, P, D)
+    ctx, topic = route['context'], route['topic_name']
+    modeler = specialist('semantic_modeler')
+    historical = replay_legacy or replay_v2
+    value = modeler._legacy_candidate(model) if historical else modeler.build_candidate(model)
     if route['source_inventory']:
         scope = D.evidence(root, spec['source_scope'], P)
         crosswalk = {r['asset_key']: r for r in value['crosswalk']}
@@ -231,7 +371,7 @@ def candidate_value(root, project, source, P, D, *, replay_legacy=False):
                'authorizes_target_write': False}
     if replay_legacy:
         return wrapper
-    wrapper.update(schema_version=2, view_binding=None)
+    wrapper.update(schema_version=2 if replay_v2 else 3, view_binding=None)
     if value['status'] == 'candidate':
         ref = spec.get('view_observation', inventory.get('view_observation'))
         if ref is None:
@@ -239,13 +379,18 @@ def candidate_value(root, project, source, P, D, *, replay_legacy=False):
                                     'candidate_sha256':None, 'gaps':[*value['gaps'],
                                      {'code':'native_view_observation_required', 'path':'view_observation', 'blocking':True}]}
         else:
-            wrapper['view_binding'] = view_binding(root, ref, route, inventory, baseline, definition, P, D)
+            wrapper['view_binding'] = view_binding(root, ref, route, inventory, model['baseline'], model, P, D,
+                                                   placement_review=None if historical else value['placement'])
+            if not historical:
+                checked_placement_choice(root, spec, route, model, value['placement'], ref, P, D)
     return wrapper
 
 
 def checked_candidate(root, project, ref, route_pin, P, D):
     saved = D.evidence(root, ref, P)
-    value = candidate_value(root, project, saved['source'], P, D, replay_legacy=saved.get('schema_version') == 1)
+    version = saved.get('schema_version')
+    need(type(version) is int and version in (1, 2, 3), 'unsupported_candidate_version')
+    value = candidate_value(root, project, saved['source'], P, D, replay_legacy=version == 1, replay_v2=version == 2)
     need(value == saved and saved['route'] == route_pin and value['candidate']['status'] == 'candidate',
          'current_resolved_candidate_required')
     return value
@@ -399,10 +544,15 @@ def execute(root, P, operation, request, output=None):
                      'source':source,'wave_id':plan['wave_id'],'target':target,'assessment':assessment,
                      'authorizes_target_write':False}
         return store(root,output,value,P,D)
-    if operation == 'route' and D.bound(project, root):
+    if operation in ('route','placement') and D.bound(project, root):
         selection, _, catalog = D.current(root, project, P)
-        return {'route':'dma_handoff', 'owner':'dma', 'authorizes_target_write':False,
-                'topics':selection['topic_names'] if selection else [t['id'] for t in (catalog or {}).get('topics',[])]}
+        result = {'route':'dma_handoff', 'owner':'dma', 'authorizes_target_write':False,
+                  'topics':selection['topic_names'] if selection else [t['id'] for t in (catalog or {}).get('topics',[])]}
+        if operation == 'placement':
+            topics = ', '.join(result['topics']) or 'the Topic named by the model owner'
+            result['interview'] = {'summary':f'Use the DMA handoff for {topics}. Confirm the requested fields and join paths there. Return any missing definitions to its model owner.',
+                                   'exceptions':[]}
+        return result
     need(not D.bound(project, root), 'dma_owner_use_existing_handoff')
     if operation not in ('route', 'delivery') and output:
         need(not Path(output).name.startswith(('semantic-route-', 'semantic-delivery-')), 'reserved_output_name')
@@ -426,13 +576,23 @@ def execute(root, P, operation, request, output=None):
             value = (D.access_value(root,project,source,P) if operation == 'access'
                      else D.plan_value(root,project,source,P))[0]
             name = output
+        elif operation == 'placement':
+            value = placement_value(root, project, source, P, D)
+            name = output
         elif operation == 'candidate':
             value = candidate_value(root, project, source, P, D)
             name = output
         elif operation == 'branch-plan':
             wrapper = checked_candidate(root, project, req['candidate'], req['route'], P, D)
             need(wrapper.get('view_binding'), 'legacy_candidate_requires_view_observation_rebuild')
-            value = specialist('semantic_branch').prepare_branch(wrapper, D.evidence(root, req['snapshot'], P))
+            snapshot = D.evidence(root, req['snapshot'], P)
+            if wrapper['schema_version'] == 2 and snapshot.get('previous_attempt') is None:
+                current = candidate_value(root, project, wrapper['source'], P, D)
+                need(current['candidate']['status'] == 'candidate'
+                     and current['candidate']['candidate_sha256'] == wrapper['candidate']['candidate_sha256'],
+                     'rebuild_candidate_after_placement_review')
+                wrapper = current
+            value = specialist('semantic_branch').prepare_branch(wrapper, snapshot)
             name = output
         elif operation == 'governance':
             route = current_route(root, project, req['route'], P, D)
@@ -444,10 +604,13 @@ def execute(root, P, operation, request, output=None):
             name = output
         elif operation == 'gap':
             route = current_route(root, project, req['route'], P, D)
-            need(route['route'] == 'upstream_required', 'upstream_requirement_not_established')
             value = D.evidence(root, req['requirements'], P)
             D.peer('cowork').check_spec(value)
-            need(value['route'] == 'warehouse_first_refactor', 'upstream_request_route')
+            if 'placement' in req:
+                semantic_gap(root, project, req, route, value, P, D)
+            else:
+                need(route['route'] == 'upstream_required', 'upstream_requirement_not_established')
+                need(value['route'] == 'warehouse_first_refactor', 'upstream_request_route')
             name = output
         elif operation == 'delivery':
             access, queries = D.stage_inputs(root, project, P)
