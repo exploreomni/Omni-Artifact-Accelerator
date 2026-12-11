@@ -242,6 +242,53 @@ class MigrationFidelity(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'independent_target_evidence'):
             self.compare()
 
+    def add_visual_source(self, file, *, status='complete', mode='read', dashboard=None, views=None):
+        self.write(file,{'schema_version':'looker-visual-capture.v1','status':status,'producer':{'mode':mode},
+                         'request':{'dashboard_id':'report','views':views or []},
+                         'source':{'dashboard_export':dashboard}})
+        self.source['source_evidence'].append(file)
+
+    def test_supplied_files_and_interrupted_capture_remain_generic_source_evidence(self):
+        self.add_visual_source('files.json',status='partial',mode='supplied_files')
+        self.add_visual_source('interrupted.json',status='partial',dashboard={'id':'report'})
+        self.add_visual_source('empty.json',status='partial',dashboard={'id':'report','dashboard_elements':[]})
+        self.write('base.json',self.source)
+        base=M.baseline(self.root,'base.json',visual=True)
+        self.assertNotIn('visual_sources',base)
+        self.assertLessEqual({'files.json','interrupted.json','empty.json'}, {p['path'] for p in base['pins']})
+        self.source['dashboard_visual_captures']=['files.json']
+        self.write('base.json',self.source)
+        with self.assertRaisesRegex(ValueError,'requires_dashboard_export_and_element_inventory'):
+            M.baseline(self.root,'base.json',visual=True)
+
+    def test_selected_capture_elements_and_verified_narrower_reviewed_scope(self):
+        dash={'kind':'looker_dashboard_export','dashboard':{'id':'report','dashboard_elements':[
+                    {'id':'chart'},{'id':'table'},{'id':'unrelated'}]}}
+        self.add_visual_source('visual.json',dashboard=dash,views=[{'element_id':'chart'},{'element_id':'table'}])
+        self.write('base.json',self.source)
+        self.assertEqual(M.baseline(self.root,'base.json',visual=True)['visual_sources']['report']['element_ids'],['chart','table'])
+        self.source['dashboard_scope']={'source_dashboard_ids':['report'],'request_evidence':[self.source_file],
+                                        'element_ids_by_dashboard':{'report':['chart']}}
+        self.source['views'][0]['source_dashboard_id']='report'
+        self.write('base.json',self.source)
+        self.assertEqual(M.baseline(self.root,'base.json',visual=True)['visual_sources']['report']['element_ids'],['chart'])
+        self.source['dashboard_scope']['element_ids_by_dashboard']['report']=['unrelated']
+        self.write('base.json',self.source)
+        with self.assertRaisesRegex(ValueError,'reviewed_elements_outside_capture_scope'):
+            M.baseline(self.root,'base.json',visual=True)
+
+    def test_invalid_capture_identity_and_scope_are_not_silently_dropped(self):
+        for dashboard,views,reason in [
+                ({'id':'other','dashboard_elements':[{'id':'chart'}]},[],'dashboard_required'),
+                ({'id':'report','dashboard_elements':[{'id':'chart'}]},[{'element_id':'missing'}],'view_scope_invalid'),
+                ({'id':'report','dashboard_elements':[{'id':'chart'},{'id':'chart'}]},[],'element_scope_required')]:
+            with self.subTest(reason=reason):
+                self.source['source_evidence']=[self.source_file]
+                self.add_visual_source('broken.json',dashboard=dashboard,views=views)
+                self.write('base.json',self.source)
+                with self.assertRaisesRegex(ValueError,reason):
+                    M.baseline(self.root,'base.json',visual=True)
+
     def test_no_filesystem_escape_or_self_references(self):
         (self.root / 'linked').symlink_to(self.root / self.source_file)
         for path in ('linked', '../outside', 'base.json'):

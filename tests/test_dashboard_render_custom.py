@@ -1,0 +1,215 @@
+"""Custom visual gates on the real dashboard review path and dependency-free SVG/date regressions."""
+import copy
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import unittest
+from unittest.mock import Mock, patch
+from xml.etree import ElementTree
+
+
+def module(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    value = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(value)
+    return value
+
+
+existing = module("chart_review_fixture", Path(__file__).with_name("test_dashboard_render.py"))
+R = existing.R
+HERE = R.HERE
+
+
+class CustomReview(unittest.TestCase):
+    def setUp(self):
+        self.base = existing.RenderReview("test_two_widths_and_exact_saved_query_and_html")
+        self.base.setUp()
+        self.addCleanup(self.base.doCleanups)
+        self.root, self.spec = self.base.root, self.base.spec
+        state = self.base.readback
+        tile = state["state"]["queryPresentations"]["data"]["1"]
+        tile["visConfig"] = {"visConfig":{"visType":"omni-custom-vis","config":{"module":"original-fixture"}}}
+        self.spec["readback"] = self.base.pin("chart-state",state)
+        self.chart = R.CUSTOM.binding(tile,"1",R.chart_api())
+        self.fixture = {"schema_version":"chart-probe.v1","query_sha256":self.chart["query_sha256"],
+                        "field_metadata_ref":"typed local fixture", "runtime_profile_sha256":"c"*64,
+                        "field_types":{"day":"DATE","n":"number"},"probe":{"axis_field":"day","value_field":"n"},
+                        "rows":[{"day":"2026-08-12","n":11},{"day":"2026-08-14","n":7340},
+                                {"day":"2026-08-16","n":12}],
+                        "expected_labels":[{"axis":"8/12/2026","value":"11"},{"axis":"8/14/2026","value":"7,340"},
+                                           {"axis":"8/16/2026","value":"12"}]}
+        self.fixture["field_metadata"] = self.base.pin("chart-field-metadata",{
+            "schema_version":"chart-field-metadata.v1","query_sha256":self.chart["query_sha256"],
+            "fields":self.fixture["field_types"],"model_ref":"fixture model r1"})
+        self.tile = tile
+        self.input = {"fixture":self.base.pin("probe",self.fixture)}
+        self.spec["custom_chart_checks"] = {"1":self.input}
+
+    def result(self):
+        blockers = []
+        rows = R.CUSTOM.checked(R.Evidence(self.root),self.spec,self.base.scope,{"1":self.tile},{"1"},R.chart_api(),blockers)
+        return rows[0],blockers
+
+    def observations(self):
+        cases = R.custom_chart_requests(self.root,self.spec,"1")["jobs"]
+        self.assertEqual(len(cases),9)
+        self.assertEqual(set(cases[0]["sample_indices"]),{0,1,2})
+        rows = [{"schema_version":"chart-render-observation.v1","request":case,"drawn_renderer":"omni-custom-vis",
+                 "observed_zone":case["zone"],"runtime":{"engine":"isolated-dom","version":"fixture-1",
+                 "profile_sha256":"c"*64},"fallback":False,"marks":[
+                 {"row_index":i,"coordinate":i,"axis_coordinate":i,"tooltip":value}
+                 for i,value in enumerate(self.fixture["expected_labels"])]} for case in cases]
+        self.input["offline"] = [self.base.pin("obs-chart-"+str(i),r) for i,r in enumerate(rows)]
+        return rows
+
+    def test_query_success_and_table_fallback_do_not_pass(self):
+        self.assertIn("custom_chart_render_unobserved:1",self.result()[1])
+        rows = self.observations()
+        self.assertEqual(self.result(),({**self.chart,"offline":"verified","post_publish_hover":"unobserved"},[]))
+        rows[0]["drawn_renderer"] = "table"
+        self.input["offline"][0] = self.base.pin("table",rows[0])
+        self.assertIn("custom_chart_render_failed:1",self.result()[1])
+        self.input["offline"] = self.input["offline"][1:]
+        self.assertIn("custom_chart_render_unobserved:1",self.result()[1])
+        self.input["offline"].append(self.input["offline"][0])
+        with self.assertRaisesRegex(ValueError,"duplicate_stale"):
+            self.result()
+
+    def test_hover_requires_native_point_same_candidate_and_query(self):
+        scope = {**self.chart,**self.base.scope,"readback_sha256":self.spec["readback"]["sha256"]}
+        tip = self.fixture["expected_labels"][1]
+        known = self.base.pin("known",{**scope,"schema_version":"chart-hover-query-row.v1","zone":"America/Chicago",
+                "expected_tooltip":tip,"row":self.fixture["rows"][1],
+                "query_result_evidence":self.base.pin("saved-rows",self.fixture["rows"])})
+        rec = {**scope,"schema_version":"chart-hover.v1","method":"native_point_hover","zone":"America/Chicago",
+               "known_row":known,"observation_evidence":self.base.pin("hover-log",{"captured":"synthetic tooltip"}),
+               "tooltip":tip, "fallback":False,"drawn_renderer":"omni-custom-vis"}
+        class Observer:
+            allowed = False
+            def authorize(self, request):
+                return self.allowed and request["operation"] == "observe_published_point"
+            def hover_point(self, request):
+                assert "expected_tooltip" not in request
+                return rec
+        observer = Observer()
+        held = R.collect_custom_hover(self.root,self.spec,"1",known,observer)
+        self.assertEqual(held["status"],"unobserved")
+        observer.allowed = True
+        actual = R.collect_custom_hover(self.root,self.spec,"1",known,observer)
+        self.input["hover"] = self.base.pin("hover",actual)
+        self.assertEqual(self.result()[0]["post_publish_hover"],"verified")
+        self.input["hover"] = self.base.pin("fallback-hover",{**rec,"drawn_renderer":"table"})
+        self.assertEqual(self.result()[0]["post_publish_hover"],"failed")
+        self.input["hover"] = self.base.pin("wrong-hover",{**rec,"candidate_sha256":"b"*64})
+        with self.assertRaisesRegex(ValueError,"hover_revision"):
+            self.result()
+
+    def test_render_gate_is_in_normal_dashboard_review(self):
+        # Refresh existing data lane for the new published readback before exercising its chart gate.
+        b = self.base
+        audit = R.audit_saved_queries(self.root,self.spec,b.runner)
+        self.spec["saved_audit"] = b.pin("new-audit",audit)
+        q = json.loads((self.root/self.spec["qualification"]["path"]).read_bytes())
+        old = json.loads((self.root/q["data"]["evidence"]["path"]).read_bytes())
+        q["data"]["evidence"] = b.pin("new-data",{**old,"readback_sha256":self.spec["readback"]["sha256"]})
+        self.spec["qualification"] = b.pin("updated-qualification",q)
+        self.assertIn("custom_chart_render_unobserved:1",R.review(self.root,self.spec)["blockers"])
+        self.observations()
+        self.assertEqual(R.review(self.root,self.spec)["custom_charts"][0]["offline"],"verified")
+
+    def test_stale_config_or_wrong_runtime_holds(self):
+        rows = self.observations()
+        rows[0]["runtime"]["profile_sha256"] = "9"*64
+        self.input["offline"][0] = self.base.pin("wrong-runtime",rows[0])
+        self.assertEqual(self.result()[0]["offline"],"failed")
+        self.tile["visConfig"]["visConfig"]["config"]["module"] = "replaced"
+        with self.assertRaisesRegex(ValueError,"duplicate_stale"):
+            self.result()
+
+    def test_protected_unchanged_external_chart_keeps_unrelated_candidate_eligible(self):
+        before = copy.deepcopy(self.base.readback)
+        declared = copy.deepcopy(self.base.scope)
+        declared["phase"] = "candidate"
+        target = {k:v for k,v in declared["target"].items() if k != "revision"}
+        inventory = R.chart_api()
+        old = copy.deepcopy(self.tile)
+        old["visConfig"] = {"visConfig":{"visType":"vegalite","config":inventory.rules().stamp_config(
+            {"spec":{"mark":"line","encoding":{}}})}}
+        prior = {"tiles":{"1":{**inventory.entry(old),"origin":"generated"}}}
+        payload = {"queryPresentations":{"data":{"7":{"type":"query"}}}}
+        backend = Mock()
+        backend.TARGET, backend.CHARTS = tuple(target),inventory
+        backend.prior_target.return_value = prior
+        build = {"schema_version":"dashboard-native-build.v1","target":target,
+                 "document_sha256":R.digest(before["state"]),"revision":before["target"]["revision"],
+                 "pins":{"payload":self.base.pin("unrelated-changes",payload)},"report":{"generated_custom_keys":[]}}
+        anchors = {"published":self.base.pin("current-publication",before),"build":self.base.pin("compiled",build)}
+        def exemptions(state):
+            with patch.object(R,"_load",return_value=backend):
+                return R.preserved_external_charts(self.root,R.Evidence(self.root),anchors,declared,state)
+        self.assertEqual(exemptions(before["state"]),{"1"})
+        backend.freeze_check.assert_called_with(self.root,build,anchors["build"],declared["candidate_sha256"])
+        blockers = []
+        rows = R.CUSTOM.checked(R.Evidence(self.root),self.spec,declared,{"1":self.tile},{"1"},inventory,blockers,
+                                preserved_external=exemptions(before["state"]))
+        self.assertEqual((rows[0]["offline"],blockers),("preserved_external_static_only",[]))
+        changed = copy.deepcopy(before["state"])
+        changed["queryPresentations"]["data"]["1"]["query"]["limit"] = 1
+        self.assertEqual(exemptions(changed),set())
+        payload["queryPresentations"]["data"]["1"] = copy.deepcopy(self.tile)
+        build["pins"]["payload"] = self.base.pin("rewritten-external",payload)
+        anchors["build"] = self.base.pin("rewrite-build",build)
+        self.assertEqual(exemptions(before["state"]),set())
+        backend.freeze_check.side_effect = ValueError("unfrozen")
+        with self.assertRaisesRegex(ValueError,"unfrozen"):
+            exemptions(before["state"])
+
+    @unittest.skipUnless(shutil.which("node"),"existing Node runtime required for observer contract tests")
+    def test_offline_renderer_port_contracts(self):
+        env = {k:v for k,v in os.environ.items() if k not in ("NODE_OPTIONS","NODE_PATH")}
+        subprocess.run([shutil.which("node"),str(Path(__file__).with_name("custom_chart_render_port.mjs"))],
+                       env={**env,"TZ":"America/Chicago"},capture_output=True,check=True,timeout=10)
+
+    @unittest.skipUnless(shutil.which("node"),"existing Node runtime required for original SVG fixture")
+    def test_real_utc_midnight_objects_place_svg_marks_and_titles_on_the_query_day(self):
+        # Original fixture produces an SVG in an existing Node runtime. Inspect its actual bar centers and titles
+        # with the standard XML reader. This regression exercises neither the vendor runtime nor a tenant.
+        path = HERE.parent.parent / "omni-bi-engineer/scripts/custom_chart_dates.js"
+        script = """
+            import {shapedRows} from 'HARNESS';
+            import {readFileSync} from 'node:fs';
+            const fixture = JSON.parse(readFileSync(0,'utf8'));
+            HELPERS
+            const before = process.argv[1] === 'before';
+            const rows = shapedRows(fixture, process.argv[2]);
+            const svg = rows.map(r => {
+              const day = before ? new Date(r.day) : oaaCalendarDate(r.day);
+              const x = Date.UTC(day.getFullYear(),day.getMonth(),day.getDate())/86400000;
+              return '<rect x="'+(x-0.5)+'" width="1" height="'+r.n+'"><title>'+
+                     (day.getMonth()+1)+'/'+day.getDate()+'/'+day.getFullYear()+'|'+r.n.toLocaleString('en-US')+
+                     '</title></rect>';
+            });
+            console.log('<svg>'+svg.join('')+'</svg>');
+        """.replace("HARNESS",(HERE / "dashboard_render_custom.mjs").as_uri()).replace("HELPERS",path.read_text())
+        env = {k:v for k,v in os.environ.items() if k not in ("NODE_OPTIONS","NODE_PATH")}
+        def render(before,shape,zone):
+            result = subprocess.run([shutil.which("node"),"--input-type=module","-e",script,
+                                     "before" if before else "after",shape],text=True,capture_output=True,
+                                    env={**env,"TZ":zone},input=json.dumps(self.fixture),timeout=10,check=True)
+            return [(float(node.get("x")) + float(node.get("width"))/2, node.findtext("title"))
+                    for node in ElementTree.fromstring(result.stdout)]
+        from datetime import date
+        expected = [((date.fromisoformat(row["day"]) - date(1970,1,1)).days,l["axis"]+"|"+l["value"])
+                    for row,l in zip(self.fixture["rows"],self.fixture["expected_labels"])]
+        bad = render(True,"utc-midnight-date","America/Chicago")
+        self.assertEqual(bad[1],(expected[1][0]-1,"8/13/2026|7,340"))
+        for zone in R.CUSTOM.DATE_ZONES:
+            for shape in R.CUSTOM.DATE_SHAPES:
+                self.assertEqual(render(False,shape,zone),expected,(zone,shape))
+
+
+if __name__ == "__main__":
+    unittest.main()

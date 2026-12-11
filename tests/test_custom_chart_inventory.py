@@ -1,0 +1,158 @@
+"""Exercise ownership and read-only inventory against immutable, synthetic v2 presentations."""
+import copy
+import importlib.util
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def module(name, path):
+    spec = importlib.util.spec_from_file_location(name, ROOT / path)
+    value = importlib.util.module_from_spec(spec)
+    sys.modules[name] = value
+    spec.loader.exec_module(value)
+    return value
+
+
+R = module('chart_inventory_rebuild_test', 'skills/omni-artifact-accelerator/scripts/dashboard_rebuild.py')
+I = R.CHARTS
+N = module('chart_inventory_native_test', 'skills/omni-bi-engineer/scripts/omni_native.py')
+
+
+class InventoryTest(unittest.TestCase):
+    def setUp(self):
+        self.files = tempfile.TemporaryDirectory()
+        self.addCleanup(self.files.cleanup)
+        self.root = Path(self.files.name).resolve() / 'project'
+        R.P.init(self.root, 'Charts', 'migration', 'dashboard', 'none', migration_treatment='preserve')
+        self.target = dict(origin='https://omni.example', folder_id='folder', document_id='doc', owner_id='lead')
+        self.config = {'spec':{'mark':'bar','encoding':{'x':{'field':'calendar_day','type':'temporal'}}}}
+        stamped = I.rules().stamp_config(self.config)
+        self.tile = {'type':'query','query':{'fields':['calendar_day']},
+                     'visConfig':{'visConfig':{'visType':'vegalite','config':stamped}}}
+        self.state = {'identifier':'doc','queryPresentations':{'data':{'1':self.tile, '2':{'type':'query'}}},
+                      'containers':[{'instanceKey':p,'metadata':{'attachedQueryKey':'1'}} for p in ('upper','lower')]}
+        self.stamp = {'tiles':I.publication_tiles(self.state, None, {'1'}, {'1'}, 'b'),
+                      'structure_sha256':I.structural_digest(self.state),'target':self.target}
+        self.meta = dict(self.target, revision='r', document_owner='lead')
+        self.doc = {'phase':'published', 'target':self.meta, 'state':self.state,
+                    'field_types':{'1':{'calendar_day':'DATE'}}}
+
+    def test_marker_alone_cannot_claim_chart_and_every_tile_is_stamped(self):
+        self.assertEqual(set(self.stamp['tiles']), {'1','2'})
+        self.assertEqual(self.stamp['tiles']['1']['origin'], 'generated')
+        self.assertEqual(self.stamp['tiles']['1']['placements'], ['lower','upper'])
+        self.assertEqual(I.drift(self.state)['protected'], {'1':'unverified'})
+        self.assertEqual(I.drift(self.state, self.stamp)['protected'], {})
+        self.tile['visConfig']['visConfig']['config']['usermeta'].clear()
+        self.assertEqual(I.drift(self.state, self.stamp)['protected'], {'1':'externally_modified'})
+
+    def test_changed_replacement_and_unknown_future_properties_are_preserved(self):
+        baseline = copy.deepcopy(self.state)
+        external = self.state['queryPresentations']['data']['1']
+        external['visConfig']['visConfig'] = {'visType':'omni-custom-vis','config':{
+            'module':'return r["day"];','manifest':{},'prompt':'Custom','future':{}}}
+        self.assertTrue(I.isolated_tile_drift(self.stamp, self.state))
+        for key in ('module', 'manifest', 'prompt', 'future'):
+            altered = copy.deepcopy(external)
+            altered['visConfig']['visConfig']['config'][key] = 'changed'
+            self.assertNotEqual(I.entry(altered)['config_sha256'], I.entry(external)['config_sha256'])
+        patch = {'queryPresentations':{'data':{'1':baseline['queryPresentations']['data']['1']}}}
+        with self.assertRaisesRegex(ValueError, 'external_presentation_write_refused'):
+            I.check_writes(self.target,'r',self.state,patch,self.stamp)
+        I.check_writes(self.target, 'r', self.state, {'queryPresentations':{'data':{'2':{}}}}, self.stamp)
+        approval = dict(target=self.target, revision='r', action='replace_presentation', query_key='1',
+                        tile_sha256=I.digest(external), approver='owner', reference='review-3')
+        I.check_writes(self.target,'r',self.state,patch,self.stamp,[approval])
+        external['query']['filters'] = {'status':'active'}
+        with self.assertRaisesRegex(ValueError,'fresh_named_tile'):
+            I.check_writes(self.target,'r',self.state,patch,self.stamp,[approval])
+        with self.assertRaisesRegex(ValueError,'layout_write_refused'):
+            I.check_writes(self.target,'r',self.state,{'containers':[]},self.stamp)
+        self.state['controls'] = {'changed':True}
+        self.assertFalse(I.isolated_tile_drift(self.stamp,self.state))
+
+    def test_new_deleted_and_possible_rekey(self):
+        data = self.state['queryPresentations']['data']
+        data['3'] = data.pop('1')
+        data['4'] = {'type':'text'}
+        delta = I.drift(self.state,self.stamp)
+        self.assertEqual(delta, {'protected':{'3':'possible_rekey','4':'added'}, 'deleted':['1']})
+
+    def test_live_listing_cli_uses_scoped_pagination_and_keeps_inaccessible_document(self):
+        native = object.__new__(N.NativeAdapter)
+        native.target = N.TargetConfig(self.target['origin'],'testing','doc','draft','model','viewer',None)
+        native.root = self.root
+        native._identity = Mock()
+        native._cli = Mock(side_effect=[self.state, N.NativeError('unavailable'), self.state, N.NativeError('unavailable')])
+        def rest(method, route):
+            self.assertEqual(method,'GET')
+            self.assertIn('folderId=folder', route)
+            second = 'cursor=next' in route
+            page = {'records':[{'identifier':'missing' if second else 'doc','deleted':False,'folder':{'id':'folder'},
+                                'owner':{'id':'lead'},'updatedAt':'r'}],
+                    'pageInfo':{'hasNextPage':not second,'nextCursor':None if second else 'next'}}
+            return 200, {}, json.dumps(page).encode()
+        native._rest = rest
+        R.P.write_json(self.root/'evidence/types.json', {'doc':{'1':{'revision':'r','query_sha256':I.digest(
+            self.tile['query']),'fields':{'calendar_day':'DATE'}}}})
+        def run(name):
+            out = native.chart_inventory(['folder'],'evidence/'+name+'.json','evidence/types.json')
+            self.assertEqual(out['status'], 'incomplete')
+            return R.P.read_json(self.root / out['report'])[0]
+        first, second = run('scan1'), run('scan2')
+        chart = first['tiles'][0]
+        self.assertEqual(chart['date_safety'],'unsafe')
+        self.assertEqual(chart['first_seen'],second['tiles'][0]['first_seen'])
+        self.assertEqual(first['repair_candidates'],[chart['identity']])
+        self.assertEqual(chart['origin'],'unverified')
+        self.assertEqual(first['coverage_gaps'][0]['document_id'],'missing')
+        self.assertIsNone(chart['tile_owner'])
+        for call in native._cli.call_args_list:
+            self.assertEqual(call.args[0][:2],['documents','v2-get'])
+
+    def test_pagination_loop_and_out_of_folder_readback_fail_closed(self):
+        page = lambda *args: {'records':[], 'pageInfo':{'hasNextPage':True,'nextCursor':'again'}}
+        scan = I.audit(self.target['origin'], ['folder'], page, Mock(), {}, {}, 'today')
+        self.assertEqual(scan['status'],'incomplete')
+        self.assertEqual(scan['coverage_gaps'][0]['reason'],'unresolved_pagination')
+        with self.assertRaisesRegex(ValueError,'binding_changed'):
+            I.inspect_document(self.doc,dict(self.meta, folder_id='other'),None,{},'today')
+
+    def test_raw_patch_refuses_analyst_native_replacement_and_placement_only_edits(self):
+        adapter = object.__new__(N.NativeAdapter)
+        adapter.target = N.TargetConfig(self.target['origin'],'testing','doc','draft','model','viewer',None)
+        adapter.root = self.root
+        R._save(self.root, {'asset':self.stamp})
+        self.tile['visConfig'] = {'visConfig':{'visType':'basic','config':{'mark':'line'}}}
+        self.state['queryPresentations']['order'] = ['1','2']
+        for payload in ({'containers':list(reversed(self.state['containers']))},
+                        {'queryPresentations':{'order':['2','1']}},
+                        {'queryPresentations':{'data':{'1':{'type':'query','query':self.tile['query']}}}}):
+            with self.assertRaisesRegex(ValueError, 'external_presentation'):
+                adapter._raw_chart_guard(payload,self.state)
+
+    def test_override_requires_exact_named_authority_at_write(self):
+        row = {'query_key':'1', 'approver':'analyst', 'reference':'review', 'tile_sha256':I.digest(self.tile)}
+        payload = {'queryPresentations':{'data':{'1':dict(self.tile, visConfig={})}}}
+        for verify in (None, lambda _:False):
+            with self.assertRaisesRegex(ValueError, 'host_verification'):
+                I.confirm_overrides([row],self.target,'candidate',payload,verify)
+        verify = Mock(return_value=True)
+        I.confirm_overrides([row],self.target,'candidate',payload,verify)
+        decision = verify.call_args.args[0]
+        self.assertEqual(decision['approver'],'analyst')
+        self.assertEqual(decision['after_sha256'],I.digest(payload['queryPresentations']['data']['1']))
+
+    def test_live_revision_changed_after_listing_drops_stale_observation(self):
+        page = Mock(side_effect=[{'records':[self.meta], 'pageInfo':{'hasNextPage':False}},
+                                 {'records':[dict(self.meta,revision='changed')], 'pageInfo':{'hasNextPage':False}}])
+        report = I.audit(self.target['origin'],['folder'],page,lambda *args:self.doc,{},{},'today',confirm_listing=True)
+        self.assertEqual(report['status'],'incomplete')
+        self.assertEqual(report['tiles'],[])
+        self.assertEqual(report['coverage_gaps'][0]['reason'],'folder_or_revision_changed')

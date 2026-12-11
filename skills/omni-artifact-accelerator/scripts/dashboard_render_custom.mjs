@@ -1,0 +1,125 @@
+// Run only in an already-qualified offline worker. This module imports no renderer,
+// loads no source modules, and supplies neither isolation nor a production host.
+function check(condition, reason) {
+  if (!condition) throw new Error("custom chart render: " + reason);
+}
+
+export function shapedRows(fixture, shape) {
+  return fixture.rows.map(raw => {
+    const row = {...raw};
+    for (const [field, type] of Object.entries(fixture.field_types)) {
+      if (row[field] == null) continue;
+      if (type === "TIMESTAMP") row[field] = new Date(row[field]);
+      if (type !== "DATE") continue;
+      check(typeof row[field] === "string" && /^\d{4}-\d\d-\d\d$/.test(row[field]), "ISO day required");
+      const date = new Date(row[field] + "T00:00:00.000Z");
+      check(Number.isFinite(+date) && date.toISOString().slice(0,10) === row[field], "invalid fixture date");
+      if (shape === "utc-midnight-date") row[field] = date;
+      else if (shape === "epoch-ms") row[field] = +date;
+      else check(shape === "iso-day", "unsupported DATE input");
+    }
+    return row;
+  });
+}
+
+function intendedAxis(raw, type) {
+  if (type === "TIMESTAMP") return new Date(raw);
+  if (type !== "DATE") return raw;
+  const [year, month, day] = raw.split("-").map(Number);
+  const result = new Date(2000, 0, 1);
+  result.setFullYear(year, month - 1, day);
+  result.setHours(0, 0, 0, 0);
+  return result;
+}
+
+function sceneItems(node, probe, items) {
+  if (node.mark?.name === probe.mark_name && node.datum && node.mark.role === "mark") items.push(node);
+  for (const child of node.items ?? []) sceneItems(child, probe, items);
+}
+
+function observed(request, runtime, marks) {
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  check(zone === request.zone, "worker timezone differs from requested zone");
+  return {schema_version:"chart-render-observation.v1", request, runtime, marks,
+    drawn_renderer:request.renderer, observed_zone:zone, fallback:false};
+}
+
+// The host extracts the named Vega-Lite spec from the bound config and pins the
+// renderer package closure. Runtime functions are supplied by that host only.
+export async function renderVega(request, fixture, spec, {vega, vegaLite, profileSha256}) {
+  check(request.renderer === "vegalite", "wrong renderer");
+  const probe = fixture.probe;
+  check(["x", "y"].includes(probe.channel), "invalid coordinate channel");
+  check(typeof probe.record_id === "string" && probe.record_id.length, "stable row ID required");
+  const disabled = async () => {throw new Error("external chart resources disabled")};
+  const loader = {load:disabled, sanitize:disabled};
+  const compiled = vegaLite.compile(spec).spec;
+  const view = new vega.View(vega.parse(compiled), {renderer:"none", loader});
+  try {
+    view.initialize();
+    view.data(probe.data_name, shapedRows(fixture, request.input_shape));
+    await view.runAsync();
+    const svg = await view.toSVG();
+    check(svg.includes("<svg"), "Vega produced no SVG");
+    const items = [];
+    sceneItems(view.scenegraph().root, probe, items);
+    const scale = view.scale(probe.scale_name);
+    const marks = request.sample_indices.map(i => {
+      const row = fixture.rows[i];
+      const matches = items.filter(item => row[probe.record_id] != null &&
+        item.datum[probe.record_id] === row[probe.record_id]);
+      check(matches.length === 1, "ambiguous or missing drawn mark");
+      const mark = matches[0];
+      const end = mark[probe.channel + "2"];
+      const coordinate = Number.isFinite(end) ? (mark[probe.channel] + end) / 2 : mark[probe.channel];
+      const axis = intendedAxis(row[probe.axis_field], fixture.field_types[probe.axis_field]);
+      const expected = scale(axis) + (typeof scale.bandwidth === "function" ? scale.bandwidth() / 2 : 0);
+      const tip = mark.tooltip;
+      check(Number.isFinite(coordinate) && Number.isFinite(expected) && tip &&
+        Object.hasOwn(tip, probe.axis_title) && Object.hasOwn(tip, probe.value_title), "unobservable coordinate or tooltip");
+      return {row_index:i, coordinate, axis_coordinate:expected,
+        tooltip:{axis:String(tip[probe.axis_title]), value:String(tip[probe.value_title])}};
+    });
+    return observed(request, {engine:"vega-scenegraph", version:vega.version + "/" + vegaLite.version,
+      profile_sha256:profileSha256}, marks);
+  } finally {
+    view.finalize();
+  }
+}
+
+// The qualified browser host imports the original generated module into its
+// isolated DOM and supplies real pointer actions. Query rows stay in that realm.
+// For a DOM module select an actual mark and independently labelled axis tick;
+// an unexpected fallback table, a coincident tooltip, or a missing tick holds.
+export async function renderModule(request, fixture, host) {
+  check(request.renderer === "omni-custom-vis", "wrong renderer");
+  const root = await host.mount(shapedRows(fixture, request.input_shape));
+  const probe = fixture.probe;
+  try {
+    check(root && !root.querySelector("table") && root.querySelector(probe.chart_selector), "missing chart or table fallback");
+    check(["x","y"].includes(probe.channel), "invalid coordinate channel");
+    const center = el => {
+      const box = el.getBoundingClientRect();
+      check(box.width > 0 || box.height > 0, "invisible mark or axis tick");
+      return probe.channel === "x" ? box.x + box.width / 2 : box.y + box.height / 2;
+    };
+    const marks = [];
+    for (const i of request.sample_indices) {
+      const selectors = probe.dom_rows[i];
+      const one = selector => {
+        const nodes = root.querySelectorAll(selector);
+        check(nodes.length === 1, "ambiguous or missing DOM probe");
+        return nodes[0];
+      };
+      const mark = one(selectors.mark);
+      const tick = one(selectors.axis_tick);
+      check(tick.textContent.trim() === selectors.expected_tick, "axis label differs");
+      await host.hover(mark);
+      marks.push({row_index:i, coordinate:center(mark), axis_coordinate:center(tick),
+        tooltip:{axis:one(probe.tooltip_axis).textContent.trim(), value:one(probe.tooltip_value).textContent.trim()}});
+    }
+    return observed(request, {engine:"isolated-dom",version:host.runtimeVersion,profile_sha256:host.profileSha256}, marks);
+  } finally {
+    await host.unmount();
+  }
+}

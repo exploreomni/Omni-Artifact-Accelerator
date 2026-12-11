@@ -9,6 +9,8 @@ For migration work, use the [confirmed treatment and source scope](../omni-artif
 
 For an OAA-authored or standalone reused Topic, apply [semantic access verification](references/semantic-access.md) at model validation and again on the exact artifact draft.
 
+For a preserved Looker dashboard, compare every scoped placement at both review widths, exercise applicable controls and reconcile the saved queries against the exact target revision. Attach the [render review](../omni-artifact-accelerator/references/dashboard-visual-parity.md) to the existing migration QA evidence.
+
 For [candidate release](../omni-artifact-accelerator/references/app-release.md),
 verify actual task fit and visible data consumers across later pages, error/denied
 states and refresh cycles. Keep rendered captures separate from exercised actions.

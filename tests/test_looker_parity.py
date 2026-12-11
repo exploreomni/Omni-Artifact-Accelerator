@@ -414,3 +414,63 @@ class Parity(unittest.TestCase):
         self.assertNotIn(private_label,json.dumps(observed))
         self.assertNotIn('17.987654321',json.dumps(observed))
         self.assertFalse(observed['cause_established'])
+
+    def test_rebuilt_merge_uses_combined_result_and_holds_on_missing_access_or_rows(self):
+        spec=self.mapping()
+        spec.update(scope=['tile-merged'],cases={})
+        path=self.root/'verify-merge.json'
+        plan=A.plan(self.cap,spec['scope'])
+        components=plan['cases']
+        eid='tile-merged'
+        for c in components:
+            spec['cases'][c['binding_id']]={'mapping':{'merge':{'rebuilt':True}}}
+        self.file(path.name,spec)
+        missing=A.compare(path)
+        self.assertEqual(missing['cases'],[])
+        self.assertEqual(missing['merged_result_reconciliation_required'],[eid])
+        self.assertEqual(missing['merged_results'][0]['status'],'inconclusive')
+        with self.assertRaisesRegex(ValueError,'use_merged_result_comparison'):
+            A.run_bound(self.root,spec,components[0]['binding_id'],self.host,self.root/'no-run')
+        target=spec['target']
+        key='merged-q'
+        query={'fields':['region','quantity']}
+        readback=self.file('merged-readback',{'phase':'candidate','candidate_sha256':'c'*64,'target':{
+            'origin':target['instance_url'],'folder_id':'folder','document_id':'candidate','revision':'v3',
+            'owner_id':'owner'},'state':{'queryPresentations':{'data':{key:{'query':query}}}}})
+        item={'schema_version':'rebuilt-merge-comparison.v1','element_id':eid,'capture_sha256':spec['capture']['sha256'],
+              'components':[{k:c[k] for k in ('binding_id','merge_component','source_query_sha256')} for c in components],
+              'model_target':target,'preflight_sha256':spec['preflight']['sha256'],'state_sha256':plan['state_sha256'],
+              'readback':readback,'query_key':key,'columns':[
+                  {'source':'region','target':'area','type':'string'}, {'source':'qty','target':'quantity','type':'number'}]}
+        merge_id=components[0]['merge_component']['merge_id']
+        merge=A.indexed_capture(self.cap)[1]['merge_query',merge_id]
+        source_request=F.sha({'merge':merge,'state':self.cap['request']['state']})
+        for side,records in [('source',[{'region':'West','qty':3}]),('target',[{'area':'West','quantity':3}])]:
+            runtime={'principal_ref':self.host.pre['principals'][side]['principal_ref'],
+                     'scope_sha256':F.sha(self.host.pre['access_scopes']),'filters_observed':True,
+                     'watermark':'same cut','timezone':'UTC','complete':True,'at_limit':False,'raw_row_count':1,
+                     'observation_reference':'fixture-run','grain':['area'],'unmatched_rows':0,'totals':{'qty':3}}
+            if side=='source':
+                runtime.update(instance_url=self.cap['request']['source_instance'],
+                               observed_user_id=self.cap['source']['identity']['observed_user_id'],request_sha256=source_request)
+            else:
+                runtime.update(**{k:target[k] for k in ('instance_url','model_id','branch_id')},request_sha256=F.sha(query))
+            observation={'element_id':eid,'method':'source_merged_result' if side=='source' else 'run_saved_query',
+                         'preflight_sha256':spec['preflight']['sha256'],'state_sha256':plan['state_sha256'],
+                         'readback_sha256':readback['sha256'],'query_key':key,
+                         'rows':self.file(side+'-combined-rows',records),'profile':{'format':'json'},'runtime':runtime}
+            item[side]=self.file(side+'-merged-obs',observation)
+        def verify():
+            spec['rebuilt_merges']={eid:self.file('merged-spec',item)}
+            self.file(path.name,spec)
+            return A.compare(path)
+        report=verify()
+        self.assertEqual(report['status'],'matched',report)
+        self.assertEqual(report['merged_results'][0]['component_count'],len(components))
+        observation['runtime']['scope_sha256']='d'*64
+        item['target']=self.file('wrong-access',observation)
+        self.assertEqual(verify()['merged_results'][0]['status'],'inconclusive')
+        observation['runtime']['scope_sha256']=F.sha(self.host.pre['access_scopes'])
+        observation['rows']=self.file('wrong-rows',[{'area':'West','quantity':4}])
+        item['target']=self.file('different-output',observation)
+        self.assertEqual(verify()['merged_results'][0]['status'],'mismatch')

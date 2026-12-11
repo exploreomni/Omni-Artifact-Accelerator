@@ -6,6 +6,7 @@ import importlib.util
 import json
 import re
 import sys
+import hashlib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -21,6 +22,7 @@ def sibling(name):
 P = sibling('looker_compile_plan')
 M = sibling('looker_parity_mapping')
 R = sibling('looker_parity_rows')
+V = sibling('looker_presentation')
 C, F, need = P.C, P.F, M.require
 PROFILE = 'omni-query-typed-v1'
 
@@ -109,7 +111,7 @@ def plan(cap, selected=None):
         assets.append({'element_id':eid,'type':element.get('type'),'cases':[r['binding_id'] for r in all_cases if r['element_id']==eid],
                        'gaps':unresolved,'layout':[p for lay in dash.get('dashboard_layouts') or [] for p in
                                                  lay.get('dashboard_layout_components') or [] if p.get('dashboard_element_id')==eid],
-                       'visuals':[M.visual_spec(q,element) for q in qs],
+                       'visuals':[M.captured_visual(q,element,deps.get(('merge_query',merges[0])) if len(merges)==1 else None) for q in qs],
                        'builder_handoff':M.handoff(dash,element,qs,merges,P.listeners)})
     return {'schema_version':'looker-parity-plan.v1','dashboard_id':dash['id'],'scope':selected,
             'definition_fingerprint':cap['source']['definition_fingerprint'],'state_sha256':F.sha(req['state']),
@@ -294,6 +296,7 @@ def run_bound(root, spec, binding_id, host, directory):
     cases=[r for r in baseline['cases'] if r['binding_id']==binding_id]
     need(len(cases)==1 and cases[0]['compile_request'] is not None,'unresolved_live_source_binding')
     case=cases[0]
+    need(case['element_id'] not in rebuilt_ids(spec,baseline['cases']), 'use_merged_result_comparison')
     item=spec['cases'][binding_id]
     row, sql=compile_receipt(root,item['compilation'],case,baseline,capture)
     preflight=F.decode(pinned(root,spec['preflight'])[1]); eligible(preflight,capture,spec['capture']['sha256'],spec['target'])
@@ -530,6 +533,82 @@ def compare_case(root, spec, case, baseline, capture, preflight, defaults):
                   'equal_row_multisets_within_declared_tolerance',**result_context)
 
 
+def rebuilt_ids(spec, cases):
+    explicit = spec.get('rebuilt_merges', {})
+    need(isinstance(explicit,dict), 'invalid_rebuilt_merge_index')
+    available = {c['element_id'] for c in cases if c['merge_component']}
+    result = set(explicit)
+    for case in cases:
+        item = spec['cases'].get(case['binding_id'], {})
+        mapping = item.get('mapping') if isinstance(item,dict) else None
+        merge = mapping.get('merge') if isinstance(mapping,dict) else None
+        if isinstance(merge,dict) and merge.get('rebuilt') is True:
+            result.add(case['element_id'])
+    need(result <= available, 'rebuilt_without_source_merge_lineage')
+    return result
+
+
+def compare_rebuilt(root, spec, baseline, capture, preflight, eid):
+    """Compare the combined Looker result with the one saved replacement query."""
+    components = [c for c in baseline['cases'] if c['element_id'] == eid]
+    lineages = [{'merge_component':c['merge_component'],'source_query_sha256':c['source_query_sha256'],
+                 'binding_id':c['binding_id']} for c in components]
+    pin = spec.get('rebuilt_merges',{}).get(eid)
+    need(pin and all(c['source_query_sha256'] for c in components), 'merged_capture_missing')
+    item = F.decode(pinned(root,pin)[1])
+    need(item.get('schema_version') == 'rebuilt-merge-comparison.v1' and item.get('element_id') == eid and
+         item.get('components') == lineages and item.get('capture_sha256') == spec['capture']['sha256'] and
+         item.get('preflight_sha256') == spec['preflight']['sha256'] and item.get('model_target') == spec['target']
+         and item.get('state_sha256') == baseline['state_sha256'], 'merged_lineage_or_scope_mismatch')
+    target_readback = F.decode(pinned(root,item['readback'])[1])
+    target = target_readback['target']
+    need(target.get('origin') == spec['target']['instance_url'] and C.text(target.get('revision'))
+         and C.text(target.get('document_id')) and C.text(target.get('folder_id')) and
+         re.fullmatch('[a-f0-9]{64}',target_readback.get('candidate_sha256','')) and
+         target_readback.get('phase') in ('candidate','published'), 'merged_document_revision_required')
+    key = item['query_key']
+    query = target_readback['state']['queryPresentations']['data'][key]['query']
+    need(isinstance(query,dict) and query, 'merged_saved_query_required')
+    merge_id = components[0]['merge_component']['merge_id']
+    source_request = F.sha({'merge':indexed_capture(capture)[1]['merge_query',merge_id],
+                            'state':capture['request']['state']})
+    ctx = {'source_instance':capture['request']['source_instance'],
+           'source_user_id':capture['source']['identity']['observed_user_id'],
+           'compiled_sql_sha256':source_request,'target_request_sha256':F.sha(query),'target':spec['target']}
+    sides, runtimes = {}, {}
+    for side in ('source','target'):
+        observation = F.decode(pinned(root,item[side])[1])
+        need(observation.get('element_id') == eid and observation.get('method') ==
+             ('source_merged_result' if side=='source' else 'run_saved_query') and
+             observation.get('preflight_sha256') == spec['preflight']['sha256'] and
+             observation.get('state_sha256') == baseline['state_sha256'], 'merged_observation_unbound')
+        if side == 'target':
+            need(observation.get('readback_sha256') == item['readback']['sha256'] and
+                 observation.get('query_key') == key, 'merged_target_readback_unbound')
+        runtime = observation['runtime']
+        need(not runtime_issues(runtime,preflight,ctx,side), 'merged_runtime_or_access_unverified')
+        rows = R.rows(pinned(root,observation['rows'])[1],observation['profile'],F.decode)
+        need(rows and runtime.get('raw_row_count') == len(rows), 'merged_population_unverified')
+        need(M.ids(runtime.get('grain')) and runtime['grain'] and type(runtime.get('unmatched_rows')) is int and
+             0 <= runtime['unmatched_rows'] <= len(rows) and isinstance(runtime.get('totals'),dict),
+             'merged_grain_unmatched_or_totals_missing')
+        sides[side], runtimes[side] = rows,runtime
+    arithmetic = R.compare_rows(sides['source'],sides['target'],item['columns'],diagnose=True)
+    for side in ('source','target'):
+        names = {c['target']:c[side] for c in item['columns']}
+        grain = runtimes[side]['grain']
+        need(set(grain) <= set(names),'merged_grain_fields_missing')
+        keys = [tuple(row[names[k]] for k in grain) for row in sides[side]]
+        need(len(set(keys)) == len(keys), 'merged_result_grain_not_unique')
+    same = all(runtimes['source'][k]==runtimes['target'][k] for k in
+               ('timezone','watermark','grain','unmatched_rows','totals'))
+    return {'element_id':eid,'route':'merged_result','query_key':key,'query_sha256':hashlib.sha256(json.dumps(query,sort_keys=True,separators=(',',':'),ensure_ascii=True,allow_nan=False).encode()).hexdigest(),
+            'readback_sha256':item['readback']['sha256'],'candidate_sha256':target_readback['candidate_sha256'],
+            'document_target':target,'phase':target_readback['phase'],'component_count':len(components),
+            'evidence_sha256':pin['sha256'],'arithmetic':arithmetic,'status':'matched' if
+            same and not arithmetic['missing_rows'] and not arithmetic['extra_rows'] else 'mismatch'}
+
+
 def compare(spec_path):
     spec=F.decode(F.read_file(spec_path))
     root=Path(spec_path).absolute().parent
@@ -540,8 +619,18 @@ def compare(spec_path):
     need(set(spec['cases'])<=known,'unknown_binding_in_spec')
     preflight=F.decode(pinned(root,spec['preflight'])[1]); eligible(preflight,cap,spec['capture']['sha256'],spec['target'])
     defaults=F.decode(pinned(root,spec['topic_defaults'])[1])
+    rebuilt = rebuilt_ids(spec,p['cases'])
+    merged_results = []
+    for eid in sorted(rebuilt):
+        try:
+            merged_results.append(compare_rebuilt(root,spec,p,cap,preflight,eid))
+        except (ValueError,KeyError,TypeError,IndexError,OverflowError,csv.Error,OSError):
+            merged_results.append({'element_id':eid,'route':'merged_result','status':'inconclusive',
+                                   'cause':'missing_or_invalid_merged_evidence'})
     result=[]
     for case in p['cases']:
+        if case['element_id'] in rebuilt:
+            continue
         try:
             result.append(compare_case(root,spec,case,p,cap,preflight,defaults))
         except (ValueError,KeyError,TypeError,IndexError,OverflowError,csv.Error,OSError) as exc:
@@ -557,19 +646,26 @@ def compare(spec_path):
             candidate=spec['cases'][r['binding_id']].get('substitute_binding_id')
             r['substitute']={'binding_id':candidate, 'status':'working_candidate_requires_owner_semantic_review'
                              if candidate in matched else 'no_verified_working_substitute'}
-    status='matched' if cap['status']=='complete' and result and all(r['status']=='matched' for r in result) and not missing and not merged else 'incomplete'
+    merged = sorted(set(merged) - {r['element_id'] for r in merged_results if r['status']=='matched'})
+    checks = [*result,*merged_results]
+    status='matched' if cap['status']=='complete' and checks and all(r['status']=='matched' for r in checks) and not missing and not merged else 'incomplete'
     return {'schema_version':'looker-parity-receipt.v1','dashboard_id':p['dashboard_id'],'scope':p['scope'],'target':spec['target'],
             'definition_fingerprint':p['definition_fingerprint'],'capture_sha256':spec['capture']['sha256'],
             'preflight_sha256':spec['preflight']['sha256'],'topic_defaults_sha256':spec['topic_defaults']['sha256'],
             'evidence_mode':cap['evidence_mode'],'status':status,'cases':result,'unresolved_tiles':missing,
-            'merged_result_reconciliation_required':merged,
-            'retirement_candidate':bool(result) and not missing and all(r['status']=='source_broken' for r in result)
+            'merged_result_reconciliation_required':merged, 'merged_results':merged_results,
+            'retirement_candidate':bool(result) and not rebuilt and not missing and all(r['status']=='source_broken' for r in result)
                 and all(a['cases'] for a in p['assets']),
             'source_retirement_authorized':False,'native_acceptance':False,'publication_authorized':False}
 
 
 def dashboard_fidelity(root, spec):
     _, cap = capture_pin(root, spec['capture'])
+    return fidelity_from_capture(cap,spec,lambda pin:F.decode(pinned(root,pin)[1]))
+
+
+def fidelity_from_capture(cap, spec, load_metadata):
+    # Callers must pin the capture and all private metadata. Rendering reuses this exact transformation.
     p=plan(cap,spec['scope'])
     metadata=spec['metadata']
     expected={r['binding_id'] for r in p['cases']}
@@ -578,17 +674,32 @@ def dashboard_fidelity(root, spec):
     dash, deps=indexed_capture(cap)
     elements={e['id']:e for e in dash['dashboard_elements']}
     for asset in p['assets']:
+        element=elements[asset['element_id']]
+        refs=C.references('dashboard',{'dashboard_elements':[element]})
+        merges=[oid for kind,oid in refs if kind=='merge_query']
+        merge=deps.get(('merge_query',merges[0])) if len(merges)==1 else None
         case_rows=[]
+        components=[]
         for row in (r for r in p['cases'] if r['element_id']==asset['element_id']):
             q=deps.get(('query',row['source_query_id']))
-            meta=metadata.get(row['binding_id'])
+            if q is None and not merges:
+                q,_=P.tile_query(element,deps)
+            meta_pin=metadata.get(row['binding_id'])
+            meta=load_metadata(meta_pin) if meta_pin else None
+            components.append((row['binding_id'],q,meta))
             if q is None or meta is None:
                 case_rows.append({'binding_id':row['binding_id'],'gaps':['source_visual_metadata_missing']})
             else:
-                record=M.fidelity(M.visual_spec(q,elements[row['element_id']]),F.decode(pinned(root,meta)[1]))
+                source_vis=M.captured_visual(q,element,merge)
+                record=({'gaps':[source_vis['source_visual_gap']]} if 'source_visual_gap' in source_vis else M.fidelity(source_vis,meta))
                 case_rows.append({'binding_id':row['binding_id'],**record})
+        images=spec.get('approved_image_urls',[])
+        need(M.ids(images),'invalid_approved_image_urls')
+        visual=V.presentation(dash,element,components,merge=merge,merged=bool(merges),
+                              source_instance=cap['request']['source_instance'],approved_images=images,
+                              listeners=P.listeners)
         result.append({'element_id':asset['element_id'],'placements':asset['layout'],'builder_handoff':asset['builder_handoff'],
-                       'cases':case_rows,'gaps':asset['gaps']})
+                       'cases':case_rows,'gaps':asset['gaps'],'visual_parity':visual})
     return {'schema_version':'looker-dashboard-fidelity.v1','dashboard_id':p['dashboard_id'],
             'capture_sha256':spec['capture']['sha256'],'assets':result,'rendered_parity_verified':False}
 

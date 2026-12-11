@@ -24,7 +24,7 @@ import sys
 import tempfile
 import zlib
 from urllib.error import HTTPError
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 CONTRACT = "oaa-omni-native-v1"
@@ -74,6 +74,28 @@ WORKFLOW = _workflow_module()
 _process_spec = importlib.util.spec_from_file_location("oaa_cli_process", Path(__file__).with_name("cli_process.py"))
 CLI_PROCESS = importlib.util.module_from_spec(_process_spec)
 _process_spec.loader.exec_module(CLI_PROCESS)
+
+
+def _visual_tools():
+    spec = importlib.util.spec_from_file_location("oaa_native_visual", Path(__file__).with_name("dashboard_visual_native.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+VISUAL = _visual_tools()
+
+
+def _rebuild_tools():
+    path = Path(__file__).resolve().parents[2] / "omni-artifact-accelerator/scripts/dashboard_rebuild.py"
+    spec = importlib.util.spec_from_file_location("oaa_native_dashboard_rebuild", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _visual_builder_pin():
+    return _rebuild_tools().builder_sha256()
 
 
 def _standalone_module():
@@ -384,7 +406,133 @@ def readback_matches(candidate, actual):
             if isinstance(tile, dict):
                 # Explicitly documented as read-only and server-managed.
                 tile.pop("model_extension_id", None)
-    return expected == observed
+                if candidate.get("visual_build"):
+                    presentations["data"][key] = VISUAL.write_shape(tile)
+    return encoded(expected) == encoded(observed) if candidate.get("visual_build") else expected == observed
+
+
+def _compile_visual(root, target, inspection, fidelity_path, bindings_path, ownership_path):
+    """Works on a private, retained draft snapshot on Windows or POSIX."""
+    if (inspection.get("target") != asdict(target) or
+            digest({k:v for k,v in inspection.items() if k!="snapshot_sha256"}) != inspection.get("snapshot_sha256")):
+        raise NativeError("Visual build requires the pinned inspection for this exact target")
+    pins, values = {}, {}
+    for key,path in (("fidelity",fidelity_path), ("bindings",bindings_path), ("ownership",ownership_path)):
+        raw = WORKFLOW.ap.read_bytes(WORKFLOW.ap.relative_file(root, path), MAX_JSON)
+        values[key] = decode(raw)
+        pins[key] = {"path":path,"sha256":hashlib.sha256(raw).hexdigest(),"bytes":len(raw)}
+    fidelity, bindings, ownership = values["fidelity"], values["bindings"], values["ownership"]
+    dest = bindings["target"]
+    if (set(dest) != {"origin","document_id","folder_id","owner_id"} or dest["origin"] != target.base_url
+            or dest["document_id"] != target.document_id or not bindings["revision"]
+            or not HASH.fullmatch(bindings["document_sha256"])):
+        raise NativeError("Visual rebuild destination differs from its registered document")
+    validate_ownership(ownership)
+    tools = _rebuild_tools()
+    previous = tools.prior_target(root, dest)
+    protected = tools.CHARTS.drift(inspection["state"], previous)['protected']
+    overrides = bindings.get("tile_overrides", [])
+    approved = tools.CHARTS.allowed_overrides(dest, bindings["revision"], inspection["state"], protected, overrides)
+    payload, report = VISUAL.compile_visual(fidelity, bindings, ownership, inspection["state"], _container_nodes,
+                                            protected_query_keys=protected.keys() - approved)
+    tools.CHARTS.check_writes(dest, bindings["revision"], inspection["state"], payload, previous, overrides)
+    if payload:
+        expected_state(inspection["state"], payload, ownership)
+    return payload, {"schema_version":"dashboard-native-build.v1", "builder_sha256":_visual_builder_pin(),
+                     "dashboard_id":fidelity["dashboard_id"], "capture_sha256":fidelity["capture_sha256"],
+                     "target":dest, "revision":bindings["revision"], "document_sha256":bindings["document_sha256"],
+                     "snapshot_sha256":inspection["snapshot_sha256"], "report":report, "pins":pins}
+
+
+def _check_uncompiled_chart_patch(payload, state, previous=None, chart_bindings=None):
+    """Recheck typed code candidates and preserve any external presentations from the last inventory."""
+    updates = payload.get('queryPresentations', {}).get('data', {})
+    inventory = _rebuild_tools().CHARTS
+    originals = state.get('queryPresentations', {}).get('data', {})
+    proposed = {}
+    for key, update in updates.items():
+        original = originals.get(key, {})
+        before = inventory.presentation(original)[0] if isinstance(original, dict) else None
+        after = inventory.presentation(update)[0] if isinstance(update, dict) else None
+        changed = digest(update) != digest(original)
+        if changed and after in inventory.CODE and chart_bindings is not None:
+            if key not in originals and key in (previous or {}).get('tiles', {}):
+                raise NativeError('A removed presentation requires a reviewed reconciliation before recreating it')
+            proposed[key] = update
+        elif (before in inventory.CODE or after in inventory.CODE) and changed:
+            raise NativeError('Custom chart edits require the reviewed visual compiler or scoped repair workflow')
+    inventory.check_writes((previous or {}).get('target', {}), (previous or {}).get('revision'),
+                           state, payload, previous)
+    if chart_bindings is not None:
+        result = inventory.rules().validate_dashboard_candidate({'queryPresentations':{'data':proposed}},chart_bindings)
+        if result['status'] == 'blocked':
+            raise NativeError('Custom chart binding or validation changed: ' + json.dumps(result['findings'],separators=(',',':')))
+        return result
+
+
+def _compile_chart_payload(root, payload_path, binding_path, output):
+    """Source-neutral compilation, using a private proposed presentation envelope and its typed source bindings."""
+    P = WORKFLOW.ap
+    payload = P.read_json(P.relative_file(root,payload_path))[0]
+    bindings = P.read_json(P.relative_file(root,binding_path))[0]
+    charts = _rebuild_tools().CHARTS
+    rules = charts.rules()
+    data = payload.get('queryPresentations',{}).get('data',{})
+    custom = {key for key,tile in data.items() if isinstance(tile,dict) and charts.presentation(tile)[0] in charts.CODE}
+    if not isinstance(bindings,dict) or not custom or custom != bindings.keys():
+        raise NativeError('Bind exactly the proposed custom presentations before generation')
+    for key in sorted(custom):
+        tile = data[key]
+        kind, config = charts.presentation(tile)
+        bound = bindings[key]
+        if (not isinstance(bound,dict) or not bound.get('model_reference') or not isinstance(bound.get('model_fields'),dict)
+                or not rules.select_chart(bound.get('source_type'),bound.get('code_chart'))):
+            raise NativeError('Reviewed native-chart exception and model types required for ' + key)
+        fields = {f:bound['model_fields'].get(f) for f in tile['query']['fields']}
+        outer = tile['visConfig']
+        inner = outer.get('visConfig')
+        if not isinstance(inner,dict) or not isinstance(inner.get('config'),dict) or inner.get('visType') != kind:
+            raise NativeError('Compound presentation requires the inspected v2 write envelope')
+        inner['config'] = rules.prepare_config(kind, config, fields, source=key)
+    report = rules.validate_dashboard_candidate({'queryPresentations':{'data':{k:data[k] for k in custom}}},bindings)
+    if report['status'] == 'blocked':
+        raise NativeError('Compiled custom chart validation failed')
+    P.routing_helper('stage_gates')._relative(output)
+    if output in {payload_path,binding_path} or Path(output).parts[0] == '.omni-native':
+        raise NativeError('Choose a new private candidate payload path')
+    dest = P.no_links(root / output)
+    raw = encoded(payload) + b'\n'
+    if len(raw)>MAX_JSON:
+        raise NativeError('Compiled custom chart payload exceeds the size limit')
+    try:
+        P.private_write(dest,raw)
+    except FileExistsError:
+        if P.read_bytes(dest,MAX_JSON) != raw:
+            raise NativeError('A different chart candidate already exists at this path')
+    return {'status':'compiled','output':output,'generated_custom_keys':sorted(custom),'report':report}
+
+
+def _store_visual(root, output, payload, receipt):
+    receipt = copy.deepcopy(receipt)
+    if (not output or Path(output).is_absolute() or ".." in Path(output).parts or
+            Path(output).parts[0] == ".omni-native" or output in {pin["path"] for pin in receipt["pins"].values()}):
+        raise NativeError("Choose a private payload path in the engagement")
+    raw = encoded(payload) + b"\n"
+    receipt["pins"]["payload"] = {"path":output, "sha256":hashlib.sha256(raw).hexdigest(), "bytes":len(raw)}
+    # An interruption between these immutable writes can be resumed with identical input.
+    for name,data in ((output,raw),(output+".build.json",encoded(receipt) + b"\n")):
+        path = WORKFLOW.ap.no_links(root / name)
+        if len(data)>MAX_JSON:
+            raise NativeError("Visual candidate exceeds the bounded payload size")
+        try:
+            WORKFLOW.ap.private_write(path,data)
+        except FileExistsError:
+            if WORKFLOW.ap.read_bytes(path,MAX_JSON) != data:
+                raise NativeError("Destination already contains a different visual candidate")
+    return {"payload":output, "visual_build":output+".build.json",
+            "status":"compiled" if payload else "no_visual_change",
+            "semantic_review":len(receipt["report"]["requires_semantic_or_behavioral_review"]),
+            "native_verified":False}
 
 
 class NativeAdapter:
@@ -779,8 +927,125 @@ class NativeAdapter:
                                "semantic_snapshot": snapshot, "checked_at": now()}
         return result
 
-    def prepare(self, payload_path, source_files, semantic_file, ownership_path, review_ref):
-        self._stage_gate("build")
+    def _raw_chart_guard(self, payload, state, live=False, chart_bindings=None):
+        tools = _rebuild_tools()
+        for previous in tools.registry(self.root).values():
+            target = previous['target']
+            if target['origin'] == self.target.base_url and target['document_id'] == self.target.document_id:
+                report = _check_uncompiled_chart_patch(payload,state,previous,chart_bindings)
+                if live and previous.get('tiles'):
+                    self._visual_destination(previous)
+                return report
+        return _check_uncompiled_chart_patch(payload,state,chart_bindings=chart_bindings)
+
+    def chart_inventory(self, folders, output, types_path=None):
+        """Read the chosen published folders using this profile. Persist a private inventory locally."""
+        tools = _rebuild_tools()
+        self._identity()
+        tools.P.routing_helper('stage_gates')._relative(output)
+        metadata = {}
+        types = self._read(types_path) if types_path else {}
+        def page(tenant, folder, cursor):
+            require_id(folder, "folder")
+            params = {"folderId":folder, "pageSize":100}
+            if cursor is not None:
+                params["cursor"] = cursor
+            status, _, raw = self._rest("GET", "/v1/documents?" + urlencode(params))
+            if status != 200:
+                raise NativeError("Inventory folder unavailable")
+            body = decode(raw)
+            rows = []
+            for record in body["records"]:
+                if record["deleted"]:
+                    continue
+                doc = require_id(record["identifier"], "document")
+                row = {"origin":tenant, "folder_id":record["folder"]["id"], "document_id":doc,
+                       "revision":record["updatedAt"], "document_owner":(record.get("owner") or {}).get("id")}
+                metadata[folder, doc] = row
+                rows.append(row)
+            return {"records":rows, "pageInfo":body["pageInfo"]}
+        def read(tenant, folder, doc):
+            state = self._cli(["documents", "v2-get", doc])
+            if state.get("identifier") != doc:
+                raise NativeError("Inventory document identity changed")
+            row = metadata[folder, doc]
+            declared = types.get(doc, {})
+            field_types = {}
+            for key, item in declared.items():
+                tile = state["queryPresentations"]["data"][key]
+                if item["query_sha256"] == digest(tile.get("query")) and item["revision"] == row["revision"]:
+                    field_types[key] = item["fields"]
+            return {"phase":"published", "target":row, "state":state, "field_types":field_types}
+        result = tools.audit_folders(self.root, self.target.base_url, folders, page, read, confirm_listing=True)
+        tools.P.write_json(self.root / output, result)
+        return {"status":result["status"], "tiles":len(result["tiles"]), "report":output}
+
+    def _visual_destination(self, bindings):
+        """Only read the configured folder and the named published document. Never follow response URLs."""
+        target = bindings["target"]
+        for role in ("folder_id", "document_id", "owner_id"):
+            require_id(target[role], role)
+        if (target["origin"] != self.target.base_url or target["document_id"] != self.target.document_id
+                or not bindings.get("revision") or not HASH.fullmatch(bindings.get("document_sha256", ""))):
+            raise NativeError("Visual rebuild requires the registered target, revision and published state digest")
+        params = {"folderId":target["folder_id"], "pageSize":"100"}
+        seen = set()
+        for _ in range(1000):
+            status, _, raw = self._rest("GET", "/v1/documents?" + urlencode(params))
+            if status != 200:
+                raise NativeError("Visual rebuild folder registration cannot be verified")
+            page = decode(raw)
+            records = page.get("records")
+            if not isinstance(records, list) or len(records)>100:
+                raise NativeError("Unexpected document inventory")
+            found = [r for r in records if r.get("identifier") == self.target.document_id]
+            if found:
+                record = found[0]
+                if (len(found) != 1 or record.get("folder", {}).get("id") != target["folder_id"]
+                        or record.get("owner", {}).get("id") != target["owner_id"]
+                        or record.get("deleted") is not False or record.get("hasDashboard") is not True
+                        or record.get("updatedAt") != bindings["revision"]):
+                    raise NativeError("Published dashboard moved, ownership changed, or its revision drifted")
+                published = self._cli(["documents","v2-get",self.target.document_id])
+                if digest(published) != bindings["document_sha256"]:
+                    raise NativeError("Published dashboard content drifted")
+                return
+            info = page.get("pageInfo", {})
+            cursor = info.get("nextCursor")
+            if info.get("hasNextPage") is not True or not isinstance(cursor,str) or not cursor or cursor in seen:
+                break
+            seen.add(cursor)
+            params["cursor"] = cursor
+        raise NativeError("Dashboard was not found in the registered folder")
+
+    def compile_visual(self, fidelity_path, bindings_path, ownership_path, output):
+        payload, record = _compile_visual(self.root, self.target, self.inspect(), fidelity_path, bindings_path, ownership_path)
+        self._visual_destination(record)
+        return _store_visual(self.root, output, payload, record)
+
+    def _visual_check(self, path, inspection, payload_path, ownership_path, live=False):
+        record = self._read(path)
+        pins = record["pins"]
+        if (record.get("schema_version") != "dashboard-native-build.v1" or pins["payload"] != self._pin(payload_path)
+                or pins["ownership"] != self._pin(ownership_path)):
+            raise NativeError("Visual build payload or ownership binding changed")
+        payload, current = _compile_visual(self.root, self.target, inspection, pins["fidelity"]["path"], pins["bindings"]["path"], ownership_path)
+        current["pins"]["payload"] = self._pin(payload_path)
+        if current != record or encoded(payload) != encoded(self._read(payload_path)):
+            raise NativeError("Visual translation, inputs or destination snapshot changed")
+        if live:
+            self._visual_destination(record)
+        return self._pin(path)
+
+    def prepare(self, payload_path, source_files, semantic_file, ownership_path, review_ref, visual_build=None, chart_bindings=None):
+        if not visual_build and self._path(payload_path + ".build.json", exists=False).is_file():
+            visual_build = payload_path + ".build.json"
+        if chart_bindings and visual_build:
+            raise NativeError('Use the chart bindings already pinned by the visual build')
+        # A frozen dashboard must be renderable while reviewers are collecting evidence.
+        # Legacy/content creation paths retain their existing gates.
+        gate_action = "review" if visual_build else "build"
+        self._stage_gate(gate_action)
         if not review_ref or not isinstance(review_ref, str):
             raise NativeError("A review reference is required")
         if not source_files or len(set(source_files)) != len(source_files):
@@ -790,10 +1055,27 @@ class NativeAdapter:
         payload_bytes = self._path(payload_path).read_bytes()
         if encoded(decode(payload_bytes)) != encoded(payload):
             raise NativeError("Payload changed during preparation")
-        engagement = self._stage_gate("build", payload_bytes)
+        engagement = self._stage_gate(gate_action, payload_bytes)
         pins = {"source_files": [self._pin(p) for p in source_files], "semantic_file": self._pin(semantic_file),
                 "payload_file": self._pin(payload_path), "ownership_file": self._pin(ownership_path)}
         caps, before = self.capabilities(), self.inspect()
+        if chart_bindings:
+            pins['chart_bindings'] = self._pin(chart_bindings)
+            chart_map = self._read(chart_bindings)
+            if not isinstance(chart_map,dict) or not chart_map or not all(
+                    isinstance(v,dict) and isinstance(v.get('model_reference'),str) and v['model_reference']
+                    for v in chart_map.values()):
+                raise NativeError('Chart bindings require a private model source capture for each custom tile')
+            pins['chart_model_sources'] = [self._pin(p) for p in sorted({v['model_reference'] for v in chart_map.values()})]
+            if engagement:
+                proof = self._stage_gate(gate_action,WORKFLOW.ap.read_bytes(self._path(chart_bindings),MAX_JSON))
+                if proof['candidate_sha256'] != engagement['candidate_sha256']:
+                    raise NativeError('Chart bindings and payload must belong to the same frozen candidate')
+        if not visual_build:
+            checked = self._raw_chart_guard(payload,before['state'],live=True,
+                                            chart_bindings=chart_map if chart_bindings else None)
+            if chart_bindings and self._pin(chart_bindings) != pins['chart_bindings']:
+                raise NativeError('Chart bindings changed during preparation')
         baseline = self._baseline_check(semantic_file, requirements, pins["payload_file"], pins["ownership_file"], before)
         candidate = {"contract": CONTRACT, "created_at": now(), "target": asdict(self.target), "pins": pins,
                      "visual_requirements": requirements,
@@ -801,6 +1083,14 @@ class NativeAdapter:
                      "expected_state": expected_state(before["state"], payload, ownership),
                      "capability_sha256": caps["capability_sha256"], "capabilities": caps,
                      "validation": "prepared_only", "native_verified": False, "business_accepted": False}
+        if chart_bindings:
+            candidate['chart_validation'] = checked
+        if visual_build:
+            candidate["visual_build"] = self._visual_check(visual_build, before, payload_path, ownership_path, live=True)
+            if engagement:
+                proof = self._stage_gate("review", WORKFLOW.ap.read_bytes(self._path(visual_build),MAX_JSON))
+                if proof["candidate_sha256"] != engagement["candidate_sha256"]:
+                    raise NativeError("Build receipt and payload must belong to the same frozen candidate")
         if engagement is not None:
             candidate["engagement"] = engagement
         if baseline is not None:
@@ -812,7 +1102,7 @@ class NativeAdapter:
             candidate["dma_topics"] = topics
         candidate_hash = digest(candidate)
         candidate["candidate_sha256"] = candidate_hash
-        self._stage_gate("build", payload_bytes, expected=engagement, execution=True)
+        self._stage_gate(gate_action, payload_bytes, expected=engagement, execution=True)
         self._write(f".omni-native/candidates/{candidate_hash}.json", candidate, exclusive=True)
         return {"candidate_sha256": candidate_hash, "path": f".omni-native/candidates/{candidate_hash}.json",
                 "status": "prepared", "native_verified": False}
@@ -830,6 +1120,16 @@ class NativeAdapter:
             raise NativeError("Candidate target does not match configured target")
         if check_evidence:
             pins = candidate["pins"]
+            chart_pin = pins.get('chart_bindings')
+            if chart_pin and self._pin(chart_pin['path']) != chart_pin:
+                raise NativeError('Reviewed chart bindings changed; prepare again')
+            if any(self._pin(p['path']) != p for p in pins.get('chart_model_sources',[])):
+                raise NativeError('The model field source for a custom chart changed; prepare again')
+            if not candidate.get("visual_build"):
+                checked = self._raw_chart_guard(candidate["payload"], candidate["before"]["state"],
+                                                chart_bindings=self._read(chart_pin['path']) if chart_pin else None)
+                if checked != candidate.get('chart_validation'):
+                    raise NativeError('Chart checks differ from the prepared candidate')
             for pin in [*pins["source_files"], pins["semantic_file"], pins["payload_file"], pins["ownership_file"]]:
                 if self._pin(pin["path"]) != pin:
                     raise NativeError("Source, semantic, payload, or ownership evidence changed; prepare again")
@@ -845,6 +1145,11 @@ class NativeAdapter:
                 pins["payload_file"], pins["ownership_file"], None, live=False)
             if baseline != candidate.get("standalone_baseline"):
                 raise NativeError("Existing-Omni baseline binding changed")
+            if candidate.get("visual_build"):
+                visual_pin = candidate["visual_build"]
+                if self._visual_check(visual_pin["path"], candidate["before"], pins["payload_file"]["path"],
+                                      pins["ownership_file"]["path"]) != visual_pin:
+                    raise NativeError("Visual build receipt changed")
             self._current_topics(candidate, candidate["before"], candidate["expected_state"],
                                  candidate.get("standalone_baseline_check", {}).get("semantic_snapshot"))
         return candidate
@@ -862,17 +1167,41 @@ class NativeAdapter:
             raise NativeError("Another target operation holds the engagement lock") from exc
         return stream
 
-    def execute(self, candidate_sha256, authorization_ref):
-        self._stage_gate("release")
-        if not isinstance(authorization_ref, str) or not authorization_ref.strip():
+    def preview(self, candidate_sha256, authorize, *, verify_tile_overwrite=None):
+        """A trusted host may authorize this exact private named-draft PATCH to obtain render evidence."""
+        if not callable(authorize):
+            raise NativeError("Preview requires a trusted host authorization callback")
+        return self._execute(candidate_sha256, None, authorize, verify_tile_overwrite)
+
+    def execute(self, candidate_sha256, authorization_ref, *, verify_tile_overwrite=None):
+        return self._execute(candidate_sha256, authorization_ref, None, verify_tile_overwrite)
+
+    def _execute(self, candidate_sha256, authorization_ref, preview_authorize, verify_tile_overwrite=None):
+        action = "review" if preview_authorize else "release"
+        self._stage_gate(action)
+        if not preview_authorize and (not isinstance(authorization_ref, str) or not authorization_ref.strip()):
             raise NativeError("Explicit authorization for this candidate and target is required")
         with self._lock():
             candidate = self._candidate(candidate_sha256)
             payload_bytes = self._path(candidate["pins"]["payload_file"]["path"]).read_bytes()
-            self._stage_gate("release", payload_bytes, expected=candidate.get("engagement"), execution=True)
+            self._stage_gate(action, payload_bytes, expected=candidate.get("engagement"), execution=True)
             intent_path = f".omni-native/executions/{candidate_sha256}/intent.json"
             if self._path(intent_path, exists=False).exists():
                 raise NativeError("Candidate already has a write intent; reconcile, never replay")
+            if preview_authorize:
+                if not candidate.get("visual_build") or not candidate.get("engagement"):
+                    raise NativeError("Preview requires a compiled visual build bound to a frozen project candidate")
+                binding = {"action":"dashboard_draft_preview","target":asdict(self.target),
+                           "native_candidate_sha256":candidate_sha256,"engagement":candidate["engagement"],
+                           "visual_build":candidate["visual_build"],"payload":candidate["pins"]["payload_file"]}
+                decision = preview_authorize(copy.deepcopy(binding))
+                if (not isinstance(decision,dict) or decision.get("authorized") is not True
+                        or decision.get("private_draft_verified") is not True
+                        or decision.get("binding_sha256") != digest(binding) or not isinstance(decision.get("reference"),str)
+                        or not decision["reference"].strip()):
+                    raise NativeError("Host must confirm private destination and exact preview authority")
+                authorization_ref = decision["reference"]
+                candidate = self._candidate(candidate_sha256)
             if self.capabilities()["capability_sha256"] != candidate["capability_sha256"]:
                 raise NativeError("CLI capability/schema fingerprint changed; prepare again")
             current = self.inspect()
@@ -884,11 +1213,28 @@ class NativeAdapter:
             receipt = {"contract": CONTRACT, "candidate_sha256": candidate_sha256, "target": asdict(self.target),
                        "authorization_ref": authorization_ref, "started_at": now(), "status": "intent_persisted",
                        "native_verified": False, "business_accepted": False, "published": False}
+            if preview_authorize:
+                receipt["action"] = "dashboard_draft_preview"
             if baseline is not None:
                 receipt["standalone_baseline_check"] = baseline["check"]
-            self._stage_gate("release", payload_bytes, expected=candidate.get("engagement"), execution=True)
+            self._stage_gate(action, payload_bytes, expected=candidate.get("engagement"), execution=True)
             receipt.update(self._current_topics(candidate, current, candidate["expected_state"],
                 baseline["check"]["semantic_snapshot"] if baseline else None))
+            if candidate.get("visual_build"):
+                self._visual_destination(self._read(candidate["visual_build"]["path"]))
+            if not candidate.get('visual_build'):
+                chart_pin = pins.get('chart_bindings')
+                checked = self._raw_chart_guard(candidate['payload'], current['state'], live=True,
+                    chart_bindings=self._read(chart_pin['path']) if chart_pin else None)
+                if checked != candidate.get('chart_validation') or chart_pin and self._pin(chart_pin['path']) != chart_pin:
+                    raise NativeError('Chart bindings changed before the write')
+                if any(self._pin(p['path']) != p for p in pins.get('chart_model_sources',[])):
+                    raise NativeError('The model field source for a custom chart changed before the write')
+            if candidate.get('visual_build'):
+                build = self._read(candidate['visual_build']['path'])
+                overrides = self._read(build['pins']['bindings']['path']).get('tile_overrides', [])
+                _rebuild_tools().CHARTS.confirm_overrides(overrides, build['target'], candidate_sha256,
+                                                        candidate['payload'], verify_tile_overwrite)
             self._write(intent_path, receipt, exclusive=True)
             try:
                 response = self._cli(["documents", "v2-patch-draft-by-identifier", self.target.document_id,
@@ -1185,10 +1531,23 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="command", required=True)
     for name in ("capabilities", "inspect"):
         sub.add_parser(name)
+    audit = sub.add_parser("chart-inventory")
+    audit.add_argument("--folder", action="append", required=True)
+    audit.add_argument("--output", required=True)
+    audit.add_argument("--field-types", help="Private model field metadata bound to revision and saved query hash")
     baseline = sub.add_parser("baseline-capture")
     baseline.add_argument("--spec", required=True)
     baseline.add_argument("--output", required=True)
+    compile_cmd = sub.add_parser("compile-visual")
+    compile_cmd.add_argument("--snapshot", help="Offline named-draft inspection, for Windows or POSIX")
+    for option in ("fidelity", "bindings", "ownership", "output"):
+        compile_cmd.add_argument("--" + option, required=True)
+    charts = sub.add_parser("compile-charts",help="Compile source-neutral, typed custom dashboard presentations offline")
+    for option in ("payload", "bindings", "output"):
+        charts.add_argument("--" + option, required=True)
     prepare = sub.add_parser("prepare")
+    prepare.add_argument("--visual-build")
+    prepare.add_argument("--chart-bindings", help="Frozen source-neutral model and native exception bindings")
     prepare.add_argument("--payload", required=True)
     prepare.add_argument("--source", action="append", required=True)
     prepare.add_argument("--semantic", required=True)
@@ -1206,7 +1565,6 @@ def main(argv=None):
         sub.add_parser(name).add_argument("--export-id", required=True)
     args = parser.parse_args(argv)
     try:
-        require_native_adapter()
         root = Path(args.workspace).resolve(strict=True)
         target_path = root / args.target
         if Path(args.target).is_absolute() or ".." in Path(args.target).parts:
@@ -1217,11 +1575,26 @@ def main(argv=None):
                 raise NativeError("Symlinked target config paths refused")
             cursor = cursor.parent
         target = TargetConfig(**decode(target_path.read_bytes()))
+        if args.command == "compile-charts":
+            result = _compile_chart_payload(root,args.payload,args.bindings,args.output)
+            print(json.dumps(result,indent=2))
+            return 0
+        if args.command == "compile-visual" and args.snapshot:
+            inspection = WORKFLOW.ap.read_json(WORKFLOW.ap.relative_file(root,args.snapshot))[0]
+            payload, record = _compile_visual(root,target,inspection,args.fidelity,args.bindings,args.ownership)
+            result = _store_visual(root,args.output,payload,record)
+            print(json.dumps(result,indent=2))
+            return 0
         adapter = NativeAdapter(root, target)
-        if args.command == "baseline-capture":
+        if args.command == "chart-inventory":
+            result = adapter.chart_inventory(args.folder,args.output,args.field_types)
+        elif args.command == "baseline-capture":
             result = adapter.capture_baseline(args.spec, args.output)
+        elif args.command == "compile-visual":
+            result = adapter.compile_visual(args.fidelity, args.bindings, args.ownership, args.output)
         elif args.command == "prepare":
-            result = adapter.prepare(args.payload, args.source, args.semantic, args.ownership, args.review_ref)
+            result = adapter.prepare(args.payload,args.source,args.semantic,args.ownership,args.review_ref,
+                                     args.visual_build,args.chart_bindings)
         elif args.command == "execute":
             result = adapter.execute(args.candidate, args.authorization_ref)
         elif args.command == "reconcile":
@@ -1233,7 +1606,7 @@ def main(argv=None):
         else:
             result = getattr(adapter, args.command)()
         print(json.dumps(result, indent=2))
-        return 0
+        return 2 if result.get("status") == "incomplete" else 0
     except (ValueError, OSError, TypeError, KeyError) as exc:
         # Safe fixed validation messages; no raw transport exception/credential repr.
         print(json.dumps({"error": str(exc) if isinstance(exc, NativeError) else type(exc).__name__}), file=__import__("sys").stderr)

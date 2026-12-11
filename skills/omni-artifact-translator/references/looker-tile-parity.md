@@ -50,6 +50,8 @@ The host must constrain the database connection to read-only execution. SQL Runn
 
 ## Compare and hand off
 
+For like-for-like dashboards, follow [dashboard visual parity](../../omni-artifact-accelerator/references/dashboard-visual-parity.md) from source baseline through compiled tile settings, render review and the published build stamp. Numeric parity and saved-query execution each have a separate receipt.
+
 ```sh
 python3 -I -S -B looker_parity.py compare \
   --spec /private/run/compare-spec.json --directory /private/run/comparison
@@ -72,3 +74,9 @@ The functional test `tests/test_looker_parity.py` is a complete synthetic exampl
 ## Local comparison budgets
 
 The bounded reader currently admits up to 100,000 decoded rows per side, 256 comparison fields, 1,000 CSV positions and 160 candidates within one ambiguous multidimensional tolerance group. The watermark helper accepts up to 128 base tables per lineage. These figures describe this helper's memory and work budgets. The effective service limit, retained result size, stale interval, expected all-values control behavior, palette, acceptable tolerance and target capabilities must come from the actual source, destination and project evidence. Exceeding a local budget leaves the case open. Use a separately evidenced narrower comparison if needed and retain the original scope in the record.
+
+### Rebuilt merged tiles
+
+When multiple captured Looker source queries map to one rebuilt saved Omni presentation, set `rebuilt_merges[element_id]` in the comparison spec to a pinned `rebuilt-merge-comparison.v1` record. A component mapping marked `merge.rebuilt: true` selects the same route. The normal run helper refuses an individual component-to-combined-tile comparison. The original component order and query fingerprints come from the captured merge definition.
+
+The record binds the original capture, component binding IDs and hashes, state, model target, preflight, exact candidate or published readback and saved query key. Its source and target pins point to independent observations of the combined Looker result and the exact saved Omni query. Supply the full projected row mapping, result file and profile on each side. Include the effective principal, access-scope digest, filters, population completeness, count, grain, unmatched rows, totals, cutoff, timezone and watermark. The source runtime's request hash covers the captured merge definition and dashboard state. The target's covers the saved query. A comparison reuses the ordinary multiset and tolerance checker. It exposes a separate `merged_results` entry and keeps unresolved merges on the handoff. An unattended component skip cannot produce a match. See [the end-to-end merged fixture](../../../tests/test_looker_parity.py).

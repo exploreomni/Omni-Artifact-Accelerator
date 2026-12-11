@@ -49,3 +49,7 @@ feedback does not silently accept visual quality, permissions or every destinati
 Reconcile the current QA entrypoint as part of that handoff. Preserve the prior QA record, then make `contracts/qa.json` identify the selected candidate path/hash, current scoped review and publication evidence when available. Reopen affected findings until their exact-candidate retest passes. Check agreement with the project's selected artifact/design intent and `START_HERE.md`; updating only the narrative entrypoint leaves standalone QA resumes stale. Retained checks from an earlier candidate stay labeled historical, even when unchanged dependencies make them useful background. Never refresh their hashes or counts to imply execution on the new candidate. This is an agent handoff check, not an automatic capability of the existing helper.
 
 Operational ownership matters: name a maintainer only when stated, document how queries/tokens are updated, preserve source IDs, and identify which upstream changes invalidate which evidence. Keep source retirement and wider rollout as separate decisions.
+
+## Looker dashboard migrations
+
+Use the [dashboard visual parity workflow](dashboard-visual-parity.md) for preserved Looker dashboards. Attach the source/target PNG comparison, setting and interaction findings, exact saved-query audit, and any scoped owner decisions to the QA handoff. Recheck the published revision before sign-off.

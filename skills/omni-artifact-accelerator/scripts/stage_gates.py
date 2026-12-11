@@ -467,7 +467,7 @@ def _offered_ids(payload):
 
 def _migration_baseline(root, fd, project, payload, P):
     pin = payload['evidence']['source_baseline']
-    result = P.routing_helper('migration_fidelity').baseline(root, pin['path'])
+    result = P.routing_helper('migration_fidelity').baseline(root, pin['path'], visual=P.is_preserve_dashboard(project))
     _need(pin in result['pins'] and all(_pin(fd, d['path'], P) == d for d in result['pins']),
           'stage_gate_source_baseline_changed')
     return dict(result, source_baseline_path=pin['path'], migration_treatment=project['migration_treatment'])
@@ -713,6 +713,17 @@ def _payload_shape(stage, payload, saved=True):
                 ids = payload['source_dashboard_ids']
                 _need(treatment == 'preserve' and type(ids) is list and 0 < len(ids) <= 1024 and
                       all(_text(i, 1024) for i in ids) and ids == sorted(set(ids)), 'stage_gate_dashboard_scope_invalid')
+            if 'visual_sources' in payload:
+                expected.add('visual_sources')
+                visual = payload['visual_sources']
+                _need(treatment == 'preserve' and type(visual) is dict and 0 < len(visual) <= 1024,
+                      'stage_gate_invalid_dashboard_visual_scope')
+                for identity, item in visual.items():
+                    _need(_text(identity, 1024) and type(item) is dict and _hash(item.get('capture_sha256'))
+                          and type(item.get('element_ids')) is list and item['element_ids']
+                          and all(_text(key) for key in item['element_ids'])
+                          and item['element_ids'] == sorted(set(item['element_ids'])),
+                          'stage_gate_invalid_dashboard_visual_scope')
     qa = stage == 'review' and payload.get('scope') == 'qa'
     if saved and 'migration_parity' in payload:
         expected.add('migration_parity')
@@ -1244,6 +1255,8 @@ def _report(root, fd, project, required, state, P, provider, *, changed_candidat
                                                 baseline_sha256=offer['baseline_sha256'])
             if 'source_dashboard_ids' in offer:
                 report['migration_baseline']['dashboard_ids'] = offer['source_dashboard_ids']
+            if 'visual_sources' in offer:
+                report['migration_baseline']['render_required_for_dashboards'] = sorted(offer['visual_sources'])
     if 'choice' in report['completed_stages']:
         report['selected_option_id'] = current['choice']['payload']['option_id']
     # A new startup may make a retained prefix stale. Offer its existing journal
@@ -1656,6 +1669,14 @@ def record(root, request, *, P=None, provider=None):
                 if 'dashboard_ids' in baseline:
                     _need(P.is_preserve_dashboard(project), 'stage_gate_dashboard_scope_requires_dashboard_preservation')
                     payload['source_dashboard_ids'] = baseline['dashboard_ids']
+                if P.is_preserve_dashboard(project):
+                    visual = baseline.get('visual_sources', {})
+                    for source in project['sources']:
+                        captured = P.routing_helper('migration_fidelity').looker_source(fd, source['path'])
+                        if captured and ('dashboard_ids' not in baseline or captured[0] in baseline['dashboard_ids']):
+                            _need(captured[0] in visual, 'stage_gate_include_scoped_looker_capture_in_source_baseline')
+                    if visual:
+                        payload['visual_sources'] = visual
             if payload.get('migration_treatment') != 'preserve':
                 payload['options'] = [dict(o, evidence=_pin(fd, o['evidence'], P)) for o in payload['options']]
                 if project.get('workflow_quality_policy') == QUALITY_POLICY:
@@ -1703,7 +1724,9 @@ def record(root, request, *, P=None, provider=None):
                 _need(project.get('migration_treatment') in {'preserve', 'redesign'}, 'stage_gate_unexpected_migration_qa')
                 offer = state['current']['options']['payload']
                 parity = P.routing_helper('migration_fidelity').parity(
-                    root, offer['evidence']['source_baseline']['path'], observations['path'], payload['candidate_sha256'])
+                    root, offer['evidence']['source_baseline']['path'], observations['path'], payload['candidate_sha256'],
+                    dashboard_visuals=offer.get('visual_sources', {}),
+                    frozen_artifacts=state['candidate']['payload']['artifacts'])
                 _need(parity['baseline_sha256'] == offer['baseline_sha256'] and
                       parity['candidate_sha256'] == payload['candidate_sha256'] and observations in parity['pins'] and
                       all(_pin(fd, pin['path'], P) == pin for pin in parity['pins']), 'stage_gate_migration_qa_changed')

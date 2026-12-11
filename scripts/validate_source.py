@@ -47,6 +47,15 @@ CASES = {
     "wave-parity-bridge": "tests/test_wave_parity_bridge.py",
     "migration-batch-intake": "tests/test_migration_batch_intake.py",
     "looker-parity": "tests/test_looker_parity.py",
+    "looker-presentation": "tests/test_looker_presentation.py",
+    "dashboard-render": "tests/test_dashboard_render.py",
+    "custom-chart-rules": "tests/test_custom_chart_rules.py",
+    "custom-chart-render": "tests/test_dashboard_render_custom.py",
+    "custom-chart-publication": "tests/test_custom_chart_publication.py",
+    "custom-chart-repair": "tests/test_custom_chart_repair.py",
+    "custom-chart-inventory": "tests/test_custom_chart_inventory.py",
+    "dashboard-rebuild": "tests/test_dashboard_rebuild.py",
+    "dashboard-visual-native": "tests/test_dashboard_visual_native.py",
     "looker-compile": "tests/test_looker_compilation.py",
     "looker-compile-plan": "tests/test_looker_compile_plan.py",
     "looker-compile-handoff": "tests/test_looker_compile_handoff.py",
@@ -145,7 +154,7 @@ CASES = {
 }
 # Journal integration cases revalidate retained source and candidate evidence.
 # Keep them bounded without turning a larger valid fixture into a false failure.
-CASE_TIMEOUTS = {name: 120 for name in ('workflow', 'product-intent', 'stage-gates',
+CASE_TIMEOUTS = {name: 120 for name in ('workflow', 'product-intent', 'stage-gates', 'dashboard-visual-native',
     'stage-gate-integration', 'conversation-choice', 'native-stage-gates', 'native-create', 'native-readback',
     'experience-enforcement', 'data-refresh', 'periscope-integration', 'metabase-integration', 'webfocus-integration', 'thoughtspot-integration', 'qlik-integration', 'microstrategy-integration', 'cognos-integration', 'businessobjects-integration', 'report-native', 'report-source-integration')}
 # The three-route native authorization suite repeats complete source-bound

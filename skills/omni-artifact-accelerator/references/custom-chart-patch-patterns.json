@@ -1,0 +1,17 @@
+{
+  "version": "1",
+  "rules": {
+    "vega-calendar-calculate": {
+      "renderer": "vegalite",
+      "paths": [["spec"], ["vegaLiteSpec"], []],
+      "match": "toDate(datum[FIELD])",
+      "replacement": "vega_local_date"
+    },
+    "module-calendar-read": {
+      "renderer": "omni-custom-vis",
+      "paths": [["module"], ["moduleText"]],
+      "match": "new Date(r[FIELD])",
+      "replacement": "oaaCalendarDate"
+    }
+  }
+}

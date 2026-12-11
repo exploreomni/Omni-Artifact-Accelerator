@@ -69,15 +69,50 @@ class Evidence:
         return [self.pins[path] for path in sorted(self.pins)]
 
 
+def looker_source(fd, path):
+    """Recognize a retained Looker capture without interpreting unrelated source evidence."""
+    if not path.endswith('.json'):
+        return None
+    raw = G._read(fd, path, P.MAX_BYTES)
+    if b'looker-visual-capture.v1' not in raw:
+        return None
+    doc = G._json(raw, P)
+    if not isinstance(doc, dict) or doc.get('schema_version') != 'looker-visual-capture.v1':
+        return None
+    source, request = doc.get('source'), doc.get('request')
+    need(isinstance(source, dict) and isinstance(request, dict), 'visual_capture_structure_required')
+    dashboard = source.get('dashboard_export')
+    if isinstance(dashboard, dict) and dashboard.get('kind') == 'looker_dashboard_export':
+        dashboard = dashboard.get('dashboard')
+    # Supplied LookML/YAML files and interrupted acquisition can be valid evidence
+    # even when nothing has populated the service dashboard and element inventory.
+    incomplete = doc.get('status') == 'partial' or (doc.get('producer') or {}).get('mode') == 'supplied_files'
+    if incomplete and (not isinstance(dashboard, dict) or not request.get('dashboard_id')
+                       or dashboard.get('dashboard_elements') in (None, [])):
+        return None
+    need(isinstance(dashboard, dict) and G._text(dashboard.get('id'))
+         and dashboard['id'] == request.get('dashboard_id'), 'visual_capture_dashboard_required')
+    elements = dashboard.get('dashboard_elements')
+    need(isinstance(elements, list) and elements and all(isinstance(e, dict) and G._text(e.get('id'))
+         for e in elements), 'visual_capture_element_scope_required')
+    source_ids = {e['id'] for e in elements}
+    need(len(elements) == len(source_ids), 'visual_capture_element_scope_required')
+    views = request.get('views', [])
+    need(isinstance(views, list) and all(isinstance(v, dict) for v in views), 'visual_capture_view_scope_invalid')
+    selected = [v['element_id'] for v in views if v.get('element_id') is not None]
+    need(all(G._text(i) and i in source_ids for i in selected), 'visual_capture_view_scope_invalid')
+    return dashboard['id'], {'capture_sha256': P.digest(raw), 'element_ids': sorted(set(selected) or source_ids)}
+
+
 def _states(value, controls):
     need(type(value) is dict and value.keys() <= controls.keys(), 'unknown_control_state')
 
 
-def _baseline(fd, path):
+def _baseline(fd, path, *, visual=False):
     evidence = Evidence(fd)
     source = evidence.capture(path, document=True)
     fields(source, ('schema_version', 'source_evidence', 'views', 'controls', 'cases', 'deviations'),
-           ('no_controls_evidence', 'unresolved', 'dashboard_scope'))
+           ('no_controls_evidence', 'unresolved', 'dashboard_scope', 'dashboard_visual_captures'))
     need(type(source['schema_version']) is int and source['schema_version'] == 1, 'source_version')
     evidence.references(source['source_evidence'])
     controls = rows(source['controls'])
@@ -88,10 +123,15 @@ def _baseline(fd, path):
     need(bool(cases) or bool(unresolved), 'source_cases_required')
     need(bool(views), 'source_views_required')
     dashboard_ids = None
+    scoped_elements = {}
     if 'dashboard_scope' in source:
         scope = source['dashboard_scope']
-        fields(scope, ('source_dashboard_ids', 'request_evidence'))
+        fields(scope, ('source_dashboard_ids', 'request_evidence'), ('element_ids_by_dashboard',))
         dashboard_ids = names(scope['source_dashboard_ids'])
+        scoped_elements = scope.get('element_ids_by_dashboard', {})
+        need(isinstance(scoped_elements, dict) and set(scoped_elements) <= dashboard_ids, 'visual_scope_unknown_dashboard')
+        for element_ids in scoped_elements.values():
+            names(element_ids)
         evidence.references(scope['request_evidence'])
         need(path not in scope['request_evidence'], 'self_referential_evidence')
     components, visible_controls = set(), set()
@@ -153,7 +193,27 @@ def _baseline(fd, path):
         refs.extend(record.get('evidence', record.get('decision_evidence', [])))
     need(path not in refs, 'self_referential_evidence')
     pins = evidence.manifest()
+    visual_sources = {}
+    selected = source.get('dashboard_visual_captures')
+    if selected is not None:
+        need(names(selected) <= set(source['source_evidence']), 'visual_capture_must_be_source_evidence')
+    for reference in (selected or source['source_evidence']) if visual else ():
+        match = looker_source(fd, reference)
+        need(selected is None or match is not None, 'visual_capture_requires_dashboard_export_and_element_inventory')
+        if match:
+            identity, binding = match
+            need(identity not in visual_sources and (dashboard_ids is None or identity in dashboard_ids)
+                 and binding['capture_sha256'] == evidence.pins[reference]['sha256'],
+                 'visual_capture_outside_scope_or_duplicate')
+            if identity in scoped_elements:
+                element_ids = set(scoped_elements[identity])
+                need(element_ids <= set(binding['element_ids']), 'reviewed_elements_outside_capture_scope')
+                binding = dict(binding, element_ids=sorted(element_ids))
+            visual_sources[identity] = binding
+    if visual:
+        need(set(scoped_elements) <= visual_sources.keys(), 'visual_scope_requires_dashboard_export_and_element_inventory')
     return {'schema_version': 1, 'baseline_path': path, 'baseline_sha256': P.digest(P.canonical(pins)),
+            **({'visual_sources':visual_sources} if visual_sources else {}),
             **({'dashboard_ids': sorted(dashboard_ids)} if dashboard_ids is not None else {}),
             'pins': pins, 'control_ids': sorted(controls), 'case_ids': sorted(cases),
             'views': source['views'], 'controls': source['controls'], 'cases': source['cases'], 'deviations': source['deviations'],
@@ -161,19 +221,35 @@ def _baseline(fd, path):
             'unresolved': source.get('unresolved', [])}
 
 
-def baseline(project_root, baseline_relpath):
+def baseline(project_root, baseline_relpath, *, visual=False):
     """Return the reviewed denominator and an identity covering its original files."""
     with G._root_fd(project_root, P) as (_, fd):
-        return _baseline(fd, baseline_relpath)
+        return _baseline(fd, baseline_relpath, visual=visual)
 
 
-def parity(project_root, baseline_relpath, observations_relpath, candidate_sha256):
+def frozen_visual_builds(fd, artifacts):
+    """Index only actual compiler receipts and confirm their companion payloads were frozen."""
+    builds = {}
+    for pin in artifacts:
+        if pin['path'].endswith('.build.json'):
+            doc = G._json(G._read(fd, pin['path'], P.MAX_BYTES), P)
+            if isinstance(doc, dict) and doc.get('schema_version') == 'dashboard-native-build.v1':
+                key = doc.get('dashboard_id')
+                need(G._text(key) and key not in builds and doc['pins']['payload'] in artifacts,
+                     'freeze_unique_visual_build_and_payload')
+                builds[key] = doc
+    return builds
+
+
+def parity(project_root, baseline_relpath, observations_relpath, candidate_sha256, *, dashboard_visuals=None,
+           frozen_artifacts=None):
     """The integrating gate supplies the current frozen candidate's digest."""
     with G._root_fd(project_root, P) as (_, fd):
-        base = _baseline(fd, baseline_relpath)
+        base = _baseline(fd, baseline_relpath, visual=dashboard_visuals is None)
         evidence = Evidence(fd)
         observed = evidence.capture(observations_relpath, document=True)
-        fields(observed, ('schema_version', 'baseline_sha256', 'candidate_sha256', 'controls', 'cases'))
+        fields(observed, ('schema_version', 'baseline_sha256', 'candidate_sha256', 'controls', 'cases'),
+               ('dashboard_render_specs',))
         need(type(observed['schema_version']) is int and observed['schema_version'] == 1, 'observation_version')
         need(G._hash(candidate_sha256) and observed['candidate_sha256'] == candidate_sha256, 'stale_candidate')
         need(observed['baseline_sha256'] == base['baseline_sha256'], 'stale_source')
@@ -234,10 +310,51 @@ def parity(project_root, baseline_relpath, observations_relpath, candidate_sha25
         target_paths = set(evidence.pins)
         target_refs = [ref for row in [*controls.values(), *cases.values()] for ref in row['evidence']]
         need(not source_paths & target_paths and observations_relpath not in target_refs, 'independent_target_evidence')
-        pins = sorted(base['pins'] + evidence.manifest(), key=lambda pin: pin['path'])
+        # Older journal entries replay their original checks. Newly scoped preserve-dashboard
+        # offers bind the source inventory before building any destination.
+        visual_sources = base.get('visual_sources', {}) if dashboard_visuals is None else dashboard_visuals
+        visual_reports = {}
+        if visual_sources or 'dashboard_render_specs' in observed:
+            specs = observed.get('dashboard_render_specs', {})
+            need(type(specs) is dict and set(specs) <= set(visual_sources), 'unexpected_dashboard_render')
+            checker = _module('dashboard_render')
+            builds = frozen_visual_builds(fd, frozen_artifacts) if frozen_artifacts is not None else None
+            destinations = set()
+            for dashboard_id, source in visual_sources.items():
+                if dashboard_id not in specs:
+                    findings.append({'kind':'missing_dashboard_render', 'id':dashboard_id})
+                    continue
+                spec = evidence.capture(specs[dashboard_id], document=True)
+                if builds is not None:
+                    build = builds.get(dashboard_id)
+                    need(build and build['capture_sha256'] == source['capture_sha256'] and
+                         all(spec.get('target', {}).get(k) == v for k,v in build['target'].items()) and
+                         all(spec.get(k, {}).get('sha256') == build['pins'][k]['sha256'] and
+                             spec[k].get('path') == build['pins'][k]['path'] for k in ('fidelity','bindings')),
+                         'render_requires_exact_frozen_build')
+                result = checker.review(Path(project_root), spec)
+                need(result['candidate_sha256'] == candidate_sha256 and result['dashboard_id'] == dashboard_id
+                     and result['capture_sha256'] == source['capture_sha256']
+                     and sorted(result['element_ids']) == source['element_ids']
+                     and result['phase'] == 'candidate', 'dashboard_render_binding_differs')
+                target = (result['target']['origin'], result['target']['document_id'])
+                need(target not in destinations, 'dashboard_targets_must_be_distinct')
+                destinations.add(target)
+                for pin in result['pins']:
+                    prior = evidence.pins.setdefault(pin['path'], pin)
+                    need(prior == pin and G._pin(fd, pin['path'], P) == pin, 'dashboard_render_changed')
+                if result['status'] != 'verified':
+                    findings.append({'kind':'dashboard_render_held', 'id':dashboard_id,
+                                     'blockers':result['blockers']})
+                visual_reports[dashboard_id] = result['status']
+        all_pins = {pin['path']: pin for pin in base['pins']}
+        for pin in evidence.manifest():
+            need(all_pins.setdefault(pin['path'], pin) == pin, 'inconsistent_evidence_pin')
+        pins = sorted(all_pins.values(), key=lambda pin: pin['path'])
         return {'schema_version': 1, 'baseline_sha256': base['baseline_sha256'], 'candidate_sha256': candidate_sha256,
                 'status': 'partial' if findings else 'matched', 'findings': findings, 'cases': dispositions,
                 'deviations': base['deviations'], 'pins': pins, 'qualification': 'supplied_observations_only',
+                **({'visual_reviews': visual_reports} if visual_sources else {}),
                 'native_verified': False, 'acceptance_authority': False}
 
 

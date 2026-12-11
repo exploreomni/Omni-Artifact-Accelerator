@@ -166,6 +166,28 @@ class MigrationGateTests(unittest.TestCase):
         self.assertEqual(set(result['choice_bindings']), {'one', 'two', 'three'})
         self.assertEqual(result['migration_baseline']['baseline_sha256'], receipt['baseline_sha256'])
 
+    def test_registered_looker_capture_enters_normal_visual_qa_scope(self):
+        self.setup_route('preserve')
+        path = 'evidence/reviewed.json'
+        self.write(path, {'schema_version':'looker-visual-capture.v1', 'request':{'dashboard_id':'dash'},
+                          'source':{'dashboard_export':{'id':'dash','dashboard_elements':[{'id':'metric'}]}}})
+        P.register(self.root, 'sources', path, 'archive')
+        with self.assertRaisesRegex(ValueError, 'include_scoped_looker_capture'):
+            self.offer()
+        base = json.loads((self.root / self.spec_path).read_text())
+        base['source_evidence'].append(path)
+        self.write(self.spec_path, base)
+        offer = self.offer()
+        self.assertEqual(offer['migration_baseline']['render_required_for_dashboards'], ['dash'])
+        observation = 'evidence/migration-observations.json'
+        self.write(observation, {'schema_version':1, 'candidate_sha256':'a' * 64,
+                                 'baseline_sha256':offer['migration_baseline']['baseline_sha256'],
+                                 'controls':[], 'cases':[{'id':'open','persona':'reader','state':{},
+                                     'outputs':{'total':2}, 'evidence':[self.flow.evidence('observed','Observed value 2')]}]})
+        result = P.routing_helper('migration_fidelity').parity(self.root,self.spec_path,observation,'a' * 64)
+        self.assertEqual(result['status'],'partial')
+        self.assertEqual(result['findings'],[{'kind':'missing_dashboard_render','id':'dash'}])
+
     def test_chat_baseline_to_frozen_candidate_and_partial_qa(self):
         self.setup_route('preserve', chat=True)
         offer = self.offer()

@@ -1,8 +1,15 @@
 """Pure transformations shared by Looker dashboard handoff and numerical comparison."""
+import importlib.util
+from pathlib import Path
 from datetime import date
 from decimal import Decimal
 import json
 import re
+
+
+_spec = importlib.util.spec_from_file_location('looker_visual_settings', Path(__file__).with_name('looker_visual_settings.py'))
+_settings = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_settings)
 
 
 def require(value, reason):
@@ -77,8 +84,8 @@ def pivot_offset(expression):
     return f'OMNI_PIVOT_OFFSET({match[1]}, 0, {int(match[2])})' if match else None
 
 
-def visual_spec(query, element):
-    vis = element.get('vis_config') or (element.get('result_maker') or {}).get('vis_config') or query.get('vis_config') or {}
+def visual_spec(query, element, merge=None):
+    vis = _settings.resolved_config(query, element, merge)
     require(isinstance(vis, dict), 'visual_config_required')
     raw_order = vis.get('column_order', query.get('fields', []))
     require(ids(raw_order), 'ambiguous_column_order')
@@ -104,6 +111,7 @@ def visual_spec(query, element):
              for c in (raw_calcs or []) if isinstance(c,dict) and c.get('table_calculation')]
     series = vis.get('series_colors') or {}
     palette = vis.get('color_application') or {}
+    require(isinstance(series,dict) and isinstance(palette,dict),'unsupported_color_mapping')
     return {'column_order':raw_order,'source_headers':headers, 'header_origin':{
             k:'series_label' if k in labels else 'field_id_needs_source_display_label' for k in raw_order},
             'series_colors':series,'palette':palette,'source_colors':vis.get('colors'),'palette_resolution':'resolve_collection_or_palette_name'
@@ -111,6 +119,17 @@ def visual_spec(query, element):
             'conditional_rules':conditional,'table_calculations':calcs,
             'opaque_calculations':raw_calcs is None or not isinstance(raw_calcs,list),
             'filters':query.get('filters',{}),'source_sort':query.get('sorts',[])}
+
+
+def captured_visual(query, element, merge=None):
+    # A malformed display option blocks its fidelity claim without losing numerical parity cases.
+    try:
+        return visual_spec(query,element,merge)
+    except ValueError as exc:
+        known={'ambiguous_column_order','unsupported_header_mapping','conditional_formatting_shape','unsupported_color_mapping'}
+        if str(exc) not in {'looker.parity.'+reason for reason in known}:
+            raise
+        return {'source_visual_gap':str(exc)}
 
 
 def handoff(dashboard, element, queries, merged, listeners):
@@ -194,7 +213,7 @@ def verify_source_filter(source_expression, target):
 
 def fidelity(visual, metadata):
     """Build a per-field handoff for a dashboard builder, with source priority and explicit gaps."""
-    require(isinstance(metadata,dict) and set(metadata)=={'fields','palette_catalog','reference'}
+    require(isinstance(metadata,dict) and set(metadata) in ({'fields','palette_catalog','reference'}, {'fields','palette_catalog','reference','presentation'})
             and isinstance(metadata['reference'],str) and metadata['reference'], 'source_visual_metadata_required')
     mapped=metadata['fields']
     require(isinstance(mapped,dict) and set(visual['column_order'])<=set(mapped), 'column_mapping_incomplete')
@@ -202,7 +221,7 @@ def fidelity(visual, metadata):
     for source in visual['column_order']:
         field=mapped[source]
         require(isinstance(field,dict) and set(field)=={'target','label','type'}
-                and isinstance(field['target'],str) and field['target'] and field['type'] in ('date','boolean','string','number'),
+                and isinstance(field['target'],str) and field['target'] and field['type'] in ('date','timestamp','boolean','string','number'),
                 'qualified_target_column_required')
         label=visual['source_headers'][source] if visual['header_origin'][source]=='series_label' else field['label']
         if not isinstance(label,str) or not label:

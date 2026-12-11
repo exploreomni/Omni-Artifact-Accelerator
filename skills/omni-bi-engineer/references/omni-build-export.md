@@ -64,6 +64,27 @@ An interrupted write remains `outcome_unknown` with its existing durable intent.
 
 `omni_native.py` supports capability inspection, target inspection, preparation, one authorized PATCH, reconciliation and draft exports. It never creates or publishes a document, changes a model, applies App HTML, deletes a document, or accepts arbitrary command/URL input. New documents must first be provisioned through a separately authorized workflow because `v2-create` publishes immediately.
 
+### Selecting and checking a custom chart
+
+Start with the native chart that preserves the source behavior. Native scatter and ordinary value/progress presentations qualify when they cover the source axes and interactions. For an exception, add `code_chart` to the reviewed placement binding. Record `source_type`, the unmet `need` (additional axes, stacked panes, gauge, progress, or specialized scatter), `native_sufficient: false`, the checked `native_capability`, a concrete `reason`, and the `interaction_tradeoff`. Use the corresponding machine values `additional_axes`, `stacked_panes`, `gauge`, `progress`, or `specialized_scatter`. Additional axes require `axis_count` greater than two. Include the inspected `renderer`, `chart_type`, and its `config` in `code_chart`. The compiler reads the source visualization type from the fidelity record. Keep each query column's model type and reference in the binding, or use the reviewed field map from the fidelity record. Verify pivoted data in long form and any requested legend toggling against the selected renderer.
+
+For Tableau, Domo, another source, or a new design, use the same field and exception rules with a source-neutral template. Prepare the desired dashboard PATCH envelope locally. Each proposed custom tile contains its complete saved query and inspected `visConfig.visConfig` write shape with `visType` and `config`. In the private bindings file described below, supply the actual model field types and the native exception for each custom key.
+
+```text
+omni_native.py --workspace ENGAGEMENT --target contracts/target.json compile-charts --payload contracts/proposed.json --bindings contracts/chart-bindings.json --output deliverables/dashboard.json
+omni_native.py --workspace ENGAGEMENT --target contracts/target.json prepare --payload deliverables/dashboard.json --chart-bindings contracts/chart-bindings.json --source requirements.json --semantic semantic.json --ownership ownership.json --review-ref REVIEW
+```
+
+Freeze the compiled payload and the local binding file with the candidate. Use the private engagement-relative path of the model capture as each tile’s `model_reference`. Preparation pins that capture and execution verifies it again. Registered source-neutral PATCH requests also recheck the published folder, owner, revision and document hash. Refresh registration and review the affected candidate when any of these changes. The source-neutral route permits additions and reviewed owned edits. A changed or unclaimed analyst chart goes through ownership review or the targeted repair workflow.
+
+For a separately authorized **new dashboard**, check the proposed document body and local model bindings before review. The command uses files relative to the private engagement. The normal App-create workflow has its own contract.
+
+```text
+dashboard_rebuild.py --project ENGAGEMENT chart-create-check --state contracts/dashboard-create.json --bindings contracts/chart-bindings.json
+```
+
+The state contains the proposed `queryPresentations.data` entries keyed exactly as they will be saved. Bindings are a local mapping from each custom presentation key to `source_type`, `model_reference`, `model_fields` and `code_chart`. Each `model_fields` entry names the saved query column and gives its qualified model type. For timestamps, provide an object such as `{"type":"timestamp","display_zone":"UTC"}`. Use UTC for generated Vega time axes. The JavaScript module helper supports explicit IANA display zones. Keep calendar dates typed through sorting and filtering. The validator reads the actual proposed configuration, checks its helper fingerprint, records the native-chart decision and returns findings for unresolved metadata or unsafe expressions. `ready_for_render_check` advances the candidate to its rendered mark and tooltip checks. See the [visual verification and ownership procedure](../../omni-artifact-accelerator/references/dashboard-visual-parity.md).
+
 The implementation was checked against installed CLI **1.0.6** help and current official schemas on 2026-10-21. The specific route is `documents v2-patch-draft-by-identifier`; it edits an existing named draft without creation/publication. It addresses tiles by `queryPresentations.data` record key, preserves unowned keys, and treats containers as a complete replacement. Server validation remains authoritative for nested query, visualization, filter and layout grammars. [PATCH contract](https://docs.omni.co/api/documents-v2/patch-draft), [merge rules](https://docs.omni.co/api/documents-v2/create-draft-and-patch-document)
 
 Use a private engagement folder. The operator supplies an explicit target file containing no credentials:
@@ -128,3 +149,43 @@ Local fake-transport regression tests cover persisted intents/receipts, matching
 For App-bound queries, use the [offline native-query qualification recipe](../../omni-app-engineer/references/native-query-qualification.md). Independently pin the requested connection/database/schema/model and named query, retain effective query readback and usable semantic metadata, and reconcile the whole requested population against a separate count/aggregate result. CLI JSON exports, native callbacks and contract-shaped fixtures are different lanes; empty metadata or exported blanks must not be silently patched into a claimed native capture. Query caps are not permission to narrow the cohort.
 
 That guide includes observed in-development payload details (initial App HTML during document creation, the semantic draft payload's empty `userEditedSQL`, and typed filters). Recheck the current endpoint/schema and mutation side effects before use. If an accessible requested catalog is absent from model inventory, propose the exact smallest workbook-only SQL query-view and explicit source binding before an authorized write; do not change shared models/connection settings. Re-read cloned draft model identities and re-run the exact query. The offline helper never executes a query or grants native-write authority.
+
+### Compile a preserve-mode dashboard candidate
+
+Use the original pinned Looker fidelity output and one source-to-target binding per placement. Supply the registered publication revision (`updatedAt`) and canonical published-state digest from the rebuild inventory. A binding has this shape. Paths and identifiers in this example are illustrative.
+
+```json
+{
+  "schema_version": "dashboard-native-bindings.v1",
+  "dashboard_id": "source-id",
+  "capture_sha256": "<source capture SHA-256>",
+  "target": {"origin": "https://tenant.example", "document_id": "document-id", "folder_id": "folder-id", "owner_id": "owner-id"},
+  "revision": "<registered published revision>",
+  "document_sha256": "<published state SHA-256>",
+  "placements": [
+    {"element_id": "element-id", "layout_id": "layout-id", "placement_id": "component-id",
+     "container_key": "owned-stack", "query_key": "1", "category_field": "source.category",
+     "series_fields": ["source.measure"]}
+  ]
+}
+```
+
+Supply the reviewed Looker-to-Omni field crosswalk once, under each fidelity metadata pin’s `fields` object. For example, `"source.amount": {"target":"facts.revenue","label":"Revenue","type":"number"}` binds the source measure to its existing Omni field. The translator resolves field identifiers in sorts, series, axes, column order and conditional-rule targets. Axis titles, labels, pivot values, and expressions retain their original meaning. The compiler holds an operation if a typed field is missing from the selected saved query or a pivot literal collides with a field name.
+
+Use the destination's **actual** Topic field IDs for `category_field`, `series_fields`, and optional `pivot_field` / `comparison_field`. A merged result needs its reviewed `binding_id` and an independently verified single-result query. The compiler accepts a text placement bound to an owned inline-text node with `query_key: null`. For a query tile bind the owned stack carrying `metadata.attachedQueryKey`. Include the existing title child's key in ownership if it must be removed. An explicitly owned `title_container_key` permits adding a missing title. Distinct placements of a shared query may carry different layout settings. Conflicting query-level styles need separate reviewed presentation bindings.
+
+```sh
+python3 -I -S -B omni_native.py --workspace PROJECT --target target.json compile-visual \
+  --fidelity inputs/fidelity.json --bindings inputs/placements.json --ownership inputs/ownership.json \
+  --output deliverables/dashboard.json --snapshot evidence/named-draft-inspection.json
+```
+
+The optional `--snapshot` runs the compiler locally on Windows or POSIX using a retained named-draft inspection in the same shape as `inspect`, including its target and canonical snapshot digest. Omitting it uses the configured read-only inspection. The compiler turns resolved source settings into an owned PATCH plus its immutable `.build.json` receipt. It preserves the saved query, Topic, controls and access definitions. It leaves unencoded options and semantic handoffs visible in the receipt. A subsequent run with the same evidence and filenames is idempotent.
+
+The v2 profile supports cartesian axes/series, source order, supported table formatting, native KPI labels/progress/comparisons, polar geometry and inline text. The renderer expects an inner specification nested under `config` on write and may flatten it on GET. The compiler verifies the normalized readback. The field-tested automatic-chart mode omits manual-series flags. Set the placement's `automatic_vis` from an observed target profile when a specific explicit-renderer mode is needed. [Omni visualization envelope and type reference](https://github.com/exploreomni/omni-agent-skills/blob/32a3ec459f77d347131067a8fd1c56a95a51b603/skills/omni-content-builder/references/visConfig.md)
+
+For renderer-dependent settings, including a categorical date axis, exact bar spacing, gradients and custom formats, a placement may supply `qualifications`. Each entry binds `rule_id`, semantic `property`, canonical source `value_sha256`, `reference_key`, `reference_tile_sha256`, a retained `observation_ref` and `paths` (arrays of keys below the inner config). Use a reviewed native example in the same owned destination, with the same renderer and selected fields. The compiler transfers only the evidenced setting from the allowed display subtree. It rejects changed references, unsafe content and incompatible fields. Absent evidence produces a review item. Query/filter changes, source HTML logic and calculations still need independent qualification. A compiled option remains unverified until the candidate renders.
+
+Freeze both the payload and receipt. The existing `prepare` command discovers the sibling receipt or accepts `--visual-build`. It re-runs compilation and verifies the registered folder, owner, document, published revision, published content and named draft. In a managed engagement, a qualified host can call `NativeAdapter.preview(candidate_sha256, authorize)` for pre-review native evidence. Its callback receives the candidate, exact payload and receipt pins, target and engagement binding. It returns `authorized`, `binding_sha256`, `private_draft_verified` and its approval reference. The adapter rechecks ownership and freshness and sends at most one named-draft PATCH under its durable intent. Continue with the existing export route against that exact draft. The normal release gate and separate publication decision still apply. [Folder and owner metadata](https://docs.omni.co/api/documents/list-documents)
+
+For a code chart or analyst-authored custom visualization, start with the [published tile inventory and approved repair workflow](../../omni-artifact-accelerator/references/dashboard-visual-parity.md#audit-and-rebuild-custom-charts). The compiler preserves external presentations and checks model-typed date behavior before a reviewed visual write.

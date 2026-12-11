@@ -322,7 +322,7 @@ For migrations, choose the documented source path before exporting or running an
 | Platform | Supported starting point | Guide |
 | --- | --- | --- |
 | Hex | Supplied native exports, bounded definition/existing-run image capture, transferred results and DMA producer evidence | [Hex dashboard and App workflow](skills/omni-artifact-accelerator/references/hex-visual-run.md) |
-| Looker | BI Archive or dashboard IDs, state-specific generated SQL, supplied LookML, and DMA Topic handoff | [Looker workflow](skills/omni-artifact-accelerator/references/looker-visual-run.md#when-authored-lookml-is-unavailable) |
+| Looker | BI Archive or dashboard IDs, state-specific generated SQL, supplied LookML, DMA Topic handoff and source-to-Omni render checks | [Looker workflow](skills/omni-artifact-accelerator/references/looker-visual-run.md#when-authored-lookml-is-unavailable) · [Dashboard parity and rebuilds](skills/omni-artifact-accelerator/references/dashboard-visual-parity.md) |
 | Power BI | Supplied PBIR/Fabric definitions, bounded source capture and DMA evidence | [Power BI workflow](skills/omni-artifact-accelerator/references/powerbi-visual-run.md) |
 | Tableau | Supplied definitions, bounded REST or official-MCP evidence and DMA enrichment | [Tableau workflow](skills/omni-artifact-accelerator/references/tableau-visual-run.md) |
 | Sigma | Dedicated specialist, guided API discovery/capture, verified evidence and reviewed Sigma converter reuse; qualified runtime required | [Sigma workflow](skills/omni-artifact-accelerator/references/sigma-visual-run.md) |

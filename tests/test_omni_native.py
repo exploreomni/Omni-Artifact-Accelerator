@@ -169,6 +169,65 @@ class NativeTests(unittest.TestCase):
         self.assertNotIn("standalone_baseline", candidate)
         self.assertEqual(self.adapter.execute(result["candidate_sha256"], "authorized")["status"], "readback_matched")
 
+    def test_source_neutral_chart_prepare_pins_model_fields_and_native_choice(self):
+        # The established Sigma migration fixture uses the same entry as Tableau, Domo and net-new work.
+        tile = self.payload['queryPresentations']['data']['2']
+        tile['visConfig'] = {'chartType':'custom','visConfig':{'visType':'vegalite','config':{
+            'spec':{'mark':'point','encoding':{'x':{'field':'orders.revenue','type':'quantitative'}}}}}}
+        bindings = {'2':{'source_type':'scatter','model_reference':'semantic.json',
+            'model_fields':{'orders.revenue':'number'}, 'code_chart':{'need':'specialized_scatter',
+                'native_sufficient':False,'reason':'Independently scaled inset','native_capability':'Native scatter',
+                'interaction_tradeoff':'A separate drill is required'}}}
+        # A registered document can change an owned tile and add a new stable key in one patch.
+        tools = native._rebuild_tools()
+        published = copy.deepcopy(self.fake.state)
+        target = dict(origin=self.adapter.target.base_url, document_id=self.adapter.target.document_id,
+                      folder_id='folder-1', owner_id='member-1')
+        previous = {'target':target,'revision':'version-one','document_sha256':native.digest(published),
+                    'tiles':tools.CHARTS.publication_tiles(published,None,(),published['queryPresentations']['data'],'builder')}
+        tools._save(self.root,{'sigma-source':previous})
+        original_rest, original_cli = self.adapter._rest, self.adapter._cli
+        def list_docs(method, path, **kwargs):
+            if path.startswith('/v1/documents?'):
+                entry = {'identifier':target['document_id'],'folder':{'id':target['folder_id']},
+                         'owner':{'id':target['owner_id']},'hasDashboard':True,'deleted':False,'updatedAt':previous['revision']}
+                return 200,{},native.encoded({'records':[entry]})
+            return original_rest(method,path,**kwargs)
+        def get_doc(command, **kwargs):
+            if command == ['documents','v2-get',target['document_id']]:
+                return copy.deepcopy(published)
+            return original_cli(command,**kwargs)
+        self.adapter._rest, self.adapter._cli = list_docs, get_doc
+        self.payload['queryPresentations']['data']['3'] = copy.deepcopy(tile)
+        self.payload['queryPresentations']['order'] = ['1','2','3']
+        self.owned['query_keys'].append('3')
+        self.owned['tab_order'] = True
+        self.write('ownership.json',self.owned)
+        bindings['3'] = copy.deepcopy(bindings['2'])
+        self.write('bindings.json',bindings)
+        self.write('template.json',self.payload)
+        report = native._compile_chart_payload(self.root,'template.json','bindings.json','custom.json')
+        self.assertEqual(report['generated_custom_keys'],['2','3'])
+        self.assertEqual(report['report']['status'],'ready_for_render_check')
+        args = ('custom.json',['requirements.json','source.json'],'semantic.json','ownership.json','review')
+        with self.assertRaisesRegex(native.NativeError,'Custom chart edits require'):
+            self.adapter.prepare(*args)
+        prepared = self.adapter.prepare(*args, chart_bindings='bindings.json')
+        candidate = self.adapter._candidate(prepared['candidate_sha256'])
+        self.assertEqual(candidate['pins']['chart_bindings']['path'],'bindings.json')
+        self.assertEqual(candidate['chart_validation']['checks']['2']['status'],'safe')
+        bindings['2']['code_chart']['reason'] = 'Changed after review'
+        self.write('bindings.json',bindings)
+        with self.assertRaisesRegex(native.NativeError,'Reviewed chart bindings changed'):
+            self.adapter.execute(prepared['candidate_sha256'],'synthetic-approval')
+        self.assertEqual(self.fake.patch_count,0)
+        # A previously unclaimed external code presentation cannot be adopted via typed bindings.
+        self.fake.state['queryPresentations']['data']['2']['visConfig'] = {'visConfig':{
+            'visType':'omni-custom-vis', 'config':{'module':'Analyst-authored module'}}}
+        with self.assertRaisesRegex(ValueError,'external_presentation_write_refused'):
+            self.adapter.prepare(*args,chart_bindings='bindings.json')
+        self.assertEqual(self.fake.patch_count,0)
+
     def test_prepare_is_private_and_bound_to_actual_evidence(self):
         candidate_id = self.prepare()
         path = self.root / ".omni-native/candidates" / (candidate_id + ".json")
