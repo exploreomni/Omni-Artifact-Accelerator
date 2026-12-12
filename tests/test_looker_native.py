@@ -100,6 +100,19 @@ class LookerNativeTests(unittest.TestCase):
             self.adapter.prepare(self.config["payload_path"], ["requirements.json"], "semantic.json", self.config["ownership_path"], "review")
         self.assertEqual(self.fake.patch_count, 0)
 
+    def test_preserve_prepare_requires_source_bound_build_for_new_markdown_kpi(self):
+        self.configure()
+        v.ap.select_migration_treatment(self.root, 'preserve')
+        payload = v.load(self.root, self.config['payload_path'])
+        tile = payload['queryPresentations']['data']['2']
+        tile['visConfig'] = {'chartType': 'markdown', 'visConfig': {'visType': 'markdown',
+                             'config': {'markdown': '**Revenue**'}}}
+        self.write(self.config['payload_path'], payload)
+        self.capture()
+        with self.assertRaisesRegex(ValueError, 'compile-visual'):
+            self.prepare()
+        self.assertEqual(self.fake.patch_count, 0)
+
     def test_missing_control_is_not_hidden_by_query_binding(self):
         self.configure()
         spec = v.load(self.root, self.config["baseline_spec"])

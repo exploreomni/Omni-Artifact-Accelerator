@@ -52,15 +52,21 @@ class RenderReview(unittest.TestCase):
     def setUp(self):
         self.engagement()
 
-    def engagement(self, linked_filters=False):
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name).resolve()
+    def engagement(self, linked_filters=False, source_type="single_value", root=None):
+        if root is None:
+            temporary = tempfile.TemporaryDirectory()
+            self.addCleanup(temporary.cleanup)
+            root = Path(temporary.name).resolve()
+        self.root = root
         self.scope = {"candidate_sha256":"a"*64, "phase":"published", "target":{
             "origin":"https://analytics.example", "folder_id":"f", "document_id":"d", "owner_id":"lead", "revision":"r7"}}
         self.spec = dict(self.scope)
         self.query = {"fields":["orders.count"],"filters":{"orders.valid":{"is":True}}}
         self.element = {"id":"sales", "type":"vis", "query_id":"q-trend", "title_hidden":True}
+        self.query_key = "1"
+        if source_type == "text":
+            self.element = {"id":"sales", "type":"text", "body_text":"A genuine source note."}
+            self.query_key = None
         self.dashboard = {"id":"daily","dashboard_elements":[self.element],"title":"Summary","dashboard_filters":[],
                           "dashboard_layouts":[{"id":"page","dashboard_layout_components":[
                               {"id":"p"+str(n),"dashboard_element_id":"sales","row":n} for n in (1,2)]}]}
@@ -75,7 +81,7 @@ class RenderReview(unittest.TestCase):
                     return FIX.reply(dashboard)
                 if "/queries/q-trend" in url:
                     return FIX.reply({"id":"q-trend","model":"inventory","view":"orders","fields":["orders.count"],
-                                      "filters":{},"vis_config":{"type":"single_value"}})
+                                      "filters":{},"vis_config":{"type":source_type}})
                 return super().__call__(method,url,token,body,maximum,timeout)
         req = FIX.request()
         req.update(dashboard_id="daily",views=[],queries=[],renders=[],
@@ -86,10 +92,11 @@ class RenderReview(unittest.TestCase):
         self.assertEqual(captured["status"],"complete",captured["capture"]["gaps"])
         capfile = Path(captured["output"])
         self.spec["capture"] = {"path":capfile.relative_to(self.root).as_posix(),"sha256":R.P.digest(capfile.read_bytes())}
-        binding_id = L.plan(captured["capture"],["sales"])["cases"][0]["binding_id"]
+        cases = L.plan(captured["capture"],["sales"])["cases"]
         metadata = {"fields":{"orders.count":{"type":"number","label":"Count","target":"orders.count"}},
                     "reference":"source metadata fixture", "palette_catalog":{}}
-        recipe = {"capture":self.spec["capture"],"scope":["sales"],"metadata":{binding_id:self.pin("metadata",metadata)}}
+        recipe = {"capture":self.spec["capture"],"scope":["sales"],
+                  "metadata":{case["binding_id"]:self.pin("metadata",metadata) for case in cases}}
         self.spec["fidelity_spec"] = self.pin("recipe",recipe)
         self.fidelity = L.dashboard_fidelity(self.root,recipe)
         self.visual = self.fidelity["assets"][0]["visual_parity"]
@@ -97,11 +104,14 @@ class RenderReview(unittest.TestCase):
         self.placements = self.visual["placements"]
         self.spec["bindings"] = self.pin("bindings",{
             "schema_version":"dashboard-native-bindings.v1","capture_sha256":self.spec["capture"]["sha256"],
-            "dashboard_id":"daily", "placements":[{**p,"query_key":"1","container_key":"c"+p["placement_id"]} for p in self.placements]})
+            "dashboard_id":"daily", "placements":[{**p,"query_key":self.query_key,"container_key":"c"+p["placement_id"]} for p in self.placements]})
         self.readback = {**self.scope,"state":{"queryPresentations":{"data":{
-            "1":{"type":"query","query":self.query},
+            "1":{"type":"query","query":self.query,"visConfig":{"chartType":"kpi","visConfig":{"visType":"omni-kpi",
+                 "config":{"markdownConfig":[{"type":"number","id":"value","config":{
+                     "field":{"row":"_first","field":{"name":"orders.count","pivotMap":{}}}}}]}}}},
             "7":{"type":"query","query":{"fields":["orders.total"]}}}}, "containers":[
-                {"instanceKey":"c"+p["placement_id"], "metadata":{"attachedQueryKey":"1"}} for p in self.placements]}}
+                {"instanceKey":"c"+p["placement_id"], **({"metadata":{"attachedQueryKey":"1"}} if self.query_key
+                    else {"type":"inline-text", "text":"A genuine source note."})} for p in self.placements]}}
         self.spec["readback"] = self.pin("state",self.readback)
         self.runner = Runner()
         self.audit = R.audit_saved_queries(self.root, self.spec, self.runner)
@@ -118,6 +128,9 @@ class RenderReview(unittest.TestCase):
                            "dashboard_id":"daily","fidelity_sha256":self.spec["fidelity"]["sha256"]}
         qualification = dict(self.case_scope)
         for lane,outcome in (("data",[2,3]),("access",["allowed"])):
+            if self.query_key is None:
+                qualification[lane] = {"status":"not_applicable"}
+                continue
             evidence = {**self.case_scope,"schema_version":"dashboard-equivalence.v1","lane":lane,"cases":[{
                 "element_id":"sales","persona":"member","case":"limited records","expected":outcome,"observed":outcome,
                 "source_evidence":self.pin("source-"+lane,{"observed":outcome}),
@@ -138,7 +151,7 @@ class RenderReview(unittest.TestCase):
                            "source_context":scope,"target_context":dict(scope), "tiles":[]}
             for i,p in enumerate(self.placements):
                 rect = [i*width//2,0,width//2,8]
-                row = {**p,"query_key":"1","container_key":"c"+p["placement_id"],"source_rect":rect,"target_rect":rect,"checks":dict.fromkeys(R.CHECKS,"matched"),
+                row = {**p,"query_key":self.query_key,"container_key":"c"+p["placement_id"],"source_rect":rect,"target_rect":rect,"checks":dict.fromkeys(R.CHECKS,"matched"),
                        "setting_checks":{}, "setting_evidence":{}, "rule_checks":{}}
                 for rule,tasks in self.visual["requirements"].items():
                     row["rule_checks"][rule] = dict.fromkeys(tasks,"matched")
@@ -146,6 +159,8 @@ class RenderReview(unittest.TestCase):
                     if setting["effective"]:
                         path = setting["path"]
                         row["setting_checks"][path] = "matched"
+                        if not setting["rule_ids"]:
+                            continue
                         row["setting_evidence"][path] = {"rule":setting["rule_ids"][0],"source_value":setting["value"],
                             "method":"paired_render","source_observation":"same visual behavior","target_observation":"same visual behavior"}
                 observation["tiles"].append(row)
@@ -163,10 +178,71 @@ class RenderReview(unittest.TestCase):
         self.assertEqual(self.runner.calls[0]["query"],self.query)
         self.assertEqual([q["key"] for q in result["saved_queries"]],["1","7"])
         self.assertEqual(len(result["tiles"]),2)
+        self.assertEqual({t["renderer"]["status"] for t in result["tiles"]}, {"matched"})
         sheet = R.comparison_html(self.root,result,0)
         self.assertEqual(sheet.count("base64,"),2)
         self.assertIn("p2",sheet)
         self.assertIn("1280",sheet)
+
+    def test_identical_observations_cannot_qualify_a_substituted_saved_renderer(self):
+        tile = self.readback["state"]["queryPresentations"]["data"]["1"]
+        wrong_configs = (
+            None,
+            {"chartType":"markdown","visConfig":{"visType":"markdown","config":{"markdown":"7,340"}}},
+            {"chartType":"kpi","visConfig":{"visType":"omni-kpi","config":{
+                "markdownConfig":[{"type":"markdown","config":{"text":"7,340"}}]}}},
+            {"chartType":"table","visConfig":{"visType":"omni-table","config":{}}},
+            {"chartType":"vegalite","visConfig":{"visType":"vegalite","config":{"spec":{"mark":"bar"}}}},
+        )
+        for config in wrong_configs:
+            with self.subTest(config=config):
+                if config is None:
+                    tile.pop("visConfig")
+                else:
+                    tile["visConfig"] = config
+                self.spec["readback"] = self.pin("substitution",self.readback)
+                self.spec["saved_audit"] = self.pin("audit",R.audit_saved_queries(self.root,self.spec,self.runner))
+                self.refresh_observations()
+                review = R.review(self.root,self.spec)
+                self.assertEqual(review["status"], "held")
+                self.assertEqual({row["renderer"]["status"] for row in review["tiles"]}, {"mismatch"})
+                self.assertEqual({row["renderer"]["expected"]["source_type"] for row in review["tiles"]}, {"single_value"})
+                for p in ("cp1", "cp2"):
+                    self.assertIn("source_renderer_mismatch:sales:"+p, review["blockers"])
+
+    def test_correct_saved_chart_must_be_displayed_by_the_selected_placement(self):
+        node = self.readback["state"]["containers"][0]
+        for display, key in (("table", "1"), ("chart", "7")):
+            with self.subTest(display=display, key=key):
+                node["children"] = [{"as":display, "id":key, "instanceKey":"display"}]
+                self.spec["readback"] = self.pin("readback-layout", self.readback)
+                self.spec["saved_audit"] = self.pin("audit",R.audit_saved_queries(self.root,self.spec,self.runner))
+                self.refresh_observations()
+                review = R.review(self.root,self.spec)
+                self.assertIn("source_renderer_mismatch:sales:cp1",review["blockers"])
+                self.assertNotIn("source_renderer_mismatch:sales:cp2",review["blockers"])
+
+    def test_source_text_replays_as_native_inline_text(self):
+        self.engagement(source_type="text")
+        report = R.review(self.root,self.spec)
+        self.assertEqual({row["renderer"]["status"] for row in report["tiles"]}, {"source_text"})
+        self.assertEqual(report["blockers"], [])
+
+    def test_unqualified_vega_replacement_of_a_standard_bar_is_held(self):
+        self.engagement(source_type="looker_bar")
+        self.readback["state"]["queryPresentations"]["data"]["1"]["visConfig"] = {
+            "chartType":"vegalite","visConfig":{"visType":"vegalite","config":{"spec":{"mark":"bar"}}}}
+        bindings = json.loads((self.root/self.spec["bindings"]["path"]).read_bytes())
+        for placement in bindings["placements"]:
+            placement["code_chart"] = {"need":"gauge", "native_sufficient":False, "reason":"more polish",
+                                       "native_capability":"considered", "interaction_tradeoff":"none"}
+        self.spec["bindings"] = self.pin("requested-vega", bindings)
+        self.spec["readback"] = self.pin("rendered-vega", self.readback)
+        self.spec["saved_audit"] = self.pin("audit",R.audit_saved_queries(self.root,self.spec,self.runner))
+        self.refresh_observations()
+        report = R.review(self.root,self.spec)
+        self.assertEqual(report["tiles"][0]["renderer"]["expected"]["renderer"], "basic")
+        self.assertIn("source_renderer_mismatch:sales:cp1", report["blockers"])
 
     def test_compiled_native_payload_reaches_candidate_qa_and_blank_render_holds(self):
         # Use the production compiler and the same frozen companion path consumed by native preparation.

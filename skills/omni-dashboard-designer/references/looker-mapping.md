@@ -12,7 +12,7 @@ Record presentation treatment (`preserve`, `rebuild`, `redesign`, `manual_review
 
 | Source behavior | Mapping and evidence required |
 | --- | --- |
-| KPI, bar/column, trend, table | Bind exact model/Explore fields, grain, aggregation, sorts, units, axes and category population. Select the target chart after those choices; a familiar shape does not prove equivalent numbers. |
+| KPI, bar/column, trend, table | Bind the source fields, grain, aggregation, sorts, units, axes and category population. For a one-to-one dashboard use the native Omni KPI, bar, column, line or table matching the source. Record a source-backed unmet capability for a custom exception. |
 | Look-backed, inline and result-maker queries | Preserve the actual resolved query and source ID. A result-maker ID is not a merge-query ID. Keep hidden computational fields and filter exclusions even when they are not displayed. |
 | Dynamic fields, table calculations, pivots and totals | Preserve original expression strings, calculation order, row/column grain, null/blank/zero, total semantics and limits. Classify with the analyst and DMA before choosing a semantic, workbook or expressly selected App calculation. The first numeric normalizer handles explicit flat result profiles; pivots and totals retain a separate reconciliation gap. |
 | Dashboard filters and listener exclusions | Record default/changed/reset values, intended query targets, fixed query restrictions, listener names/fields and explicit exclusions. Reuse only inspected compatible controls with exact field/query/config bindings. Static query filters are not a working control. |

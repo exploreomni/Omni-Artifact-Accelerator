@@ -109,7 +109,7 @@ if (!oaaTimestampLabel(ts,"UTC").includes("23:30:00")) throw Error("wrong timest
         self.assertEqual(output['layer'][1]['mark'],{'type':'text','angle':270})
         self.assertEqual(output['layer'][1]['encoding']['text']['value'],'Revenue')
 
-    def build(self,code,protected=()):
+    def build(self,code,protected=(), *, source_type='scatter', features=None):
         query={'fields':list(FIELDS)}
         state={'containers':[{'instanceKey':'node','metadata':{'attachedQueryKey':'key'}}],
                'queryPresentations':{'data':{'key':{'type':'query','query':query}}}}
@@ -118,9 +118,13 @@ if (!oaaTimestampLabel(ts,"UTC").includes("23:30:00")) throw Error("wrong timest
                    'model_fields':FIELDS,'model_reference':'topic-capture'}
         bindings={'schema_version':'dashboard-native-bindings.v1','dashboard_id':'source','capture_sha256':'a'*64,
                   'placements':[placement]}
-        op={'rule_id':'CH-1','scope':'presentation','property':'chart.type','value':'scatter'}
+        op={'rule_id':'CH-1','scope':'presentation','property':'chart.type','value':source_type}
+        if features is None:
+            features={'trend_lines/0/regression_type':'polynomial'}
+        settings=[{'path':'/components/bound/query/vis_config/'+key,'value':val,'effective':True}
+                  for key,val in {'type':source_type,**features}.items()]
         fidelity={**bindings,'schema_version':'looker-dashboard-fidelity.v1','assets':[{'element_id':'e',
-            'visual_parity':{'schema_version':'looker-visual-presentation.v1','placements':[placement],'operations':[op]}}]}
+            'visual_parity':{'schema_version':'looker-visual-presentation.v1','placements':[placement],'operations':[op],'settings':settings}}]}
         own={'query_keys':['key'],'container_keys':['node']}
         return VIS.compile_visual(fidelity,bindings,own,state,lambda items:{i['instanceKey']:i for i in items},
                                   protected_query_keys=protected)
@@ -145,6 +149,25 @@ if (!oaaTimestampLabel(ts,"UTC").includes("23:30:00")) throw Error("wrong timest
         request['reason']=''
         with self.assertRaisesRegex(ValueError,'unqualified_native_exception'):
             self.build(request)
+
+    def test_source_features_control_each_looker_exception(self):
+        code={'native_sufficient':False,'reason':'Owner requests custom','native_capability':'Reviewed native chart',
+              'interaction_tradeoff':'Drill differs','renderer':'vegalite','chart_type':'custom','config':{'spec':VEGA}}
+        for source_type,need,features,renderer in [
+                ('single_value','progress',{'comparison_type':'progress_percentage'},'omni-kpi'),
+                ('column','stacked_panes',{'stacking':'normal'},'basic'),
+                ('scatter','specialized_scatter',{},'basic'),('bar','gauge',{},'basic')]:
+            with self.subTest(source_type=source_type):
+                payload,report=self.build({**code,'need':need},source_type=source_type,features=features)
+                tile=payload['queryPresentations']['data']['key']
+                self.assertEqual(tile['visConfig']['visConfig']['visType'],renderer)
+                self.assertFalse(report['generated_custom_keys'])
+                self.assertIsNone(report['renderer_decisions'][0]['custom_exception'])
+        axes={'y_axes/'+str(i)+'/series/0/id':'series'+str(i) for i in range(3)}
+        _,report=self.build({**code,'need':'additional_axes','axis_count':3},source_type='column',features=axes)
+        self.assertEqual(len(report['code_chart_reasons']['key']['source_paths']),3)
+        with self.assertRaisesRegex(ValueError,'review_captured_additional_axes'):
+            self.build({**code,'need':'additional_axes','axis_count':2},source_type='column',features=axes)
 
     def test_operator_create_checks_the_actual_body_and_bound_types(self):
         request = {'need':'specialized_scatter','native_sufficient':False,'native_capability':'Native scatter',

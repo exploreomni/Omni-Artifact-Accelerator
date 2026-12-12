@@ -137,6 +137,47 @@ class InventoryTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'external_presentation'):
                 adapter._raw_chart_guard(payload,self.state)
 
+    def test_uncompiled_looker_dashboard_cannot_substitute_custom_or_move_unclaimed_markdown(self):
+        adapter = object.__new__(N.NativeAdapter)
+        adapter.target = N.TargetConfig(self.target['origin'], 'testing', 'doc', 'draft', 'model', 'viewer', None)
+        adapter.root = self.root
+        requirements = {'source_files': [{}, {'path': 'inventory.json'}]}
+        R.P.write_json(self.root / 'inventory.json', {'source': {'platform': 'looker'}})
+        original = copy.deepcopy(self.state)
+        for renderer in ('markdown', 'vegalite', 'omni-custom-vis'):
+            with self.subTest(renderer=renderer):
+                tile = {'type': 'query', 'query': {'fields': ['sales']},
+                        'visConfig': {'visConfig': {'visType': renderer, 'config': {}}}}
+                with self.assertRaisesRegex(ValueError, 'compile-visual'):
+                    adapter._raw_chart_guard({'queryPresentations': {'data': {'3': tile}}},
+                                             self.state, requirements=requirements)
+        self.assertEqual(self.state, original)
+        markdown = {'type': 'query', 'query': {'fields': ['sales']},
+                    'visConfig': {'visConfig': {'visType': 'markdown', 'config': {}}}}
+        self.state['queryPresentations']['data']['1'] = markdown
+        self.assertEqual(I.drift(self.state, preserve_markdown=True)['protected'], {'1': 'unverified'})
+        with self.assertRaisesRegex(ValueError, 'external_presentation_layout'):
+            adapter._raw_chart_guard({'containers': []}, self.state, requirements=requirements)
+        adapter._raw_chart_guard({'description': 'Description only'}, self.state, requirements=requirements)
+        R.P.write_json(self.root / 'inventory.json', {'source': {'platform': 'tableau'}}, replace=True)
+        adapter._raw_chart_guard({'queryPresentations': {'data': {'3': markdown}}},
+                                 self.state, requirements=requirements)
+
+    def test_markdown_kpi_on_first_enrollment_is_preserved_but_native_numbers_can_be_compiled(self):
+        data = self.state['queryPresentations']['data']
+        data['1']['visConfig'] = {'chartType': 'kpi', 'visConfig': {'visType': 'omni-kpi',
+            'markdownConfig': [{'type': 'markdown', 'config': {'markdown': '**Custom label**'}}]}}
+        data['2'] = copy.deepcopy(data['1'])
+        data['2']['visConfig']['visConfig']['markdownConfig'] = [{'type': 'number', 'config': {
+            'field': {'field': {'name': 'calendar_day'}}}}]
+        self.assertEqual(I.drift(self.state, preserve_markdown=True)['protected'], {'1': 'unverified'})
+        with self.assertRaisesRegex(ValueError, 'external_presentation_write'):
+            I.check_writes(self.target, 'r', self.state, {'queryPresentations': {'data': {'1': data['2']}}},
+                           None, preserve_markdown=True)
+        update = {'queryPresentations': {'data': {'2': data['1']}}}
+        with self.assertRaisesRegex(ValueError, 'compile-visual'):
+            N._check_uncompiled_chart_patch(update, self.state, looker_preserve=True)
+
     def test_override_requires_exact_named_authority_at_write(self):
         row = {'query_key':'1', 'approver':'analyst', 'reference':'review', 'tile_sha256':I.digest(self.tile)}
         payload = {'queryPresentations':{'data':{'1':dict(self.tile, visConfig={})}}}

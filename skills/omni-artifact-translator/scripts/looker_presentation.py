@@ -180,7 +180,11 @@ def compile_component(out, query, meta, element, merge, prefix):
     boolean=lambda x:x if type(x) is bool else None
     text=lambda x:x if isinstance(x,str) else None
     if chart or table or kpi:
-        handle('type','CH-1' if chart else 'TB-2' if table else 'KP-1','chart.type',lambda _:kind)
+        rule = 'CH-1' if chart else 'TB-2' if table else 'KP-1'
+        if 'type' in cfg:
+            handle('type',rule,'chart.type',lambda _:kind)
+        elif isinstance(element.get('type'),str):
+            out.emit(out.capture('/element/type',element['type'],[rule]),rule,'chart.type',kind)
     def field_map(values,verify):
         if not isinstance(values,dict) or not all(k in fields and verify(v) for k,v in values.items()):
             return None
@@ -329,7 +333,12 @@ def compile_component(out, query, meta, element, merge, prefix):
         handle('custom_color','KP-3','kpi.color',lambda x:x if css(x) else None)
         handle('conditional_formatting','KP-3','kpi.conditional_colors',lambda x:x if isinstance(x,list) and all(isinstance(r,dict) for r in x) else None)
         handle('font_size','KP-4','kpi.source_font_size',lambda x:x if type(x) in (int,float) and x>0 else None)
-        handle('comparison_type','KP-2','kpi.comparison',lambda x:x if x in ('value','progress','progress_percentage') else None)
+        if cfg.get('show_comparison') is False and 'show_comparison' not in conflicts:
+            handles.update({'comparison_type','show_comparison'})
+            out.note(paths['show_comparison']+paths.get('comparison_type',[]),'KP-2',
+                     'The source explicitly hides its comparison.',disposition='honored')
+        else:
+            handle('comparison_type','KP-2','kpi.comparison',lambda x:x if x in ('value','progress','progress_percentage') else None)
     handle('value_format','FM-1','tile.number_format',text)
     handle('value_format_name','FM-1','tile.named_number_format',text)
     handle('series_value_format','FM-1','field.number_formats',lambda x:field_map(x,lambda v:isinstance(v,str)))
@@ -423,6 +432,12 @@ def presentation(dash, element, components, *, merge=None, merged=False, source_
     out.binding=None
     if not components:
         compile_component(out,{},None,element,merge,'/content')
+        if isinstance(element.get('type'),str):
+            kind = element['type']
+            source = out.capture('/element/type',kind)
+            if kind in ('text','text_tile','rich_text','markdown','note','image','button'):
+                out.note(source,'TX-3','The source identifies an inline content tile. Verify its native placement and content.',
+                         disposition='honored')
     if merged:
         sp=out.capture('/merge/definition',merge if merge is not None else {},['LY-2'])
         out.handoff(sp,'LY-2','Keep one displayed result. Bind primary query, join keys, grain and unmatched rows; verify totals and restricted-user behavior.')

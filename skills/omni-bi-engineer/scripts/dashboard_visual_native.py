@@ -33,6 +33,199 @@ def write_shape(tile):
     return tile
 
 
+NATIVE_FAMILIES = {**{k: ('basic', shape[0]) for k, shape in CARTESIAN.items()},
+                   'table': ('omni-table','table'), 'grid': ('omni-table','table'),
+                   'single_value': ('omni-kpi','kpi'), 'pie': ('basic','pie'), 'donut': ('basic','pie')}
+TEXT_TYPES = {'text','text_tile','rich_text','markdown','note','image','button'}
+STACK_SUFFIX = {'group':'Grouped', 'stack':'Stacked', 'stack_percentage':'StackedPercentage','overlay':''}
+
+
+def source_binding_id(presentation, binding):
+    ids = {op['binding_id'] for op in presentation['operations'] if op.get('binding_id') is not None}
+    for row in presentation.get('settings', []):
+        parts = row['path'].split('/')
+        if len(parts)>3 and parts[1]=='components':
+            ids.add(parts[2].replace('~1','/').replace('~0','~'))
+    selected = binding.get('binding_id')
+    if selected is None:
+        check(len(ids)<=1,'choose_the_displayed_source_binding_for_merged_results')
+        return next(iter(ids), None)
+    check(not ids or selected in ids,'source_renderer_binding_not_found')
+    return selected
+
+
+def source_renderer_inputs(presentation, binding):
+    selected = source_binding_id(presentation,binding)
+    operations = [op for op in presentation['operations'] if op.get('binding_id') in (None,selected)
+                  and all(op.get(k,binding.get(k))==binding.get(k) for k in ('layout_id','placement_id'))]
+    settings = {}
+    element_types = []
+    rich_text = False
+    for row in presentation.get('settings',[]):
+        path = row['path']
+        parts = path.split('/')
+        if len(parts)>2 and parts[1]=='components' and parts[2].replace('~1','/').replace('~0','~')!=selected:
+            continue
+        if row.get('effective') is False:
+            continue
+        if path == '/element/type':
+            element_types.append(row['value'])
+        if re.match(r'^/element/(?:rich_content(?:_json)?|body_text(?:_as_html)?|text)(?:/|$)',path):
+            rich_text = True
+        match = re.fullmatch(r'/(?:components/[^/]+|content)/(?:query|merge|result_maker|element)/vis_config/(.+)',path)
+        if not match:
+            continue
+        suffix = match[1]
+        if row.get('reason','').startswith('Conflicting source layers'):
+            if suffix == 'type':
+                raise ValueError('dashboard_visual.conflicting_source_renderer_evidence')
+            continue
+        if suffix in settings and settings[suffix][0] != row['value']:
+            raise ValueError('dashboard_visual.conflicting_source_renderer_evidence')
+        settings[suffix] = (row['value'],path)
+    chart_ops = [op for op in operations if op['property']=='chart.type' and op['scope']=='presentation']
+    types = [op['value'] for op in chart_ops]
+    paths = [p for op in chart_ops for p in op.get('source_paths',[])]
+    if 'type' in settings:
+        types.append(settings['type'][0])
+        paths.append(settings['type'][1])
+    if not types:
+        types.extend(t for t in element_types if t not in ('vis','visualization','look'))
+        if types:
+            paths.append('/element/type')
+    check(all(isinstance(t,str) and t.strip() for t in types),'invalid_source_renderer_type')
+    normalized = {t.removeprefix('looker_') for t in types}
+    check(len(normalized)<=1,'conflicting_source_renderer_evidence')
+    kind = next(iter(normalized),None)
+    if binding.get('query_key') is None:
+        check((kind in TEXT_TYPES or kind is None and rich_text) and selected is None and not binding.get('code_chart'),
+              'bind_query_presentation_or_supply_source_text_evidence')
+        return None, paths, operations, settings
+    check(kind and kind not in TEXT_TYPES,'capture_source_visualization_type_and_bind_the_query')
+    return kind, sorted(set(paths)), operations, settings
+
+
+def exception_evidence(need, source, settings, code):
+    """Positive evidence is bounded to the selected source component's captured effective configuration."""
+    if need == 'gauge' and source == 'gauge' and settings.get('type'):
+        return [settings['type'][1]]
+    if need == 'progress' and source == 'progress' and settings.get('type'):
+        return [p for key,(v,p) in settings.items() if re.fullmatch(r'thresholds/\d+/value',key) and type(v) in (float,int)]
+    if need == 'additional_axes' and source in set(CARTESIAN) | {'combo'}:
+        axes = {}
+        series = set()
+        paths = []
+        for key, (value,path) in settings.items():
+            match = re.fullmatch(r'y_axes/(\d+)/series/\d+/id',key)
+            if match and isinstance(value,str) and value:
+                if value in series:
+                    return []
+                series.add(value)
+                axes[match[1]] = True
+                paths.append(path)
+        if len(axes)>2 and code.get('axis_count')==len(axes):
+            return sorted(paths)
+    if need == 'stacked_panes' and source in CARTESIAN:
+        return [p for k,(v,p) in settings.items() if k=='trellis' and v in ('row','column','wrap')]
+    if need == 'specialized_scatter' and source == 'scatter':
+        return [p for k,(v,p) in settings.items() if re.fullmatch(r'trend_lines/\d+/regression_type',k)
+                and v in ('linear','exponential','logarithmic','power','polynomial','moving_average')]
+    return []
+
+
+def renderer_decision(presentation, binding):
+    source, paths, ops, settings = source_renderer_inputs(presentation,binding)
+    if source is None:
+        return None
+    code = binding.get('code_chart')
+    check(code is None or isinstance(code,dict),'invalid_custom_renderer_binding')
+    decision = {'source_type':source,'source_paths':paths,'custom_exception':None}
+    if code and code.get('native_sufficient') is False:
+        evidence = exception_evidence(code.get('need'),source,settings,code)
+        if evidence:
+            selected = CHART_RULES.select_chart(source,code)
+            check(selected and code.get('renderer') in CHART_RULES.RENDERERS and
+                  isinstance(code.get('chart_type'),str) and code['chart_type'],'qualified_custom_renderer_required')
+            return {**decision,'custom_exception':{**selected,'source_paths':evidence},
+                    'renderer':code['renderer'],'chart_type':code['chart_type']}
+    if source in CARTESIAN:
+        axes = {key.split('/')[1] for key,(v,_) in settings.items()
+                if re.fullmatch(r'y_axes/\d+/series/\d+/id',key) and isinstance(v,str) and v}
+        check(len(axes)<=2,'review_captured_additional_axes_and_bind_a_qualified_renderer')
+        check(not exception_evidence('stacked_panes',source,settings,{}),
+              'review_captured_trellis_panes_and_bind_a_qualified_renderer')
+    check(source in NATIVE_FAMILIES,'qualify_native_renderer_or_supply_captured_custom_feature_for_'+source)
+    renderer, chart = NATIVE_FAMILIES[source]
+    stack_ops = [op['value'] for op in ops if op['property']=='chart.stacking']
+    if stack_ops and source in ('area','column','bar'):
+        check(len(set(stack_ops))==1 and stack_ops[0] in STACK_SUFFIX,'unresolved_source_stack_mode')
+        chart += STACK_SUFFIX[stack_ops[0]]
+    for op in ops:
+        if source=='single_value' and op['property']=='kpi.comparison':
+            decision['comparison_section'] = 'comparison' if op['value']=='value' else 'progress'
+        elif source in ('pie','donut') and op['property']=='chart.inner_radius':
+            decision['pastry'] = 'pie' if op['value']==0 else 'donut'
+    return {**decision,'renderer':renderer,'chart_type':chart}
+
+
+def renderer_matches(decision, tile):
+    """Check the stored renderer and data-bearing mark/sections, accepting v2 GET or PATCH envelopes."""
+    if not decision or not isinstance(tile,dict) or tile.get('type')!='query':
+        return False
+    vis = tile.get('visConfig')
+    if not isinstance(vis,dict) or vis.get('chartType')!=decision['chart_type']:
+        return False
+    inner = vis.get('visConfig')
+    if not isinstance(inner,dict) or inner.get('visType')!=decision['renderer']:
+        return False
+    cfg = inner.get('config',inner)
+    if not isinstance(cfg,dict) or 'config' in inner and set(inner)-{'config','visType'}:
+        return False
+    if decision['custom_exception']:
+        return bool(cfg)
+    kind = decision['source_type']
+    query = tile.get('query')
+    fields = query.get('fields') if isinstance(query,dict) else None
+    if not isinstance(fields,list) or not fields:
+        return False
+    if kind in ('grid','table'):
+        return not cfg.get('markdownConfig') and not cfg.get('configType')
+    if kind == 'single_value':
+        sections = cfg.get('markdownConfig')
+        if not isinstance(sections,list) or not all(isinstance(s,dict) and s.get('type') in ('number','comparison','progress') for s in sections):
+            return False
+        numbers = [s for s in sections if s['type']=='number']
+        if len(numbers)!=1 or (decision.get('comparison_section') and
+                sum(s['type']==decision['comparison_section'] for s in sections)!=1):
+            return False
+        for section in sections:
+            params = section.get('config')
+            if not isinstance(params,dict):
+                return False
+            roles = ('field',) if section['type']=='number' else ('field','comparison')
+            for role in roles:
+                val = params.get(role)
+                if not isinstance(val,dict) or not isinstance(val.get('field'),dict) or val['field'].get('name') not in fields:
+                    return False
+        return True
+    if kind in CARTESIAN:
+        _, mark, dep = CARTESIAN[kind]
+        other = 'y' if dep=='x' else 'x'
+        series = cfg.get('series')
+        return (cfg.get('configType')=='cartesian' and isinstance(cfg.get('mark'),dict)
+                and cfg['mark'].get('type')==mark and cfg.get('_dependentAxis')==dep
+                and bound_field(cfg.get(other), fields) and isinstance(series,list) and bool(series)
+                and all(bound_field(entry,fields) for entry in series))
+    if kind in ('pie','donut'):
+        return (cfg.get('configType')=='polar' and cfg.get('pastry')==decision.get('pastry',kind) and
+                bound_field(cfg.get('theta'),fields) and bound_field(cfg.get('color'),fields))
+    return False
+
+
+def bound_field(channel, fields):
+    return isinstance(channel,dict) and isinstance(channel.get('field'),dict) and channel['field'].get('name') in fields
+
+
 def visual_kind(source_type, binding, fields, tile):
     kind = str(source_type).removeprefix('looker_')
     # Explicit roles are required when the field list alone cannot establish the intended encoding.
@@ -54,7 +247,7 @@ def visual_kind(source_type, binding, fields, tile):
         chart, renderer = 'kpi', 'omni-kpi'
         info = {'markdownConfig': [{'type':'number', 'id':'value', 'config':{'field':
             {'row':'_first', 'field':{'name':series[0],'pivotMap':{}},'label':{'value':''}}}}]}
-    elif kind in ('pie','donut') and len(series) == 1 and category in fields:
+    elif kind in ('pie','donut') and len(series) == 1 and category in fields and category not in series:
         chart, renderer = 'pie', 'basic'
         info = {'configType':'polar','theta':{'field':{'name':series[0]}},
                 'color':{'field':{'name':category}},'pastry':'donut' if kind=='donut' else 'pie'}
@@ -72,9 +265,27 @@ def visual_kind(source_type, binding, fields, tile):
             info['series'] = [{**s, **old_series.get(s['field']['name'], {})} for s in info['series']]
         info = {**current, **{k: v for k,v in info.items() if k not in current or k=='series'}}
         if kind in CARTESIAN:
-            info['_dependentAxis'] = dep
+            info.update(configType='cartesian', _dependentAxis=dep)
+            info['mark'] = {**info['mark'], 'type':mark}
             scale = info[other]
             scale['field'] = {**scale.get('field',{}), 'name':category}
+        elif kind in ('pie','donut'):
+            info.update(configType='polar',pastry=kind)
+            for role,name in (('theta',series[0]),('color',category)):
+                channel = info.get(role) or {}
+                info[role] = {**channel,'field':{**channel.get('field',{}),'name':name}}
+    if kind == 'single_value':
+        sections = info['markdownConfig']
+        # Retain the formatting on an existing native number. A markdown replica cannot supply its data binding.
+        number = next((s for s in sections if isinstance(s,dict) and s.get('type')=='number'),None) if isinstance(sections,list) else None
+        wanted = {'row':'_first','field':{'name':series[0],'pivotMap':{}},'label':{'value':''}}
+        if number is None:
+            number = {'id':'value','type':'number','config':{'field':wanted}}
+        else:
+            old_ref = number.get('config',{}).get('field')
+            ref = old_ref if isinstance(old_ref,dict) and old_ref.get('field',{}).get('name')==series[0] else wanted
+            number = {**number,'config':{**number.get('config',{}),'field':ref}}
+        info['markdownConfig'] = [number]
     auto = binding.get('automatic_vis', kind in CARTESIAN)
     check(type(auto) is bool, 'automatic_vis_boolean_required')
     if auto and info.get('configType')=='cartesian':
@@ -418,7 +629,7 @@ def compile_visual(fidelity, bindings, ownership, state, nodes, *, protected_que
         crosswalk[key] = b
     check(bool(crosswalk),'empty_placements')
     updates, notes, semantic, seen, target_nodes = {}, [], [], set(), set()
-    generated, code_reasons = {}, {}
+    generated, code_reasons, decisions = {}, {}, []
     containers = copy.deepcopy(state.get('containers',[]))
     container_nodes = nodes(containers)
     for asset in fidelity['assets']:
@@ -447,18 +658,17 @@ def compile_visual(fidelity, bindings, ownership, state, nodes, *, protected_que
                 check(old_tile.get('type')=='query','structured_tile_required')
                 tile = write_shape(old_tile)
             # Multiple result queries retain separate evidence. The effective displayed query must be explicit.
-            ids={op['binding_id'] for op in presentation['operations'] if op.get('binding_id') is not None}
-            if len(ids)==1 and 'binding_id' not in binding:
-                binding={**binding,'binding_id':next(iter(ids))}
-            case = next((c for c in asset.get('cases',[]) if c.get('binding_id') == binding.get('binding_id')), {})
+            decision = renderer_decision(presentation,binding)
+            if decision is not None:
+                decisions.append({'placement':list(source),'query_key':query_key,**decision})
+            component = source_binding_id(presentation,binding)
+            binding = {**binding,'binding_id':component}
+            case = next((c for c in asset.get('cases',[]) if c.get('binding_id') == component), {})
             code = binding.get('code_chart')
-            selected = None
-            if code is not None:
-                check(isinstance(code,dict) and tile is not None,'code_chart_binding_required')
-                types = [op['value'] for op in presentation['operations'] if op['property']=='chart.type'
-                         and op.get('binding_id') in (None, binding.get('binding_id'))]
-                check(len(types)==1 and isinstance(types[0],str),'code_chart_source_type_required')
-                selected = CHART_RULES.select_chart(types[0], code)
+            selected = decision and decision['custom_exception']
+            if decision and not selected:
+                check(visual_kind(decision['source_type'],binding,tile['query']['fields'],tile),
+                      'native_chart_requires_reviewed_series_fields_and_category_field_for_'+decision['source_type'])
             if selected:
                 columns = {entry['target']:entry['type'] for entry in case.get('columns', [])}
                 if 'model_fields' in binding:
@@ -507,12 +717,11 @@ def compile_visual(fidelity, bindings, ownership, state, nodes, *, protected_que
                 value = op.get('value')
                 if op['scope'] == 'container':
                     applied = change_container(node,op['property'],value,binding,ownership['container_keys'])
+                elif op['property']=='chart.type' and op['scope']=='presentation':
+                    applied = bool(decision)
                 elif selected and op['scope']=='presentation':
-                    if op['property']=='chart.type':
-                        applied = True
-                    else:
-                        notes.append({**entry,'result':'requires_review','reason':'Verify this setting in the custom renderer.'})
-                        continue
+                    notes.append({**entry,'result':'requires_review','reason':'Verify this setting in the custom renderer.'})
+                    continue
                 elif tile is not None and op['scope']=='presentation':
                     if not native_fields_match(op,tile['query']['fields'],case):
                         notes.append({**entry,'result':'requires_review','reason':'Source field or pivot identity is unresolved in this saved query.'})
@@ -522,12 +731,15 @@ def compile_visual(fidelity, bindings, ownership, state, nodes, *, protected_que
                     if not applied:
                         attempt = copy.deepcopy(tile)
                         applied = observed_option(attempt,op,binding,state,ownership['query_keys'])
+                    if op['property']=='kpi.comparison' and value in ('progress','progress_percentage','value'):
+                        check(applied,'native_kpi_comparison_requires_a_distinct_reviewed_comparison_field')
                     if applied:
                         tile = attempt
                 else:
                     applied = False
                 notes.append({**entry,'result':'compiled' if applied else 'requires_review'})
             if tile is not None:
+                check(renderer_matches(decision,tile),'native_renderer_or_source_binding_mismatch_for_'+decision['source_type'])
                 if query_key in updates:
                     check(updates[query_key]==tile,'shared_query_conflicting_placement_styles')
                 updates[query_key] = tile
@@ -557,7 +769,7 @@ def compile_visual(fidelity, bindings, ownership, state, nodes, *, protected_que
     if containers != state.get('containers',[]):
         payload['containers'] = containers
     return payload, {'profile':PROFILE, 'operations':notes,'requires_semantic_or_behavioral_review':semantic,
-                     'native_render_verified':False, 'generated_custom_keys':sorted(generated), 'code_chart_reasons':code_reasons}
+                     'native_render_verified':False, 'generated_custom_keys':sorted(generated), 'code_chart_reasons':code_reasons,'renderer_decisions':decisions}
 
 
 def protected_containers(value, owned, keys):

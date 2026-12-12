@@ -108,8 +108,12 @@ def build_input(root, build, name):
 
 
 def reviewed_bindings(build, review_spec):
-    return all(review_spec[key] == {k:build['pins'][key][k] for k in ('path', 'sha256')}
-               for key in ('bindings', 'fidelity'))
+    for key in ('bindings', 'fidelity'):
+        pin = build['pins'][key]
+        identity = {field: pin[field] for field in ('path', 'sha256')}
+        if review_spec[key] != identity and review_spec[key] != pin:
+            return False
+    return True
 
 
 def registry(root):
@@ -200,7 +204,8 @@ def plan(root, spec, limit=16):
         revision = live['target']['revision']
         old_parts = (old or {}).get('builder_parts', {})
         helper_changed = bool(old_parts) and old_parts.get('custom_charts') != parts['custom_charts']
-        delta = CHARTS.drift(live['state'], old)
+        preserve_markdown = asset['source']['platform'] == 'looker'
+        delta = CHARTS.drift(live['state'], old, preserve_markdown=preserve_markdown)
         helper_stale = sorted(k for k,tile in (old or {}).get('tiles', {}).items() if
                               tile['origin'] == 'generated' and k not in delta['protected'] and
                               k not in delta['deleted'] and (helper_changed or
@@ -212,7 +217,8 @@ def plan(root, spec, limit=16):
         elif any(live['target'].get(k) != target[k] for k in TARGET):
             action = 'owner_review'
         elif old and (old['revision'] != revision or old['document_sha256'] != state_hash):
-            action = 'rebase_reviewed_tiles' if CHARTS.isolated_tile_drift(old, live['state']) else 'target_drift'
+            isolated = CHARTS.isolated_tile_drift(old, live['state'], preserve_markdown=preserve_markdown)
+            action = 'rebase_reviewed_tiles' if isolated else 'target_drift'
         elif not old:
             action = 'qualify_legacy_build'
         elif old['capture_sha256'] != asset['capture']['sha256']:
@@ -322,10 +328,13 @@ def record(root, spec, delivery):
         P.need(not any(k != key and (v['target']['origin'], v['target']['document_id']) ==
                        (target['origin'], target['document_id']) for k, v in records.items()),
                'target_already_registered')
+        preserve_markdown = asset['source']['platform'] == 'looker'
         if previous:
             P.need(previous['target'] == target and ((previous['revision'] == before['target']['revision']
-                   and previous['document_sha256'] == before_hash) or CHARTS.isolated_tile_drift(previous, before['state'])), 'dashboard_baseline_changed')
-        CHARTS.check_writes(target, before['target']['revision'], before['state'], payload, previous, approvals)
+                   and previous['document_sha256'] == before_hash) or CHARTS.isolated_tile_drift(
+                       previous, before['state'], preserve_markdown=preserve_markdown)), 'dashboard_baseline_changed')
+        CHARTS.check_writes(target, before['target']['revision'], before['state'], payload, previous, approvals,
+                            preserve_markdown=preserve_markdown)
         stamp['builder_parts'] = builder_parts()
         stamp['structure_sha256'] = CHARTS.structural_digest(readback['state'])
         stamp['tiles'] = CHARTS.publication_tiles(readback['state'], previous,

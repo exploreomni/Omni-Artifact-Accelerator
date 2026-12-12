@@ -11,6 +11,8 @@ For an OAA-authored or standalone reused Topic, apply [semantic access verificat
 
 For a preserved Looker dashboard, compare every scoped placement at both review widths, exercise applicable controls and reconcile the saved queries against the exact target revision. Attach the [render review](../omni-artifact-accelerator/references/dashboard-visual-parity.md) to the existing migration QA evidence.
 
+Check the saved Omni renderer against each source KPI and chart, even when the figures and screenshots match. Record the source feature that requires any new custom renderer. Identify an existing analyst exception from the preserved tile and placement in the pre-build snapshot and frozen build receipt.
+
 For [candidate release](../omni-artifact-accelerator/references/app-release.md),
 verify actual task fit and visible data consumers across later pages, error/denied
 states and refresh cycles. Keep rendered captures separate from exercised actions.

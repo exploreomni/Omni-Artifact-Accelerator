@@ -154,7 +154,7 @@ CASES = {
 }
 # Journal integration cases revalidate retained source and candidate evidence.
 # Keep them bounded without turning a larger valid fixture into a false failure.
-CASE_TIMEOUTS = {name: 120 for name in ('workflow', 'product-intent', 'stage-gates', 'dashboard-visual-native',
+CASE_TIMEOUTS = {name: 120 for name in ('workflow', 'product-intent', 'stage-gates', 'dashboard-visual-native', 'custom-chart-render',
     'stage-gate-integration', 'conversation-choice', 'native-stage-gates', 'native-create', 'native-readback',
     'experience-enforcement', 'data-refresh', 'periscope-integration', 'metabase-integration', 'webfocus-integration', 'thoughtspot-integration', 'qlik-integration', 'microstrategy-integration', 'cognos-integration', 'businessobjects-integration', 'report-native', 'report-source-integration')}
 # The three-route native authorization suite repeats complete source-bound

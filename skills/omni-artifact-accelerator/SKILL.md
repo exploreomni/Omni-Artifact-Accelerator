@@ -11,6 +11,8 @@ For batch migrations, run the [migration preflight and sign-off workflow](refere
 
 For [one-for-one dashboards](references/work-intent.md#one-for-one-dashboards), rebuild the checklist from the latest requested IDs. The design handoff maps the confirmed source to target bindings. Prepare one local candidate per selected dashboard while resolving its native draft destination.
 
+For Looker dashboard migrations that preserve the source, build ordinary KPIs and charts with the matching editable native Omni visual. Use the [dashboard render review](references/dashboard-visual-parity.md) to verify each saved renderer, document justified custom exceptions, and protect existing analyst edits.
+
 Use the [Windows preview entry](references/engagement-entry.md#windows-preview) when running under native Windows Python. Other platforms use their existing entry.
 
 Before the first native action, follow [Omni connection setup](references/omni-cli-setup.md). Honor an existing route choice. Otherwise discover the host’s Omni MCP tools for the next operation, then check for an existing Omni CLI if needed. Either connection can be sufficient. When neither is available, offer MCP setup, permission-based CLI installation or offline work.

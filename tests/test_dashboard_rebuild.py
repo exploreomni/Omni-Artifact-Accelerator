@@ -17,6 +17,17 @@ loader.loader.exec_module(R)
 
 
 class RebuildTests(unittest.TestCase):
+    def test_reviewed_renderer_inputs_accept_optional_matching_byte_counts(self):
+        pins = {key: {'path': key + '.json', 'sha256': 'a' * 64, 'bytes': 40}
+                for key in ('bindings', 'fidelity')}
+        spec = copy.deepcopy(pins)
+        spec['bindings'].pop('bytes')
+        self.assertTrue(R.reviewed_bindings({'pins': pins}, spec))
+        spec['fidelity']['bytes'] += 1
+        self.assertFalse(R.reviewed_bindings({'pins': pins}, spec))
+        spec['fidelity'] = dict(pins['fidelity'], path='another.json')
+        self.assertFalse(R.reviewed_bindings({'pins': pins}, spec))
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)

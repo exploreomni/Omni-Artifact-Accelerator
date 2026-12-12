@@ -430,12 +430,13 @@ def _compile_visual(root, target, inspection, fidelity_path, bindings_path, owne
     validate_ownership(ownership)
     tools = _rebuild_tools()
     previous = tools.prior_target(root, dest)
-    protected = tools.CHARTS.drift(inspection["state"], previous)['protected']
+    protected = tools.CHARTS.drift(inspection["state"], previous, preserve_markdown=True)['protected']
     overrides = bindings.get("tile_overrides", [])
     approved = tools.CHARTS.allowed_overrides(dest, bindings["revision"], inspection["state"], protected, overrides)
     payload, report = VISUAL.compile_visual(fidelity, bindings, ownership, inspection["state"], _container_nodes,
                                             protected_query_keys=protected.keys() - approved)
-    tools.CHARTS.check_writes(dest, bindings["revision"], inspection["state"], payload, previous, overrides)
+    tools.CHARTS.check_writes(dest, bindings["revision"], inspection["state"], payload, previous, overrides,
+                             preserve_markdown=True)
     if payload:
         expected_state(inspection["state"], payload, ownership)
     return payload, {"schema_version":"dashboard-native-build.v1", "builder_sha256":_visual_builder_pin(),
@@ -444,7 +445,7 @@ def _compile_visual(root, target, inspection, fidelity_path, bindings_path, owne
                      "snapshot_sha256":inspection["snapshot_sha256"], "report":report, "pins":pins}
 
 
-def _check_uncompiled_chart_patch(payload, state, previous=None, chart_bindings=None):
+def _check_uncompiled_chart_patch(payload, state, previous=None, chart_bindings=None, *, looker_preserve=False):
     """Recheck typed code candidates and preserve any external presentations from the last inventory."""
     updates = payload.get('queryPresentations', {}).get('data', {})
     inventory = _rebuild_tools().CHARTS
@@ -455,6 +456,10 @@ def _check_uncompiled_chart_patch(payload, state, previous=None, chart_bindings=
         before = inventory.presentation(original)[0] if isinstance(original, dict) else None
         after = inventory.presentation(update)[0] if isinstance(update, dict) else None
         changed = digest(update) != digest(original)
+        if looker_preserve and changed and isinstance(update, dict) and (
+                after in inventory.CODE or inventory.markdown_presentation(update)):
+            raise NativeError('Use compile-visual with the source Looker placement before substituting a custom '
+                              'renderer in a preserve-mode dashboard')
         if changed and after in inventory.CODE and chart_bindings is not None:
             if key not in originals and key in (previous or {}).get('tiles', {}):
                 raise NativeError('A removed presentation requires a reviewed reconciliation before recreating it')
@@ -462,7 +467,7 @@ def _check_uncompiled_chart_patch(payload, state, previous=None, chart_bindings=
         elif (before in inventory.CODE or after in inventory.CODE) and changed:
             raise NativeError('Custom chart edits require the reviewed visual compiler or scoped repair workflow')
     inventory.check_writes((previous or {}).get('target', {}), (previous or {}).get('revision'),
-                           state, payload, previous)
+                           state, payload, previous, preserve_markdown=looker_preserve)
     if chart_bindings is not None:
         result = inventory.rules().validate_dashboard_candidate({'queryPresentations':{'data':proposed}},chart_bindings)
         if result['status'] == 'blocked':
@@ -927,16 +932,25 @@ class NativeAdapter:
                                "semantic_snapshot": snapshot, "checked_at": now()}
         return result
 
-    def _raw_chart_guard(self, payload, state, live=False, chart_bindings=None):
+    def _raw_chart_guard(self, payload, state, live=False, chart_bindings=None, requirements=None):
         tools = _rebuild_tools()
+        looker_preserve = False
+        if requirements:
+            _, project = WORKFLOW.ap.load_project(self.root)
+            if (project['mode'] == 'migration' and project.get('migration_treatment') == 'preserve'
+                    and 'dashboard' in project['surfaces']):
+                inventory = WORKFLOW.load(self.root, requirements['source_files'][1]['path'])
+                looker_preserve = inventory.get('source', {}).get('platform') == 'looker'
         for previous in tools.registry(self.root).values():
             target = previous['target']
             if target['origin'] == self.target.base_url and target['document_id'] == self.target.document_id:
-                report = _check_uncompiled_chart_patch(payload,state,previous,chart_bindings)
+                report = _check_uncompiled_chart_patch(payload,state,previous,chart_bindings,
+                                                       looker_preserve=looker_preserve)
                 if live and previous.get('tiles'):
                     self._visual_destination(previous)
                 return report
-        return _check_uncompiled_chart_patch(payload,state,chart_bindings=chart_bindings)
+        return _check_uncompiled_chart_patch(payload,state,chart_bindings=chart_bindings,
+                                            looker_preserve=looker_preserve)
 
     def chart_inventory(self, folders, output, types_path=None):
         """Read the chosen published folders using this profile. Persist a private inventory locally."""
@@ -1072,7 +1086,7 @@ class NativeAdapter:
                 if proof['candidate_sha256'] != engagement['candidate_sha256']:
                     raise NativeError('Chart bindings and payload must belong to the same frozen candidate')
         if not visual_build:
-            checked = self._raw_chart_guard(payload,before['state'],live=True,
+            checked = self._raw_chart_guard(payload,before['state'],live=True,requirements=requirements,
                                             chart_bindings=chart_map if chart_bindings else None)
             if chart_bindings and self._pin(chart_bindings) != pins['chart_bindings']:
                 raise NativeError('Chart bindings changed during preparation')
@@ -1127,6 +1141,7 @@ class NativeAdapter:
                 raise NativeError('The model field source for a custom chart changed; prepare again')
             if not candidate.get("visual_build"):
                 checked = self._raw_chart_guard(candidate["payload"], candidate["before"]["state"],
+                                                requirements=candidate["visual_requirements"],
                                                 chart_bindings=self._read(chart_pin['path']) if chart_pin else None)
                 if checked != candidate.get('chart_validation'):
                     raise NativeError('Chart checks differ from the prepared candidate')
@@ -1225,6 +1240,7 @@ class NativeAdapter:
             if not candidate.get('visual_build'):
                 chart_pin = pins.get('chart_bindings')
                 checked = self._raw_chart_guard(candidate['payload'], current['state'], live=True,
+                    requirements=candidate["visual_requirements"],
                     chart_bindings=self._read(chart_pin['path']) if chart_pin else None)
                 if checked != candidate.get('chart_validation') or chart_pin and self._pin(chart_pin['path']) != chart_pin:
                     raise NativeError('Chart bindings changed before the write')

@@ -28,6 +28,7 @@ P = _load("dashboard_render_project", HERE / "analyst_project.py")
 IMAGE = _load("dashboard_render_structure", HERE / "experience_contract.py")
 LOOKER = _load("dashboard_render_looker", HERE.parents[1] / "omni-artifact-translator/scripts/looker_parity.py")
 CUSTOM = _load("dashboard_render_custom", HERE / "dashboard_render_custom.py")
+VISUAL = _load("dashboard_render_native", HERE.parents[1] / "omni-bi-engineer/scripts/dashboard_visual_native.py")
 
 
 def chart_api():
@@ -319,7 +320,49 @@ def _container_nodes(containers):
     return nodes
 
 
-def _tiles(fidelity, bindings, capture, readback, scope_ids, blockers):
+def _display_nodes(node):
+    if node.get("as") in {"chart", "table"}:
+        yield node
+    for child in node.get("children") or ():
+        if not isinstance(child, dict):
+            continue
+        metadata = child.get("metadata")
+        if not isinstance(metadata, dict) or not metadata.get("attachedQueryKey"):
+            yield from _display_nodes(child)
+
+
+def _renderer_review(visual, binding, tile, node, protected):
+    """Compare the source-derived decision with the actual saved presentation."""
+    try:
+        decision = VISUAL.renderer_decision(visual, binding)
+    except ValueError as exc:
+        return {"status": "unresolved", "reason": str(exc)}
+    if decision is None and tile is None:
+        return {"status": "source_text"}
+    actual = (tile or {}).get("visConfig")
+    outer = actual if isinstance(actual, dict) else {}
+    inner = outer.get("visConfig", outer)
+    result = {
+        "expected": decision,
+        "saved_renderer": inner.get("visType") if isinstance(inner, dict) else None,
+        "saved_chart_type": outer.get("chartType"),
+    }
+    displays = list(_display_nodes(node))
+    if tile is not None and (node.get("type") == "inline-text" or
+            any(item.get("id") != binding["query_key"] for item in displays)):
+        return {**result, "status": "mismatch", "reason": "placement_displays_different_content"}
+    table_override = (decision is not None and decision["chart_type"] != "table" and
+                      any(item.get("as") == "table" for item in displays))
+    if decision is not None and tile is not None and not table_override and VISUAL.renderer_matches(decision, tile):
+        result["status"] = "matched"
+    elif decision is not None and protected:
+        result["status"] = "preserved_external"
+    else:
+        result["status"] = "mismatch"
+    return result
+
+
+def _tiles(fidelity, bindings, capture, readback, scope_ids, blockers, preserved):
     dashboard_id, capture_hash = fidelity.get("dashboard_id"), fidelity.get("capture_sha256")
     need(text(dashboard_id) and sha(capture_hash), "source_identity_required")
     need(bindings.get("schema_version") == "dashboard-native-bindings.v1" and
@@ -387,8 +430,12 @@ def _tiles(fidelity, bindings, capture, readback, scope_ids, blockers):
                      "wrong_target_query_placement")
             if asset.get("cases") and (native_key is None or presentations[native_key].get("query") is None):
                 blockers.append("source_data_tile_without_saved_query:" + key)
+            renderer = _renderer_review(visual, binding, presentations.get(native_key), node, native_key in preserved)
+            if renderer["status"] in {"mismatch", "unresolved"}:
+                blockers.append(f"source_renderer_{renderer['status']}:{key}:{container_key}")
             tiles[identity] = {"element_id": key, "layout_id": identity[1], "placement_id": identity[2],
                               "native_key": native_key, "container_key": container_key, "settings": settings, "requirements": requirements,
+                              "renderer": renderer,
                               "rebuilt_merge": any(h.get("kind") == "merge_reconciliation"
                                                    for h in asset.get("builder_handoff", []))}
     need(set(tiles) == set(source_placements), "fidelity_placement_scope_mismatch")
@@ -561,6 +608,8 @@ def _check_placement(row, tile, source, target, limits):
     setting_rows = []
     for path, setting in active.items():
         verified = observed.get(path) == "matched" and setting["disposition"] == "honored"
+        if path == "/element/type" and tile["renderer"]["status"] == "source_text":
+            verified = observed.get(path) == "matched"
         # The source adapter cannot certify rendering. Match a previously unresolved
         # supported rule only when the reviewer records both interpretations on the pinned crop.
         proof = row.get("setting_evidence", {}).get(path)
@@ -726,8 +775,8 @@ def collect_custom_hover(root, spec, key, known_row_pin, host):
     return {**observation,"schema_version":"chart-hover.v1","known_row":known_row_pin}
 
 
-def preserved_external_charts(root, evidence, anchors, scope, state):
-    """Derive protected-and-untouched keys from the frozen change and enrolled publication history."""
+def preserved_external_charts(root, evidence, anchors, scope, state, review_spec):
+    """Prove the compiler carried forward an independently observed presentation at its original placements."""
     if anchors is None:
         return set()
     need(isinstance(anchors,dict) and set(anchors) == {"published","build"}, "custom_chart_baseline_required")
@@ -738,32 +787,52 @@ def preserved_external_charts(root, evidence, anchors, scope, state):
     need(before.get("phase") == "published" and all(before.get("target",{}).get(k) == v for k,v in target.items())
          and text(before["target"].get("revision")) and build.get("schema_version") == "dashboard-native-build.v1"
          and build.get("target") == target and build.get("revision") == before["target"]["revision"]
-         and build.get("document_sha256") == digest(before.get("state")), "custom_chart_baseline_mismatch")
+         and build.get("document_sha256") == digest(before.get("state"))
+         and rebuild.reviewed_bindings(build, review_spec), "custom_chart_baseline_mismatch")
     # Freeze binds both compiler provenance and changed presentation keys to the candidate being reviewed.
     rebuild.freeze_check(root,build,anchors["build"],scope["candidate_sha256"])
     payload = evidence.document(build["pins"]["payload"])
     prior = rebuild.prior_target(root,target)
-    if not prior or not prior.get("tiles"):
-        return set()
     originally = before["state"]["queryPresentations"]["data"]
     updates = payload.get("queryPresentations",{}).get("data",{})
-    generated = set(build.get("report",{}).get("generated_custom_keys",[]))
-    protected = rebuild.CHARTS.drift(before["state"],prior)["protected"]
+    report = build.get("report", {})
+    generated = set(report.get("generated_custom_keys", []))
+    # A protected key must have been skipped by the frozen compiler for each scoped placement.
+    skipped = {(tuple(op["placement"]), op["query_key"]) for op in report.get("operations", [])
+               if op.get("result") == "externally_managed_preserved"}
+    bindings = evidence.document(review_spec["bindings"])
+    expected = {}
+    for binding in bindings["placements"]:
+        key = binding["query_key"]
+        if key is not None:
+            expected.setdefault(key, set()).add((_coordinates(binding), key))
+    old_locations = rebuild.CHARTS.placements(before["state"])
+    live_locations = rebuild.CHARTS.placements(state)
+    old_nodes = _container_nodes(before["state"].get("containers", []))
+    live_nodes = _container_nodes(state.get("containers", []))
+    protected = rebuild.CHARTS.drift(before["state"], prior, preserve_markdown=True)["protected"]
     preserved = set()
     for key in protected.keys() - updates.keys() - generated:
-        old = prior["tiles"].get(key)
+        if not expected.get(key) or not expected[key] <= skipped:
+            continue
+        if (not old_locations.get(key) or old_locations[key] != live_locations.get(key)
+                or any(digest(old_nodes[p]) != digest(live_nodes[p]) for p in old_locations[key])):
+            continue
+        old = (prior or {}).get("tiles", {}).get(key)
         intended = originally[key]
         live = state["queryPresentations"]["data"].get(key)
-        if not old or live is None or digest(live) != digest(intended):
+        if live is None or digest(live) != digest(intended):
             continue
         facts = rebuild.CHARTS.entry(live)
-        if facts["vis_type"] not in rebuild.CHARTS.CODE:
+        if (not isinstance(live.get("visConfig"), dict) or not live["visConfig"] or
+                facts["vis_type"] in {"unknown", "query", "linked", "blank"}):
             continue
-        if old["origin"] == "generated" and (facts["marker_verified"] or
+        if old and old["origin"] in {"generated", "reviewed_native"} and (
                 facts["config_sha256"] == old["config_sha256"] and facts["vis_type"] == old["vis_type"]):
             continue
-        # An unverified generator marker cannot confer authorship or excuse the first render.
-        if facts["marker_verified"] and old["origin"] != "external":
+        # First enrollment protects an unclaimed custom tile already observed in the published baseline.
+        # A generated candidate cannot self-enroll via its own marker or a claimed skip.
+        if facts["marker_verified"] and (old or {}).get("origin") != "external":
             continue
         preserved.add(key)
     return preserved
@@ -780,8 +849,9 @@ def review(root, spec):
         blockers = []
         state, presentations = _inventory(evidence, spec, scope)
         capture = _replay(evidence, spec, fidelity)
+        preserved = preserved_external_charts(root, evidence, spec.get("custom_chart_baseline"), scope, state, spec)
         tiles = _tiles(fidelity, evidence.document(spec["bindings"]), capture, state,
-                       spec.get("scope"), blockers)
+                       spec.get("scope"), blockers, preserved)
         case_scope = {**scope, "dashboard_id":fidelity["dashboard_id"], "capture_sha256":fidelity["capture_sha256"],
                       "fidelity_sha256":spec["fidelity"]["sha256"]}
         saved_definitions = {k:digest(v["query"]) for k,v in presentations.items() if v.get("query") is not None}
@@ -799,7 +869,6 @@ def review(root, spec):
         comparisons = _compare(evidence, spec.get("contexts", []), case_scope, tiles, limits, blockers)
         audit = _audit(evidence, spec, scope, presentations, blockers)
         selected_keys = {tile["native_key"] for tile in tiles.values() if tile["native_key"] is not None}
-        preserved = preserved_external_charts(root, evidence, spec.get("custom_chart_baseline"), scope, state)
         charts = CUSTOM.checked(evidence, spec, scope, presentations, selected_keys, chart_api(), blockers,
                                 preserved_external=preserved)
         pins = sorted(evidence.pins.values(), key=lambda p:p["path"])

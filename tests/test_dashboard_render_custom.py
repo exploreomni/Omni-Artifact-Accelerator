@@ -118,7 +118,9 @@ class CustomReview(unittest.TestCase):
         self.spec["qualification"] = b.pin("updated-qualification",q)
         self.assertIn("custom_chart_render_unobserved:1",R.review(self.root,self.spec)["blockers"])
         self.observations()
-        self.assertEqual(R.review(self.root,self.spec)["custom_charts"][0]["offline"],"verified")
+        report = R.review(self.root,self.spec)
+        self.assertEqual(report["custom_charts"][0]["offline"],"verified")
+        self.assertIn("source_renderer_mismatch:sales:cp1", report["blockers"])
 
     def test_stale_config_or_wrong_runtime_holds(self):
         rows = self.observations()
@@ -143,19 +145,31 @@ class CustomReview(unittest.TestCase):
         backend = Mock()
         backend.TARGET, backend.CHARTS = tuple(target),inventory
         backend.prior_target.return_value = prior
+        backend.reviewed_bindings = R._load("ownership_build", HERE / "dashboard_rebuild.py").reviewed_bindings
+        skipped = [{"placement":[p[k] for k in ("element_id","layout_id","placement_id")],
+                    "query_key":"1","result":"externally_managed_preserved"} for p in self.base.placements]
         build = {"schema_version":"dashboard-native-build.v1","target":target,
                  "document_sha256":R.digest(before["state"]),"revision":before["target"]["revision"],
-                 "pins":{"payload":self.base.pin("unrelated-changes",payload)},"report":{"generated_custom_keys":[]}}
+                 "pins":{"payload":self.base.pin("unrelated-changes",payload),
+                         "fidelity":self.spec["fidelity"], "bindings":self.spec["bindings"]},
+                 "report":{"generated_custom_keys":[],"operations":skipped}}
         anchors = {"published":self.base.pin("current-publication",before),"build":self.base.pin("compiled",build)}
         def exemptions(state):
             with patch.object(R,"_load",return_value=backend):
-                return R.preserved_external_charts(self.root,R.Evidence(self.root),anchors,declared,state)
+                return R.preserved_external_charts(self.root,R.Evidence(self.root),anchors,declared,state,self.spec)
         self.assertEqual(exemptions(before["state"]),{"1"})
         backend.freeze_check.assert_called_with(self.root,build,anchors["build"],declared["candidate_sha256"])
         blockers = []
         rows = R.CUSTOM.checked(R.Evidence(self.root),self.spec,declared,{"1":self.tile},{"1"},inventory,blockers,
                                 preserved_external=exemptions(before["state"]))
         self.assertEqual((rows[0]["offline"],blockers),("preserved_external_static_only",[]))
+        # A first enrollment can retain the same unclaimed, unmarked published code tile.
+        backend.prior_target.return_value = None
+        self.assertEqual(exemptions(before["state"]), {"1"})
+        backend.prior_target.return_value = prior
+        prior["tiles"]["1"] = {**inventory.entry(self.tile), "origin":"generated"}
+        self.assertEqual(exemptions(before["state"]), set())
+        prior["tiles"]["1"] = {**inventory.entry(old), "origin":"generated"}
         changed = copy.deepcopy(before["state"])
         changed["queryPresentations"]["data"]["1"]["query"]["limit"] = 1
         self.assertEqual(exemptions(changed),set())
@@ -166,6 +180,72 @@ class CustomReview(unittest.TestCase):
         backend.freeze_check.side_effect = ValueError("unfrozen")
         with self.assertRaisesRegex(ValueError,"unfrozen"):
             exemptions(before["state"])
+
+    def test_frozen_preserved_tile_is_distinguished_from_a_generated_replica(self):
+        stage = module("renderer_ownership_fixture", Path(__file__).with_name("test_native_stage_gate.py"))
+        rebuild = R._load("render_registry", HERE / "dashboard_rebuild.py")
+        configs = (
+            ({"chartType":"markdown", "visConfig":{"visType":"markdown","config":{"markdown":"Analyst note"}}}, False),
+            ({"chartType":"kpi", "visConfig":{"visType":"omni-kpi","config":{
+                "markdownConfig":[{"type":"markdown","config":{"text":"Analyst note"}}]}}}, False),
+            ({"chartType":"table", "visConfig":{"visType":"omni-table","config":{}}}, True),
+        )
+        lifecycle = stage.NativeStageGateTests()
+        self.addCleanup(lifecycle.doCleanups)
+        engagement = lifecycle.fixture("dashboard")
+        base = self.base
+        base.engagement(root=engagement.root)
+        root, spec = base.root, base.spec
+        template = json.loads((root/spec["bindings"]["path"]).read_bytes())
+        owner = {"query_keys":["1"],"container_keys":["cp1","cp2"],"settings":[],"control_ids":[],
+                 "metadata":[],"tab_order":False,"control_order":False}
+        base.pin("owned",owner)
+        artifacts, cases = [], []
+        for i, (config, enrolled) in enumerate(configs):
+            name = f"preserve-{i}"
+            target = {**base.scope["target"], "document_id":name}
+            dest = {k:v for k,v in target.items() if k != "revision"}
+            state = copy.deepcopy(base.readback["state"])
+            tile = state["queryPresentations"]["data"]["1"]
+            if enrolled:
+                old_tile = {**rebuild.CHARTS.entry(tile), "origin":"reviewed_native"}
+                base.pin(rebuild.STATE, {"schema_version":"dashboard-build-index.v1",
+                                         "assets":{"prior":{"target":dest,"tiles":{"1":old_tile}}}})
+            tile["visConfig"] = config
+            before = base.pin(name+"-before", {**base.readback,"target":target,"state":state})
+            bindings = {**template,"target":dest,"revision":target["revision"],"document_sha256":R.digest(state)}
+            binding_pin = base.pin(name+"-bindings", bindings)
+            native_target = stage.native.TargetConfig(dest["origin"],"profile",name,"draft","model",dest["owner_id"],None)
+            inspection = {"target":stage.native.asdict(native_target),"state":state}
+            inspection["snapshot_sha256"] = stage.native.digest(inspection)
+            payload, build = stage.native._compile_visual(root,native_target,inspection,"fidelity",binding_pin["path"],"owned")
+            self.assertFalse(payload.get("queryPresentations",{}).get("data",{}))
+            emitted = stage.native._store_visual(root,f"deliverables/{name}.json",payload,build)
+            for p in (emitted["payload"], emitted["visual_build"]):
+                data = (root/p).read_bytes()
+                artifacts.append({"path":p,"sha256":R.P.digest(data),"bytes":len(data)})
+            cases.append((target,state,binding_pin,{"published":before,"build":artifacts[-1]}))
+
+        with stage.P.trusted_stage_provider(engagement.gates.host):
+            engagement.gates.through()
+            frozen = stage.P.stage_record(root, {"stage":"candidate","iteration_id":"preserve-external",
+                                          "builders":["engineer"],"artifacts":[a["path"] for a in artifacts]})
+        signature = frozen["candidate_sha256"]
+        for target, state, binding_pin, anchors in cases:
+            for phase in ("candidate","published"):
+                with self.subTest(document=target["document_id"], phase=phase):
+                    base.scope.update(target=target, phase=phase, candidate_sha256=signature)
+                    spec.update(base.scope)
+                    spec["bindings"] = binding_pin
+                    spec["readback"] = base.pin("after",{**base.scope,"state":state})
+                    spec["saved_audit"] = base.pin("saved",R.audit_saved_queries(root,spec,base.runner))
+                    base.refresh_observations()
+                    spec["custom_chart_baseline"] = anchors
+                    result = R.review(root,spec)
+                    self.assertEqual(result["blockers"], [])
+                    self.assertEqual({r["renderer"]["status"] for r in result["tiles"]},{"preserved_external"})
+                    del spec["custom_chart_baseline"]
+                    self.assertIn("source_renderer_mismatch:sales:cp1",R.review(root,spec)["blockers"])
 
     @unittest.skipUnless(shutil.which("node"),"existing Node runtime required for observer contract tests")
     def test_offline_renderer_port_contracts(self):

@@ -52,6 +52,13 @@ class ChartRules(unittest.TestCase):
         hidden=compile_tile({'type':'looker_line','show_x_axis_label':False})
         self.assertEqual(property_values(hidden,'axis.x.title'),[''])
 
+    def test_element_visual_type_fallback_and_hidden_comparison(self):
+        receipt = compile_tile({'show_comparison':False,'comparison_type':'progress'},element={'type':'single_value'})
+        self.assertEqual(property_values(receipt,'chart.type'),['single_value'])
+        self.assertEqual(property_values(receipt,'kpi.comparison'),[])
+        self.assertIn('/element/type',next(op['source_paths'] for op in receipt['operations'] if op['property']=='chart.type'))
+        self.assertEqual(property_values(compile_tile({}, element={'type':'vis'}),'chart.type'),[])
+
     def test_date_grain_band_spacing_and_override(self):
         # CH-4, CH-8, FM-2. Preserve calendar date vs real timestamp semantics, hold unknown auto.
         for mode,expected in [('ordinal','nominal'),('time','temporal'),('auto',None)]:

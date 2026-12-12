@@ -101,6 +101,98 @@ class VisualTest(unittest.TestCase):
         with self.assertRaisesRegex(N.NativeError,'reviewed visual compiler'):
             N._check_uncompiled_chart_patch({'queryPresentations':{'data':{'1':data['2']}}}, self.state)
 
+    def test_source_only_chart_type_still_compiles_native_and_missing_binding_holds(self):
+        self.presentation['operations'] = [op('CH-7','axis.x.grid',False)]
+        self.presentation['settings'] = [{'path':'/components/query-a/query/vis_config/type','value':'looker_column','effective':True}]
+        payload,rec = self.build()
+        tile=payload['queryPresentations']['data']['1']
+        decision=rec['report']['renderer_decisions'][0]
+        self.assertEqual((decision['source_type'],decision['renderer']),('column','basic'))
+        self.assertTrue(N.VISUAL.renderer_matches(decision,tile))
+        self.binding.pop('category_field')
+        with self.assertRaisesRegex(ValueError,'requires_reviewed_series_fields_and_category_field'):
+            self.build()
+
+    def test_renderer_holds_conflicting_unsupported_or_ambiguous_source_types(self):
+        row=lambda key,v: {'path':'/components/'+key+'/query/vis_config/type','value':v,'effective':True}
+        self.presentation['settings']=[row('one','single_value')]
+        with self.assertRaisesRegex(ValueError,'conflicting_source_renderer'):
+            self.build()
+        self.presentation['operations']=[]
+        self.presentation['settings']=[row('one','looker_column'),row('two','looker_grid')]
+        with self.assertRaisesRegex(ValueError,'displayed_source_binding'):
+            self.build()
+        self.binding['binding_id']='one'
+        self.assertEqual(self.build()[1]['report']['renderer_decisions'][0]['source_type'],'column')
+        self.presentation['settings']=[row('one','unknown_future_chart')]
+        with self.assertRaisesRegex(ValueError,'qualify_native_renderer'):
+            self.build()
+        self.presentation['settings']=[]
+        with self.assertRaisesRegex(ValueError,'capture_source_visualization_type'):
+            self.build()
+
+    def test_kpi_must_have_an_editable_bound_number_even_for_flattened_readback(self):
+        self.presentation['operations']=[op('KP-1','chart.type','single_value')]
+        old=self.state['queryPresentations']['data']['1']
+        old['visConfig']={'chartType':'kpi','visConfig':{'visType':'omni-kpi','markdownConfig':[
+            {'type':'markdown','id':'static','config':{'markdown':'**123**'}}]}}
+        tools = N._rebuild_tools()
+        previous = tools.CHARTS.publication_tiles(self.state,None,(),{'1'},'older-builder')
+        self.assertEqual(previous['1']['origin'],'reviewed_native')
+        (self.root/'evidence').mkdir()
+        tools._save(self.root,{'source':{'target':self.dest,'tiles':previous}})
+        self.inspect['snapshot_sha256']=N.digest({k:v for k,v in self.inspect.items() if k!='snapshot_sha256'})
+        payload,r=self.build()
+        decision=r['report']['renderer_decisions'][0]
+        self.assertFalse(N.VISUAL.renderer_matches(decision,old))
+        actual=payload['queryPresentations']['data']['1']
+        self.assertTrue(N.VISUAL.renderer_matches(decision,actual))
+        actual['visConfig']['visConfig'].update(actual['visConfig']['visConfig'].pop('config'))
+        self.assertTrue(N.VISUAL.renderer_matches(decision,actual))
+        self.assertEqual(actual['query'],old['query'])
+        actual['visConfig']['visConfig']['markdownConfig'][0]['config']['field']['field']['name']='unbound'
+        self.assertFalse(N.VISUAL.renderer_matches(decision,actual))
+
+    def test_native_chart_requires_real_axis_bindings_and_kpi_comparison(self):
+        payload,record=self.build()
+        tile=payload['queryPresentations']['data']['1']
+        decision=record['report']['renderer_decisions'][0]
+        tile['visConfig']['visConfig']['config']['series']=[]
+        self.assertFalse(N.VISUAL.renderer_matches(decision,tile))
+        self.presentation['operations']=[op('KP-1','chart.type','single_value'),op('KP-2','kpi.comparison','progress')]
+        with self.assertRaisesRegex(ValueError,'distinct_reviewed_comparison_field'):
+            self.build()
+        self.binding['comparison_field']='items.period'
+        payload,record=self.build()
+        tile=payload['queryPresentations']['data']['1']
+        decision=record['report']['renderer_decisions'][0]
+        self.assertTrue(N.VISUAL.renderer_matches(decision,tile))
+        tile['visConfig']['visConfig']['config']['markdownConfig'].pop()
+        self.assertFalse(N.VISUAL.renderer_matches(decision,tile))
+
+    def test_pie_with_source_inner_radius_remains_native(self):
+        self.presentation['operations']=[op('CH-1','chart.type','pie'),op('CH-13','chart.inner_radius',45)]
+        payload,record=self.build()
+        tile=payload['queryPresentations']['data']['1']
+        decision=record['report']['renderer_decisions'][0]
+        self.assertEqual(decision['renderer'],'basic')
+        self.assertTrue(N.VISUAL.renderer_matches(decision,tile))
+
+    def test_text_requires_source_evidence_and_queried_tiles_cannot_use_it_as_a_renderer(self):
+        settings=[{'path':'/element/type','value':'text'}]
+        self.presentation.update(settings=settings,operations=[])
+        with self.assertRaisesRegex(ValueError,'capture_source_visualization_type'):
+            self.build()
+        self.binding['query_key']=None
+        self.state['containers'][0]={'instanceKey':'place','type':'inline-text','content':'Rendered source text'}
+        self.inspect['snapshot_sha256']=N.digest({k:v for k,v in self.inspect.items() if k!='snapshot_sha256'})
+        payload,rec=self.build()
+        self.assertEqual(payload,{})
+        self.assertEqual(rec['report']['renderer_decisions'],[])
+        self.presentation['settings']=[]
+        with self.assertRaisesRegex(ValueError,'supply_source_text_evidence'):
+            self.build()
+
     def test_table_and_kpi_roundtrip(self):
         for kind, extra in [('table',op('TB-7','table.size_to_fit',True)),('single_value',op('KP-1','kpi.title','A label'))]:
             with self.subTest(kind=kind):

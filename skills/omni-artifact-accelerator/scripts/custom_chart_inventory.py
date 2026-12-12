@@ -6,6 +6,7 @@ from functools import lru_cache
 from pathlib import Path
 
 CODE = frozenset({'vegalite', 'omni-custom-vis'})
+MARKDOWN = frozenset({'markdown', 'omni-markdown'})
 
 
 def digest(value):
@@ -30,6 +31,17 @@ def presentation(tile):
     renderer = inner.get('visType') or outer.get('chartType') or tile.get('type', 'unknown')
     definition = inner.get('config', {k: v for k, v in inner.items() if k != 'visType'})
     return renderer, definition
+
+
+def markdown_presentation(tile):
+    renderer, config = presentation(tile)
+    if renderer in MARKDOWN:
+        return True
+    if renderer != 'omni-kpi' or not isinstance(config, dict):
+        return False
+    sections = config.get('markdownConfig')
+    return isinstance(sections, list) and any(
+        isinstance(section, dict) and section.get('type') in {'markdown', 'text'} for section in sections)
 
 
 def placements(state):
@@ -72,7 +84,7 @@ def classify(key, now, previous):
     return old['origin']
 
 
-def drift(state, previous=None):
+def drift(state, previous=None, *, preserve_markdown=False):
     """A rekey is never an implicit transfer of ownership, even when the query/config are identical."""
     tiles = state['queryPresentations']['data']
     old = (previous or {}).get('tiles', {})
@@ -83,7 +95,8 @@ def drift(state, previous=None):
         status = classify(key, item, previous)
         if status == 'added' and any(old[k]['tile_sha256'] == item['tile_sha256'] for k in deleted):
             status = 'possible_rekey'
-        if status in {'externally_modified', 'external', 'added', 'possible_rekey'} or (
+        unclaimed_markdown = preserve_markdown and status == 'unverified' and markdown_presentation(tiles[key])
+        if unclaimed_markdown or status in {'externally_modified', 'external', 'added', 'possible_rekey'} or (
                 item['vis_type'] in CODE and status != 'generated'):
             protections[key] = status
     return {'protected': protections, 'deleted': deleted}
@@ -244,15 +257,17 @@ def audit(origin, folder_ids, page, read, receipts, history, observed_at, *, con
             'repair_candidates': [r['identity'] for r in result if r['date_safety'] == 'unsafe']}
 
 
-def isolated_tile_drift(previous, state):
+def isolated_tile_drift(previous, state, *, preserve_markdown=False):
     if not previous or previous.get('structure_sha256') != structural_digest(state):
         return False
-    return (any(presentation(t)[0] in CODE for t in state['queryPresentations']['data'].values())
-            or any(t['vis_type'] in CODE for t in previous['tiles'].values()))
+    renderers = CODE | MARKDOWN if preserve_markdown else CODE
+    return (any(presentation(t)[0] in CODE or preserve_markdown and markdown_presentation(t)
+                for t in state['queryPresentations']['data'].values())
+            or any(t['vis_type'] in renderers for t in previous['tiles'].values()))
 
 
-def check_writes(target, revision, state, payload, previous, approvals=()):
-    protections = drift(state, previous)['protected']
+def check_writes(target, revision, state, payload, previous, approvals=(), *, preserve_markdown=False):
+    protections = drift(state, previous, preserve_markdown=preserve_markdown)['protected']
     denied = protections.keys() - allowed_overrides(target, revision, state, protections, approvals)
     updates = payload.get('queryPresentations', {}).get('data', {})
     if denied.intersection(updates):
