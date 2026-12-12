@@ -670,6 +670,18 @@ def fidelity_from_capture(cap, spec, load_metadata):
     metadata=spec['metadata']
     expected={r['binding_id'] for r in p['cases']}
     need(isinstance(metadata,dict) and set(metadata)<=expected, 'unknown_visual_binding')
+    registry = spec.get('custom_visualizations', {})
+    need(isinstance(registry,dict), 'invalid_custom_visualization_registration_map')
+    registrations = {}
+    def registration(type_id):
+        if type_id not in registry:
+            return None
+        if type_id not in registrations:
+            pin = registry[type_id]
+            value = load_metadata(pin)
+            registrations[type_id] = V.plugin_registration(
+                type_id,value,pin['sha256'],cap['request']['source_instance'])
+        return registrations[type_id]
     result=[]
     dash, deps=indexed_capture(cap)
     elements={e['id']:e for e in dash['dashboard_elements']}
@@ -697,7 +709,7 @@ def fidelity_from_capture(cap, spec, load_metadata):
         need(M.ids(images),'invalid_approved_image_urls')
         visual=V.presentation(dash,element,components,merge=merge,merged=bool(merges),
                               source_instance=cap['request']['source_instance'],approved_images=images,
-                              listeners=P.listeners)
+                              listeners=P.listeners, registration=registration)
         result.append({'element_id':asset['element_id'],'placements':asset['layout'],'builder_handoff':asset['builder_handoff'],
                        'cases':case_rows,'gaps':asset['gaps'],'visual_parity':visual})
     return {'schema_version':'looker-dashboard-fidelity.v1','dashboard_id':p['dashboard_id'],

@@ -52,6 +52,8 @@ local helpers.
 
 When DMA has already built the Topic, [start the artifact from that Topic](skills/omni-backend-handoff/references/topic-first.md). The accelerator verifies the user and destination, maps supported panels to saved workbook queries and returns missing measures to the model owner.
 
+For migrations, default to an Omni App. Use the dashboard default only for a one-for-one Looker dashboard when the source evidence shows its controls, visuals, and interactions fit. Honor an explicit destination or a saved selection. For a build from scratch, choose the surface from the user’s task and design brief. On a preserved Looker dashboard, ordinary KPIs and charts use editable native visuals. A source plugin keeps a custom visualization and its behavior.
+
 **First decision: migrate or build new?** For an existing artifact, choose **preserve** to review one source-matched specification, or **redesign** to compare three concepts that retain its required behavior. Net-new work also gets three concepts after data discovery. A clear opening request supplies the answer, and a returning engagement resumes its recorded choice. [Start or resume the right workflow](skills/omni-artifact-accelerator/references/work-intent.md)
 
 **New to the tool? [Take the self-guided introduction](docs/training/README.md)** — six short lessons covering setup, the agent workflow, design choices, delivery review and migrations. Each lesson ends with an observable checkpoint; you can start learning without installing anything.

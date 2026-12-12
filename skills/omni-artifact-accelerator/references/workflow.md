@@ -23,7 +23,7 @@ direct-design advice does not bypass a current gate.
 | DMA continuation | Check curated semantic review and exact hashes | Reuse definitions without silently changing them | Analyst presentation and behavior work, upstream gap requests |
 | Enhancement | Capture current content, settings, consumers and authorization | Reuse current definitions | Focused change, regression evidence and recovery |
 
-Apps suit guided tools and bespoke interactions. Dashboards suit monitoring, comparison and exploration that fit supported native controls. Recommend the simpler maintainable surface, but honor the user's native delivery constraint. Do not turn every dashboard into an app to express a visual preference. An external embedded shell adds a distinct runtime, hosting and authentication owner; choose it explicitly.
+Use the [migration target defaults](work-intent.md#choose-the-migration-target) for incoming migrations. For net-new work, Apps suit guided tools and bespoke interactions. Dashboards suit monitoring, comparison and exploration that fit supported native controls. Recommend the simpler maintainable surface, but honor the user's native delivery constraint. Do not turn every dashboard into an app to express a visual preference. An external embedded shell adds a distinct runtime, hosting and authentication owner; choose it explicitly.
 
 ## Role routing
 

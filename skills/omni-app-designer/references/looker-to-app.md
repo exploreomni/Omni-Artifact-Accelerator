@@ -1,6 +1,6 @@
 # Looker to a native Omni App
 
-Use the App lane when the selected outcome is a guided analyst task, a focused workflow, or a richer interaction than the original dashboard. Do not require an intermediate dashboard. When both surfaces are selected, design and validate separate native documents and retain a source-to-surface mapping for each.
+Use this lane when the target is an Omni App, including a one-for-one reproduction. Build directly against the App's governed workbook queries. When both surfaces are selected, design and validate separate native documents and retain a source-to-surface mapping for each.
 
 Start with the original Looker dashboard definition, content, dashboard filters/listeners, repeated placements, tabs, query/Look/merged-query dependencies, custom visual behavior and supplied state captures. Preserve immutable source asset IDs. Repeated placements remain independent layout and query-result obligations even when they refer to the same query. Text, images and buttons remain content or interaction obligations, not fabricated numeric queries.
 
@@ -18,6 +18,8 @@ For each screen or component, specify:
 - Independent numeric, access, interaction, visual and performance cases, including unsupported or deferred behaviors.
 
 Retain compatible inspected controls only through exact field/query/runtime bindings. A source filter that has no supported current target implementation stays unresolved; do not mark it migrated by placing its label beside a chart. Merged results, custom visualizations, extension behavior, dynamic calculations and unsupported control semantics need an explicit implementation decision and evidence rather than silent approximation.
+
+For a source-built custom visualization, retain its source definition or observed behavior, placement, query fields, encodings, selection and tooltip behavior. Start with a query-bound App component that can reproduce them. Where a built-in treatment loses a required behavior, implement that behavior in the App's supported runtime using the same governed result and control scope. Qualify additional dependencies through the App resource policy. Test the values, marks, tooltip and affected outputs under the same source states. If evidence, runtime support or access is missing, document the specific gap and obtain a decision before substituting a simpler presentation. Dashboard chart-family and saved-renderer checks apply to the separate dashboard deliverable.
 
 Apply the engagement brand contract consistently: ask for the company website URL, inspect permitted logo/theme/font references, record asset provenance and reuse rights, and preserve approved semantic colors. Use the shared design-system guidance for spacing, type, focus and feedback. Motion should explain state or orientation and remain optional under reduced motion; decorative animation is not a substitute for a usable loading or error state.
 

@@ -1,6 +1,6 @@
 # Looker visual migration: operator workflow
 
-Use one captured Looker scope for a native Omni dashboard, an App, or both. Choose the surface during intake; `both` needs separate target documents and separate candidate/readback evidence. This guide describes the local v0.10.0 implementation. Live numerical, interaction, access and business qualification remain engagement work.
+Use one captured Looker scope for a native Omni dashboard, an App, or both. A source-faithful Looker dashboard defaults to a native dashboard when the agent records how its controls, visuals, and interactions fit. Other Looker migrations default to an App. An explicit destination takes precedence; `both` needs separate target documents and separate candidate/readback evidence. This guide describes the local v0.10.0 implementation. Live numerical, interaction, access and business qualification remain engagement work.
 
 ## Intake and source boundary
 
@@ -73,11 +73,11 @@ Selecting a DMA candidate does not deploy it. The target baseline separately ins
 
 For one-for-one native dashboards, register the original visual capture with the source baseline. Carry its fidelity recipe and tile bindings through compilation and freeze. Run the [render review and rebuild procedure](dashboard-visual-parity.md) on the candidate before QA handoff and on the published revision before recording a rebuilt document.
 
-Use the native Omni KPI for a Looker single value and the matching editable native chart for ordinary bars, columns, lines and other supported chart families. Keep horizontal bars and vertical columns distinct. For a custom exception, identify the specific feature in the captured source and the limitation of the native chart. QA checks the saved renderer for each placement alongside its data and rendered output. Preserve an existing analyst-built presentation and its placement using the recorded before-state.
+Use the native Omni KPI for a Looker single value and the matching editable native chart for ordinary bars, columns, lines and other supported chart families. Keep horizontal bars and vertical columns distinct. For a registered Looker plugin, capture its registration and bind the placement to a reviewed Omni custom visualization. For a built-in chart that needs custom rendering, identify the source feature the native chart cannot reproduce. QA checks the saved renderer for each placement alongside its data and rendered output. Preserve an existing analyst-built presentation and its placement using the recorded before-state.
 
 Use the [shared native build/export guide](../../omni-bi-engineer/references/omni-build-export.md) and a typed `analyst_existing_omni_baseline_spec`. Pin `requirements_path`, `payload_path`, `ownership_path`, review reference, and every query binding (`source_asset_keys`, `query_key`, `topic`, exact `query`, `field_ids`). Capture the current baseline with `omni_native.py baseline-capture` before preparing a candidate.
 
-Every migrated Looker control needs an exact existing Omni control binding: native ID/config, config field pointers, affected query keys, scope pointer and retained compatibility evidence. Preserve its config/order. The bounded executor does not invent new control schemas or silently replace interactive controls with static query filters. Unsupported query grammar, new controls, merged-result behavior and custom visuals remain explicit implementation gaps.
+Every migrated Looker control needs an exact existing Omni control binding: native ID/config, config field pointers, affected query keys, scope pointer and retained compatibility evidence. Preserve its config/order. The bounded executor does not invent new control schemas or silently replace interactive controls with static query filters. Record unresolved query grammar, new controls, merged-result behavior, or custom visual implementations as gaps until verified.
 
 Native preparation records ownership and before-state. Execution requires the exact reviewed candidate and authorization reference; it patches only the configured named draft, rechecks semantic/source context, preserves unrelated content and records readback. Unknown writes must be reconciled before any retry. Publishing is separate.
 

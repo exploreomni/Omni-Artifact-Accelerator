@@ -49,8 +49,11 @@ class LookerVisualWorkflow(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name).resolve() / "project"
-        v.ap.init(self.root, "Synthetic Looker workflow", "migration", "dashboard")
+        self.prepare_project("dashboard")
+
+    def prepare_project(self, surface, treatment=None):
+        self.root = Path(self.tmp.name).resolve() / surface
+        v.ap.init(self.root, "Synthetic Looker workflow", "migration", surface, migration_treatment=treatment)
         transport = SimpleTransport()
         transport.result = b'{"metadata":{"fields":{}},"rows":[{"stock.site":{"value":"West"},"stock.available":{"value":12345678901234567890.123456789}},{"stock.site":{"value":"East"},"stock.available":{"value":null}},{"stock.site":{"value":"North"},"stock.available":{"value":0}}]}'
         result = f.c.capture(f.request(), self.root / "inputs/capture", token=f.p.TOKEN, transport=transport,
@@ -82,6 +85,15 @@ class LookerVisualWorkflow(unittest.TestCase):
             "query_fingerprint": self.attachment["query_fingerprint"]}
         self.case.update(source_capture=v.pin(self.root, "inputs/capture/derivative.json"), source_binding=self.binding)
         self.put("contracts/visual.json", self.req)
+
+    def test_preserve_both_requires_identifiable_surface_for_looker_readback(self):
+        self.prepare_project("both", "preserve")
+        with self.assertRaisesRegex(ValueError, "selected_candidate_surface_required"):
+            v.coverage(self.root, "contracts/visual.json", "evidence/candidate.json", [], "evidence/coverage.json")
+        self.assertFalse((self.root / "evidence/coverage.json").exists())
+        self.put("evidence/candidate.json", {"contract": "oaa-omni-native-v1"})
+        v.coverage(self.root, "contracts/visual.json", "evidence/candidate.json", [], "evidence/coverage.json")
+        self.assertGreater(v.load(self.root, "evidence/coverage.json")["required_cases"], 0)
 
     def observed(self):
         self.attachment["result_completeness"] = {"status": "complete", "reference": "independent-fixture-three-sites", "flags": []}

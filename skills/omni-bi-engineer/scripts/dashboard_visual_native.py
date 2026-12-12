@@ -140,6 +140,29 @@ def renderer_decision(presentation, binding):
     code = binding.get('code_chart')
     check(code is None or isinstance(code,dict),'invalid_custom_renderer_binding')
     decision = {'source_type':source,'source_paths':paths,'custom_exception':None}
+    plugins = [op for op in ops if op['property']=='chart.custom_visualization' and op['scope']=='presentation']
+    if plugins:
+        check(len(plugins)==1 and 'type' in settings,'ambiguous_source_plugin')
+        registration = plugins[0]['value']
+        raw_type, path = settings['type']
+        pin = registration.get('registration_sha256') if isinstance(registration,dict) else None
+        check(source not in NATIVE_FAMILIES and source not in TEXT_TYPES and
+              isinstance(pin,str) and re.fullmatch('[0-9a-f]{64}',pin) and
+              registration.get('origin') in ('looker_manifest','looker_admin') and registration.get('registration_id') and
+              raw_type==registration.get('source_type') and path in plugins[0]['source_paths'],
+              'conflicting_source_plugin_registration')
+        check(code and code.get('need')=='source_plugin' and
+              code.get('source_registration_sha256')==pin and code.get('renderer')=='omni-custom-vis' and
+              all(isinstance(code.get(k),str) and code[k].strip() for k in
+                  ('reason','interaction_tradeoff','chart_type')) and
+              isinstance(code.get('config'),dict) and code['config'],'bind_reviewed_custom_renderer_for_registered_plugin')
+        modules = [v for key,v in CHART_RULES.walk(code['config']) if key and
+                   key[-1] in ('module','moduleText','moduleCode','code') and isinstance(v,str)]
+        check(len(modules)==1 and modules[0].strip(),'registered_plugin_requires_one_reviewed_omni_custom_vis_module')
+        exception = {k:code[k] for k in ('need','reason','interaction_tradeoff')}
+        return {'source_type':raw_type,'source_paths':[path],'renderer':code['renderer'],'chart_type':code['chart_type'],
+                'custom_exception':{**exception,**registration,'source_paths':[path],
+                                    'reviewed_config_sha256':fingerprint(code['config'])}}
     if code and code.get('native_sufficient') is False:
         evidence = exception_evidence(code.get('need'),source,settings,code)
         if evidence:
@@ -154,7 +177,8 @@ def renderer_decision(presentation, binding):
         check(len(axes)<=2,'review_captured_additional_axes_and_bind_a_qualified_renderer')
         check(not exception_evidence('stacked_panes',source,settings,{}),
               'review_captured_trellis_panes_and_bind_a_qualified_renderer')
-    check(source in NATIVE_FAMILIES,'qualify_native_renderer_or_supply_captured_custom_feature_for_'+source)
+    check(source in NATIVE_FAMILIES,'qualify_native_renderer_or_supply_captured_custom_feature_for_'+source+
+          '__for_a_plugin_pin_its_source_registration_in_custom_visualizations')
     renderer, chart = NATIVE_FAMILIES[source]
     stack_ops = [op['value'] for op in ops if op['property']=='chart.stacking']
     if stack_ops and source in ('area','column','bar'):
@@ -168,7 +192,20 @@ def renderer_decision(presentation, binding):
     return {**decision,'renderer':renderer,'chart_type':chart}
 
 
-def renderer_matches(decision, tile):
+def prepare_bound_chart(binding, case, query_fields):
+    columns = {entry['target']:entry['type'] for entry in case.get('columns', [])}
+    if 'model_fields' in binding:
+        check(bool(binding.get('model_reference')) and isinstance(binding['model_fields'],dict),
+              'code_chart_model_reference_required')
+        columns = binding['model_fields']
+    check(isinstance(query_fields,list) and all(isinstance(field,str) and field in columns for field in query_fields),
+          'code_chart_model_fields_required')
+    fields = {field:columns[field] for field in query_fields}
+    code = binding['code_chart']
+    return CHART_RULES.prepare_config(code.get('renderer'),code.get('config'),fields,source=binding['query_key'])
+
+
+def renderer_matches(decision, tile, binding=None, case=None):
     """Check the stored renderer and data-bearing mark/sections, accepting v2 GET or PATCH envelopes."""
     if not decision or not isinstance(tile,dict) or tile.get('type')!='query':
         return False
@@ -182,6 +219,16 @@ def renderer_matches(decision, tile):
     if not isinstance(cfg,dict) or 'config' in inner and set(inner)-{'config','visType'}:
         return False
     if decision['custom_exception']:
+        if decision['custom_exception']['need']=='source_plugin':
+            if not binding or not isinstance(tile.get('query'),dict):
+                return False
+            # Reconstruct the reviewed target independently of the live code or its embedded marker.
+            try:
+                expected = prepare_bound_chart(binding, case or {}, tile['query'].get('fields'))
+            except (ValueError,KeyError,TypeError):
+                return False
+            actual = cfg if 'config' in inner else {k:v for k,v in cfg.items() if k!='visType'}
+            return fingerprint(actual)==fingerprint(expected)
         return bool(cfg)
     kind = decision['source_type']
     query = tile.get('query')
@@ -670,16 +717,9 @@ def compile_visual(fidelity, bindings, ownership, state, nodes, *, protected_que
                 check(visual_kind(decision['source_type'],binding,tile['query']['fields'],tile),
                       'native_chart_requires_reviewed_series_fields_and_category_field_for_'+decision['source_type'])
             if selected:
-                columns = {entry['target']:entry['type'] for entry in case.get('columns', [])}
-                if 'model_fields' in binding:
-                    check(bool(binding.get('model_reference')) and isinstance(binding['model_fields'],dict),
-                          'code_chart_model_reference_required')
-                    columns = binding['model_fields']
                 query_fields = tile['query']['fields']
-                check(set(query_fields)<=set(columns),'code_chart_model_fields_required')
-                fields = {field:columns[field] for field in query_fields}
-                renderer = code.get('renderer')
-                envelope = CHART_RULES.prepare_config(renderer,code.get('config'),fields,source=query_key)
+                renderer = code['renderer']
+                envelope = prepare_bound_chart(binding, case, query_fields)
                 tile.update(automaticVis=False, prefersChart=True)
                 tile['visConfig'] = {**tile.get('visConfig',{}), 'chartType':code['chart_type'], 'fields':list(query_fields),
                                      'visConfig':{'visType':renderer,'config':envelope}}
@@ -717,7 +757,7 @@ def compile_visual(fidelity, bindings, ownership, state, nodes, *, protected_que
                 value = op.get('value')
                 if op['scope'] == 'container':
                     applied = change_container(node,op['property'],value,binding,ownership['container_keys'])
-                elif op['property']=='chart.type' and op['scope']=='presentation':
+                elif op['property'] in ('chart.type','chart.custom_visualization') and op['scope']=='presentation':
                     applied = bool(decision)
                 elif selected and op['scope']=='presentation':
                     notes.append({**entry,'result':'requires_review','reason':'Verify this setting in the custom renderer.'})
@@ -739,7 +779,7 @@ def compile_visual(fidelity, bindings, ownership, state, nodes, *, protected_que
                     applied = False
                 notes.append({**entry,'result':'compiled' if applied else 'requires_review'})
             if tile is not None:
-                check(renderer_matches(decision,tile),'native_renderer_or_source_binding_mismatch_for_'+decision['source_type'])
+                check(renderer_matches(decision,tile,binding,case),'native_renderer_or_source_binding_mismatch_for_'+decision['source_type'])
                 if query_key in updates:
                     check(updates[query_key]==tile,'shared_query_conflicting_placement_styles')
                 updates[query_key] = tile

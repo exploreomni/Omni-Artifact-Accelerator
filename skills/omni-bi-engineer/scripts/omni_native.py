@@ -456,10 +456,17 @@ def _check_uncompiled_chart_patch(payload, state, previous=None, chart_bindings=
         before = inventory.presentation(original)[0] if isinstance(original, dict) else None
         after = inventory.presentation(update)[0] if isinstance(update, dict) else None
         changed = digest(update) != digest(original)
-        if looker_preserve and changed and isinstance(update, dict) and (
-                after in inventory.CODE or inventory.markdown_presentation(update)):
-            raise NativeError('Use compile-visual with the source Looker placement before substituting a custom '
-                              'renderer in a preserve-mode dashboard')
+        if looker_preserve and changed and isinstance(update, dict):
+            # A new query may be staged as a plain table for the visual compiler to bind.
+            # All authored chart choices must be checked against the source placement,
+            # including a native chart proposed in place of a Looker plugin.
+            seed = (not original and after in {'query', 'table', 'omni-table'}
+                    and not update.get('prefersChart'))
+            visual_changed = (original.get('visConfig') != update.get('visConfig')
+                              or original.get('prefersChart') != update.get('prefersChart'))
+            if after in inventory.CODE or inventory.markdown_presentation(update) or (visual_changed and not seed):
+                raise NativeError('Use compile-visual with the source Looker placement before choosing or '
+                                  'replacing a renderer in a preserve-mode dashboard')
         if changed and after in inventory.CODE and chart_bindings is not None:
             if key not in originals and key in (previous or {}).get('tiles', {}):
                 raise NativeError('A removed presentation requires a reviewed reconciliation before recreating it')

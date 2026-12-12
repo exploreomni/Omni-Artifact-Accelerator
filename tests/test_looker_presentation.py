@@ -52,6 +52,28 @@ class ChartRules(unittest.TestCase):
         hidden=compile_tile({'type':'looker_line','show_x_axis_label':False})
         self.assertEqual(property_values(hidden,'axis.x.title'),[''])
 
+    def test_source_plugin_registration_matches_identity_instance_and_selected_layer(self):
+        pin='6'*64
+        doc={'origin':'looker_admin','source_instance':'site','visualization':{'id':'bands','main':'bands.js'}}
+        def registered(key):
+            return V.plugin_registration(key,doc,pin,'site')
+        r=compile_tile({'type':'bands','band_width':3},registration=registered)
+        plugin=property_values(r,'chart.custom_visualization')[0]
+        self.assertEqual((plugin['origin'],plugin['source_type'],plugin['registration_sha256']),('looker_admin','bands',pin))
+        self.assertIn('band_width',r['settings'][1]['path'])
+        with self.assertRaisesRegex(ValueError,'source_instance_mismatch'):
+            V.plugin_registration('bands',{**doc,'source_instance':'different'},pin,'site')
+        with self.assertRaisesRegex(ValueError,'registration_mismatch'):
+            registered('unknown')
+        with self.assertRaisesRegex(ValueError,'registration_mismatch'):
+            V.plugin_registration('bands',{**doc,'origin':'looker_manifest','visualization':{
+                'id':'bands','url':'registered.js','file':'local.js'}},pin,'site')
+        with self.assertRaisesRegex(ValueError,'ambiguous_custom_visualization_type'):
+            compile_tile({'type':'looker_bar'},element={'vis_config':{'type':'bands'}},registration=registered)
+        with self.assertRaisesRegex(ValueError,'conflicts_with_builtin'):
+            compile_tile({'type':'looker_bar'},registration=lambda key:V.plugin_registration(key,{
+                **doc,'visualization':{'id':key,'main':'bar.js'}},pin,'site'))
+
     def test_element_visual_type_fallback_and_hidden_comparison(self):
         receipt = compile_tile({'show_comparison':False,'comparison_type':'progress'},element={'type':'single_value'})
         self.assertEqual(property_values(receipt,'chart.type'),['single_value'])

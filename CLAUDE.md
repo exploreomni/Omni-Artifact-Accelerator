@@ -1,8 +1,8 @@
 # Start an artifact engagement
 
-For a new artifact engagement, ask **“Are you migrating an existing artifact or building something new in Omni?”** Use an explicit answer from the request. For migration, confirm **preserve** or **redesign**. A 1:1 request selects preserve. Carry the route through the [migration and net-new workflow](skills/omni-artifact-accelerator/references/work-intent.md). Resume saved work and focused repairs from their existing decisions.
+For a new artifact engagement, ask **“Are you migrating an existing artifact or building something new in Omni?”** Use an explicit answer from the request. For migration, confirm **preserve** or **redesign**. A 1:1 request selects preserve. Carry the route through the [migration and net-new workflow](skills/omni-artifact-accelerator/references/work-intent.md). For migrations, default to an Omni App. Use the dashboard default only for a one-for-one Looker dashboard when the source evidence shows its controls, visuals, and interactions fit. Honor an explicit destination or a saved selection. For a build from scratch, choose the surface from the user’s task and design brief. Resume saved work and focused repairs from their existing decisions.
 
-When the user names dashboards for a one-for-one migration, replace stale checklist items with those dashboard IDs, their source states and one target apiece. Use [source mapping and draft destinations](skills/omni-artifact-accelerator/references/work-intent.md#one-for-one-dashboards).
+When a one-for-one migration targets Omni dashboards, replace stale checklist items with those dashboard IDs, their source states and one target apiece. Use [source mapping and draft destinations](skills/omni-artifact-accelerator/references/work-intent.md#one-for-one-dashboards).
 
 For native Windows Python, follow the [Windows preview setup](docs/windows-setup.md) before creating or resuming a project. Report the specific blocked operation and preserve the project if setup cannot proceed.
 

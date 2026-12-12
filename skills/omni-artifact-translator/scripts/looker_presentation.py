@@ -144,11 +144,44 @@ def mapped_list(names, fields):
     return [fields[n]['target'] for n in names]
 
 
-def compile_component(out, query, meta, element, merge, prefix):
+def plugin_registration(type_id, document, sha256, source_instance):
+    # Resolve identity from the source registration. Never fetch or execute its entrypoint.
+    if not isinstance(document,dict) or document.get('source_instance') != source_instance:
+        raise ValueError('looker.visual.custom_visualization_source_instance_mismatch')
+    origin = document.get('origin')
+    entry = document.get('visualization')
+    if origin not in ('looker_manifest','looker_admin') or not isinstance(entry,dict):
+        raise ValueError('looker.visual.custom_visualization_registration_required')
+    vid = entry.get('id')
+    project = document.get('project')
+    exact = isinstance(vid,str) and vid.strip() and (type_id==vid or
+            isinstance(project,str) and project.strip() and type_id==project+'::'+vid)
+    keys = ('url','file') if origin=='looker_manifest' else ('main',)
+    if (not exact or sum(isinstance(entry.get(k),str) and bool(entry[k].strip()) for k in keys) != 1 or
+            not isinstance(sha256,str) or not re.fullmatch('[0-9a-f]{64}',sha256)):
+        raise ValueError('looker.visual.custom_visualization_registration_mismatch')
+    return {'source_type':type_id,'registration_id':vid,'origin':origin,'registration_sha256':sha256}
+
+
+def compile_component(out, query, meta, element, merge, prefix, registration=None):
     cfg,paths,conflicts=selected_layers(out,query,element,merge,prefix)
     fields=(meta or {}).get('fields',{})
     ctx=(meta or {}).get('presentation',{})
     raw_type=cfg.get('type',element.get('type'))
+    plugin = registration(raw_type) if registration and isinstance(raw_type,str) else None
+    if plugin:
+        if 'type' in conflicts or not paths.get('type'):
+            raise ValueError('looker.visual.ambiguous_custom_visualization_type')
+        if raw_type.removeprefix('looker_') in {
+                'bar','column','line','area','scatter','pie','donut','table','grid','single_value',
+                'waterfall','combo','text','markdown','single_record','donut_multiples','funnel','timeline','map',
+                'group','button','boxplot','google_map','static_map','geo_coordinates','geo_choropleth'}:
+            raise ValueError('looker.visual.custom_registration_conflicts_with_builtin_type')
+        out.emit(paths['type'],'CH-1','chart.custom_visualization',plugin)
+        for key,source_paths in paths.items():
+            if key!='type':
+                out.note(source_paths,'QA-2','Check this registered visualization setting against the reviewed custom renderer.')
+        return
     kind=raw_type.removeprefix('looker_') if isinstance(raw_type,str) else ''
     chart=kind in {'column','bar','line','area','scatter','pie','donut','waterfall','combo','gauge'}
     table=kind in {'grid','table'}
@@ -419,7 +452,7 @@ def check_context(context):
         raise ValueError('looker.parity.invalid_category_field')
 
 
-def presentation(dash, element, components, *, merge=None, merged=False, source_instance='', approved_images=(), listeners=None):
+def presentation(dash, element, components, *, merge=None, merged=False, source_instance='', approved_images=(), listeners=None, registration=None):
     out=Receipt()
     eid=element['id']
     pp=placements(dash,eid)
@@ -428,10 +461,10 @@ def presentation(dash, element, components, *, merge=None, merged=False, source_
     for binding,query,meta in components:
         out.binding=binding
         check_context((meta or {}).get('presentation',{}))
-        compile_component(out,query or {},meta,element,merge,S.path_at('/components',binding))
+        compile_component(out,query or {},meta,element,merge,S.path_at('/components',binding),registration)
     out.binding=None
     if not components:
-        compile_component(out,{},None,element,merge,'/content')
+        compile_component(out,{},None,element,merge,'/content',registration)
         if isinstance(element.get('type'),str):
             kind = element['type']
             source = out.capture('/element/type',kind)

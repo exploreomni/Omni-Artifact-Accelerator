@@ -80,3 +80,22 @@ The bounded reader currently admits up to 100,000 decoded rows per side, 256 com
 When multiple captured Looker source queries map to one rebuilt saved Omni presentation, set `rebuilt_merges[element_id]` in the comparison spec to a pinned `rebuilt-merge-comparison.v1` record. A component mapping marked `merge.rebuilt: true` selects the same route. The normal run helper refuses an individual component-to-combined-tile comparison. The original component order and query fingerprints come from the captured merge definition.
 
 The record binds the original capture, component binding IDs and hashes, state, model target, preflight, exact candidate or published readback and saved query key. Its source and target pins point to independent observations of the combined Looker result and the exact saved Omni query. Supply the full projected row mapping, result file and profile on each side. Include the effective principal, access-scope digest, filters, population completeness, count, grain, unmatched rows, totals, cutoff, timezone and watermark. The source runtime's request hash covers the captured merge definition and dashboard state. The target's covers the saved query. A comparison reuses the ordinary multiset and tolerance checker. It exposes a separate `merged_results` entry and keeps unresolved merges on the handoff. An unattended component skip cannot produce a match. See [the end-to-end merged fixture](../../../tests/test_looker_parity.py).
+
+### Registered Looker custom visualizations
+
+For a like-for-like dashboard migration, match the effective source `vis_config.type` to the visualization ID in the LookML project manifest or the Looker Admin Visualizations page. A chart title, an unfamiliar type, and its screenshot alone cannot establish plugin identity. The metadata can come from an approved offline export. [Looker manifest visualization fields](https://docs.cloud.google.com/looker/docs/reference/param-manifest-visualization) and [Looker Admin visualization IDs](https://docs.cloud.google.com/looker/docs/admin-panel-platform-visualizations).
+
+In the fidelity recipe, add the optional `custom_visualizations` map keyed by the exact captured type. Each value is a private `{path, sha256}` pin. Reuse one pin for all placements of the same registered type. For example, the pinned evidence for a project registration can contain
+
+```json
+{
+  "origin": "looker_manifest",
+  "source_instance": "https://source.example",
+  "project": "example",
+  "visualization": {"id": "range_bands", "file": "visualizations/range_bands.js"}
+}
+```
+
+Use the exact `source_instance` from the capture. The visual ID must match directly or match the captured `project::id` when the registration identifies that project. A manifest entry supplies its `file` or `url`. For an Admin registration use `origin: looker_admin` with the captured `id` and `main` entrypoint. The accelerator uses the entrypoint as registration evidence and never executes the source plugin.
+
+For each affected placement, use the governed Looker visual compiler with `code_chart.need: source_plugin` and `source_registration_sha256` set to that pin's digest inside `code_chart`. The source registration justifies the custom renderer even when a native chart could resemble it. Supply the preservation `reason`, `interaction_tradeoff`, `renderer: omni-custom-vis`, the inspected `chart_type`, and the reviewed `config` containing the custom visualization module. A Vega-Lite code chart can still qualify for a separately evidenced feature of a built-in source chart. A registered source plugin requires an Omni Custom Visualization. Bind the query's field types through its source-to-target mapping or reviewed model reference. QA replays the source evidence, compares the saved custom configuration with the reviewed configuration, and requires the usual data and render evidence. An ambiguous registration or unavailable custom equivalent remains open. If an analyst changed the tile, the compiler preserves the live content and QA reports any outstanding mismatch.

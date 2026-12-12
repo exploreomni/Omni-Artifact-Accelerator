@@ -331,12 +331,12 @@ def _display_nodes(node):
             yield from _display_nodes(child)
 
 
-def _renderer_review(visual, binding, tile, node, protected):
+def _renderer_review(visual, binding, tile, node, protected, cases=()):
     """Compare the source-derived decision with the actual saved presentation."""
     try:
         decision = VISUAL.renderer_decision(visual, binding)
     except ValueError as exc:
-        return {"status": "unresolved", "reason": str(exc)}
+        return {"status": "unresolved", "reason": str(exc), "preserved_external": protected}
     if decision is None and tile is None:
         return {"status": "source_text"}
     actual = (tile or {}).get("visConfig")
@@ -353,10 +353,17 @@ def _renderer_review(visual, binding, tile, node, protected):
         return {**result, "status": "mismatch", "reason": "placement_displays_different_content"}
     table_override = (decision is not None and decision["chart_type"] != "table" and
                       any(item.get("as") == "table" for item in displays))
-    if decision is not None and tile is not None and not table_override and VISUAL.renderer_matches(decision, tile):
+    component = VISUAL.source_binding_id(visual, binding)
+    case = next((row for row in cases if row.get('binding_id')==component), {})
+    if decision is not None and tile is not None and not table_override and VISUAL.renderer_matches(decision, tile, binding, case):
         result["status"] = "matched"
+        if protected:
+            result["preserved_external"] = True
     elif decision is not None and protected:
-        result["status"] = "preserved_external"
+        if (decision.get('custom_exception') or {}).get('need')=='source_plugin':
+            result.update(status='mismatch',preserved_external=True,reason='protected_tile_differs_from_reviewed_source_plugin')
+        else:
+            result["status"] = "preserved_external"
     else:
         result["status"] = "mismatch"
     return result
@@ -430,7 +437,8 @@ def _tiles(fidelity, bindings, capture, readback, scope_ids, blockers, preserved
                      "wrong_target_query_placement")
             if asset.get("cases") and (native_key is None or presentations[native_key].get("query") is None):
                 blockers.append("source_data_tile_without_saved_query:" + key)
-            renderer = _renderer_review(visual, binding, presentations.get(native_key), node, native_key in preserved)
+            renderer = _renderer_review(visual, binding, presentations.get(native_key), node, native_key in preserved,
+                                        asset.get('cases',[]))
             if renderer["status"] in {"mismatch", "unresolved"}:
                 blockers.append(f"source_renderer_{renderer['status']}:{key}:{container_key}")
             tiles[identity] = {"element_id": key, "layout_id": identity[1], "placement_id": identity[2],

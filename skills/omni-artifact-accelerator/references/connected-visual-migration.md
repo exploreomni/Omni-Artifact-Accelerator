@@ -4,7 +4,7 @@ Reviewed 2026-10-21. Domo is the first implementation priority selected by the p
 
 ## Product outcome
 
-The customer selects a source artifact and chooses preservation or redesign. For a [one-for-one dashboard migration](work-intent.md#one-for-one-dashboards), carry the confirmed source design into one target per named dashboard. An individual visual can be checked first while retaining the full selected scope. For a redesign, agree which readability or usability changes the user wants.
+The customer selects a source artifact and chooses preservation or redesign. Select the destination using the [migration target rules](work-intent.md#choose-the-migration-target). Once an Omni dashboard is selected, carry the confirmed design into [one target per named source dashboard](work-intent.md#one-for-one-dashboards). An individual visual can be checked first while retaining the full selected scope. For a redesign, agree which readability or usability changes the user wants.
 
 The orchestrator owns progress and customer choices. The source migrator owns acquisition and its existing run. The translator owns the source-to-target crosswalk; the analyst owns metric expectations; the BI engineer owns native bindings/builds; designers own the experience; independent QA owns comparisons. DMA resolves actual backend gaps and receives the checked frontend return. Do not establish competing migration runs.
 

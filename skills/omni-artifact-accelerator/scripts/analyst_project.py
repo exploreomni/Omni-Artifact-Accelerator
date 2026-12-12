@@ -295,8 +295,39 @@ def migration_design_step(project, legacy_step):
     return legacy_step
 
 
-def init(output, name, mode, surface, branding=None, website=None, selection_policy='host-verified-v1', context_policy=None, modeling_lane=None, migration_treatment=None):
+def migration_surface(surface, treatment, source_platform, source_kind, requires_app, dashboard_fit):
+    """Resolve a new migration from the identified source and requested target."""
+    if surface is not None:
+        return surface, 'selected_target'
+    if requires_app:
+        return 'app', 'source_behavior_requires_app'
+    if (treatment == 'preserve' and (source_platform or '').strip().casefold() == 'looker'
+            and (source_kind or '').strip().casefold() == 'dashboard'):
+        if dashboard_fit:
+            return 'dashboard', 'preserve_looker_dashboard'
+        return 'app', 'dashboard_fit_unconfirmed'
+    return 'app', 'migration_app_default'
+
+
+def init(output, name, mode, surface=None, branding=None, website=None, selection_policy='host-verified-v1',
+         context_policy=None, modeling_lane=None, migration_treatment=None, *, source_platform=None,
+         source_kind=None, requires_app=False, dashboard_fit=None):
     root = no_links(output)
+    routing = None
+    if mode == 'migration':
+        if dashboard_fit is not None:
+            need(isinstance(dashboard_fit, str) and dashboard_fit.strip(), "supply the observed dashboard fit")
+            need(not requires_app, "dashboard fit conflicts with required App behavior")
+            dashboard_fit = dashboard_fit.strip()
+        surface, basis = migration_surface(surface, migration_treatment, source_platform, source_kind,
+                                         requires_app, dashboard_fit)
+        routing = {'basis': basis, 'source_platform': source_platform, 'source_kind': source_kind,
+                   'requires_app': requires_app}
+        if basis == 'preserve_looker_dashboard':
+            routing['dashboard_fit'] = dashboard_fit
+    else:
+        need(source_platform is None and source_kind is None and not requires_app and dashboard_fit is None,
+             "migration source options require migration mode")
     need(modeling_lane in (None, 'omni-only') and not (modeling_lane and surface == 'report'),
          'standalone modeling requires an App or dashboard')
     need(mode in ("net-new", "migration", "enhancement"), "invalid mode")
@@ -319,7 +350,7 @@ def init(output, name, mode, surface, branding=None, website=None, selection_pol
         win.mkdir_private(staging)
         try:
             result = _populate_project(staging, intent, name, mode, surface, selected_surfaces,
-                                       selection_policy, context_policy, modeling_lane, migration_treatment)
+                                       selection_policy, context_policy, modeling_lane, migration_treatment, routing)
             win.publish_directory(staging, root)
         except (OSError, ValueError) as exc:
             raise ValueError(f"Windows initialization stopped. Inspect private staging at {staging}. {exc}") from exc
@@ -327,7 +358,7 @@ def init(output, name, mode, surface, branding=None, website=None, selection_pol
     else:
         root.mkdir(mode=0o700)
         result = _populate_project(root, intent, name, mode, surface, selected_surfaces,
-                                   selection_policy, context_policy, modeling_lane, migration_treatment)
+                                   selection_policy, context_policy, modeling_lane, migration_treatment, routing)
     if selection_policy == 'conversation-evidence-v1':
         try:
             stage_record(root, {'stage': 'selection_policy', 'selection_policy': selection_policy,
@@ -344,7 +375,7 @@ def init(output, name, mode, surface, branding=None, website=None, selection_pol
 
 
 def _populate_project(root, intent, name, mode, surface, selected_surfaces, selection_policy,
-                      context_policy, modeling_lane, migration_treatment):
+                      context_policy, modeling_lane, migration_treatment, routing):
     for directory in ("inputs", "contracts", "tasks", "requests", "evidence", "deliverables"):
         if os.name == 'nt':
             routing_helper('windows_files').mkdir_private(root / directory)
@@ -361,6 +392,7 @@ def _populate_project(root, intent, name, mode, surface, selected_surfaces, sele
     # Every new engagement is gated. A caller-controlled mode is not an exemption.
     if mode == "migration":
         project["migration_treatment"] = migration_treatment or "pending"
+        project["surface_routing"] = routing
     if modeling_lane:
         project['semantic_lane'] = 'omni-modeling-v1'
     project['stage_gate_policy'] = 'data-first-v1'
@@ -405,7 +437,8 @@ def _populate_project(root, intent, name, mode, surface, selected_surfaces, sele
             'selection_policy': selection_policy, 'source': 'explicit init configuration',
             'choice_received': False, 'authorizes_external_operations': False})
     return {"project": str(root), "status": "initialized", "mode": mode,
-            **({"migration_treatment": project["migration_treatment"]} if mode == "migration" else {}),
+            **({"migration_treatment": project["migration_treatment"], "surfaces": selected_surfaces,
+                "surface_routing": routing} if mode == "migration" else {}),
             "agents_dispatched": False,
             "selection_policy": selection_policy}
 
@@ -812,6 +845,8 @@ def plan(root, scope_ids=None):
         if not focused and scope_ids is None and gates.get('next_stage') in {'options', 'design'}:
             roles = list(dict.fromkeys([*roles, 'bi-engineer']))
     return {"kind": "suggested_role_plan", "agents_dispatched": False, "mode": obj["mode"],
+            **({"surfaces": obj["surfaces"], "surface_routing": obj["surface_routing"]}
+               if "surface_routing" in obj else {}),
             **({"migration_treatment": obj["migration_treatment"],
                 "intake_question": intake_question(obj["mode"], obj["migration_treatment"])} if "migration_treatment" in obj else {}),
             "stage_gates": gates,
@@ -1436,6 +1471,12 @@ def main():
     cmd.add_argument("--mode", choices=("net-new", "migration", "enhancement"))
     cmd.add_argument("--migration-treatment", choices=TREATMENTS)
     cmd.add_argument("--surface", choices=("dashboard", "app", "report", "both"))
+    cmd.add_argument("--source-platform", help="migration source product, e.g. looker or tableau")
+    cmd.add_argument("--source-kind", help="migration source artifact, e.g. dashboard, look, or workbook")
+    cmd.add_argument("--dashboard-fit", metavar="BASIS",
+                     help="observed fit of the source Looker dashboard controls, visuals and interactions")
+    cmd.add_argument("--requires-app", action="store_true",
+                     help="required source behavior needs an App when no target was selected")
     cmd.add_argument("--branding", choices=("unknown", "requested", "none"),
                      help="defaults to requested with --website, otherwise unknown")
     cmd.add_argument("--website", help="official company HTTPS website; does not select a logo")
@@ -1528,9 +1569,12 @@ def main():
             need(args.migration_treatment is None or args.mode == "migration", "migration treatment requires --mode migration")
             result = intake_question(args.mode, args.migration_treatment)
             if result is None:
-                need(all((args.output, args.name, args.surface)), "supply --output, --name and --surface to initialize the selected work")
+                need(args.output and args.name, "supply --output and --name to initialize the selected work")
+                need(args.mode == 'migration' or args.surface, "supply --surface for net-new or enhancement work")
                 result = init(args.output, args.name, args.mode, args.surface, args.branding, args.website,
-                              args.selection_policy, args.context_policy, args.modeling_lane, args.migration_treatment)
+                              args.selection_policy, args.context_policy, args.modeling_lane, args.migration_treatment,
+                              source_platform=args.source_platform, source_kind=args.source_kind, requires_app=args.requires_app,
+                              dashboard_fit=args.dashboard_fit)
         elif args.command == "migration-select":
             result = select_migration_treatment(args.project, args.migration_treatment)
         elif args.command == 'domo-plan-source':

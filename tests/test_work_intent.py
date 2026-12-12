@@ -38,6 +38,84 @@ class WorkIntentTests(unittest.TestCase):
         self.assertIsNone(result["intake_question"])
         self.assertEqual(result["migration_treatment"], "preserve")
 
+    def test_default_migration_targets_at_cli_and_on_resume(self):
+        cases = [
+            ('Looker', 'Dashboard', 'preserve', ('--dashboard-fit', 'Captured date control and drill'), 'dashboard'),
+            ('Looker', 'Dashboard', 'preserve', (), 'app'),
+            ('looker', 'dashboard', 'preserve', ('--requires-app',), 'app'),
+            ('looker', 'dashboard', 'redesign', (), 'app'),
+            ('looker', 'look', 'preserve', (), 'app'),
+            ('Looker Studio', 'dashboard', 'preserve', (), 'app'),
+            ('domo', 'dashboard', 'preserve', (), 'app'),
+            ('domo', 'pro-code-app', 'preserve', (), 'app'),
+            ('tableau', 'workbook', 'preserve', (), 'app'),
+            ('powerbi', 'report', 'redesign', (), 'app'),
+            ('looker', 'dashboard', 'redesign', ('--dashboard-fit', 'Existing controls fit'), 'app'),
+            (None, None, 'preserve', (), 'app'),
+        ]
+        # A source dashboard, even with dashboard-compatible interactions, cannot opt another tool into Looker routing.
+        for platform in ('tableau', 'powerbi', 'domo', 'sigma', 'hex', 'qlik', 'thoughtspot', 'metabase',
+                         'microstrategy', 'cognos', 'businessobjects', 'ssrs', 'powerbi_paginated', 'crystal',
+                         'webfocus', 'periscope', 'looker_studio'):
+            cases.append((platform, 'dashboard', 'preserve', ('--dashboard-fit', 'Controls fit'), 'app'))
+        for i, (vendor, kind, treatment, extra, expected) in enumerate(cases):
+            with self.subTest(vendor=vendor, kind=kind, treatment=treatment, extra=extra):
+                root = self.root.parent / str(i)
+                args = ['--source-platform', vendor, '--source-kind', kind] if vendor else []
+                result = self.cli('init', '--output', root, '--name', 'Looker dashboard in project title',
+                                  '--mode', 'migration', '--migration-treatment', treatment, *args, *extra)
+                self.assertEqual(result['surfaces'], [expected])
+                plan = self.cli('plan', '--project', root)
+                self.assertEqual(plan['surfaces'], [expected])
+                self.assertEqual(plan['surface_routing'], result['surface_routing'])
+                self.assertEqual(plan['migration_treatment'], treatment)
+                if expected == 'dashboard':
+                    self.assertEqual(plan['surface_routing']['dashboard_fit'], extra[1])
+                self.assertEqual('app_release_policy' in P.load_project(root)[1], expected == 'app')
+
+    def test_selected_targets_override_source_defaults(self):
+        for i, (vendor, target, surfaces) in enumerate([
+            ('looker', 'app', ['app']), ('tableau', 'dashboard', ['dashboard']),
+            ('looker', 'both', ['dashboard', 'app']), ('powerbi', 'report', ['report']),
+        ]):
+            with self.subTest(vendor=vendor, target=target):
+                result = self.cli('init', '--mode', 'migration', '--migration-treatment', 'preserve',
+                                  '--name', 'Explicit target', '--output', self.root.parent / str(i),
+                                  '--source-platform', vendor, '--source-kind', 'dashboard', '--surface', target)
+                self.assertEqual(result['surfaces'], surfaces)
+                self.assertEqual(result['surface_routing']['basis'], 'selected_target')
+
+    def test_defaults_only_apply_to_migrations(self):
+        for mode in ('net-new', 'enhancement'):
+            error = self.cli('init', '--output', self.root, '--name', 'Existing Topic',
+                             '--mode', mode, expect_ok=False)
+            self.assertIn('--surface', error)
+            self.assertFalse(self.root.exists())
+
+    def test_confirmed_dashboard_fit_and_required_app_behavior_are_consistent(self):
+        args = ('init', '--mode', 'migration', '--migration-treatment', 'preserve', '--output', self.root,
+                '--name', 'Existing report', '--source-platform', 'looker', '--source-kind', 'dashboard')
+        for extra in (('--dashboard-fit', '  '), ('--requires-app', '--dashboard-fit', 'Controls fit')):
+            self.cli(*args, *extra, expect_ok=False)
+            self.assertFalse(self.root.exists())
+
+    def test_net_new_and_enhancement_keep_selected_surfaces_and_plan(self):
+        for mode in ('net-new', 'enhancement'):
+            for target in ('app', 'dashboard', 'both'):
+                root = self.root.parent / (mode + target)
+                args = ('init', '--output', root, '--name', 'Looker dashboard KPI and bar', '--mode', mode,
+                        '--surface', target)
+                self.cli(*args, '--source-platform', 'looker', '--source-kind', 'dashboard',
+                         '--dashboard-fit', 'Interactive dashboard', expect_ok=False)
+                self.assertFalse(root.exists())
+                self.cli(*args)
+                saved = P.load_project(root)[1]
+                self.assertEqual(saved['surfaces'], ['dashboard', 'app'] if target == 'both' else [target])
+                plan = self.cli('plan', '--project', root)
+                for state in (saved, plan):
+                    self.assertNotIn('surface_routing', state)
+                    self.assertNotIn('migration_treatment', state)
+
     def test_pending_handoff_and_conflicting_replies(self):
         P.init(self.root, "Handoff", "migration", "both")
         self.assertEqual(P.load_project(self.root)[1]["migration_treatment"], "pending")

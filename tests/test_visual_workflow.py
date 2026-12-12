@@ -25,8 +25,11 @@ class VisualWorkflow(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name).resolve() / "run"
-        v.ap.init(self.root, "Synthetic visual workflow", "migration", "dashboard")
+        self.prepare_project("dashboard")
+
+    def prepare_project(self, surface, mode="migration"):
+        self.root = Path(self.tmp.name).resolve() / (mode + surface)
+        v.ap.init(self.root, "Synthetic visual workflow", mode, surface)
         source = f.sigma_snapshot()
         self.put("inputs/original.json", source)
         inventory = f.t.translate((self.root / "inputs/original.json").read_bytes(), "sigma-agent", f.SIGMA)
@@ -195,6 +198,62 @@ class VisualWorkflow(unittest.TestCase):
         self.put("evidence/candidate.json", {"tile": "changed"})
         with self.assertRaises(ValueError):
             v.coverage(self.root, "contracts/visual.json", "evidence/candidate.json", ["evidence/comparison.json"], "evidence/coverage.json")
+
+    def test_coverage_rejects_cross_surface_or_mislabeled_native_candidates(self):
+        for project_surface, candidates in (
+            ("dashboard", [{"contract": "oaa-omni-app-native-v1", "surface": "app"},
+                           {"contract": "oaa-omni-app-native-v1", "surface": "dashboard"}]),
+            ("app", [{"contract": "oaa-omni-native-v1"}, {"surface": "dashboard"},
+                     {"contract": "oaa-omni-native-v1", "surface": "app"},
+                     {"kind": "report_candidate"}, {"surface": "unknown"}]),
+        ):
+            if project_surface == "app":
+                self.prepare_project("app")
+            for candidate in candidates:
+                with self.subTest(project_surface=project_surface, candidate=candidate):
+                    self.put("evidence/candidate.json", candidate)
+                    with self.assertRaisesRegex(ValueError, "coverage.*surface"):
+                        v.coverage(self.root, "contracts/visual.json", "evidence/candidate.json", [], "evidence/coverage.json")
+                    self.assertFalse((self.root / "evidence/coverage.json").exists())
+
+    def test_legacy_single_surface_candidate_retains_the_selected_app_cases(self):
+        self.prepare_project("app")
+        v.coverage(self.root, "contracts/visual.json", "evidence/candidate.json", [], "evidence/coverage.json")
+        coverage = v.load(self.root, "evidence/coverage.json")
+        self.assertGreater(coverage["required_cases"], 0)
+        self.assertIn(self.case, coverage["pending_cases"])
+
+    def test_both_surfaces_select_only_the_candidates_assigned_cases(self):
+        self.prepare_project("both")
+        migrated = [item for item in self.req["items"] if item["disposition"] == "migrate"]
+        exclusive = next(item for item in migrated if item["required_cases"])
+        exclusive.update(target_surfaces=["app"], assignment_reference="synthetic App decision")
+        self.put("contracts/visual.json", self.req)
+        v.coverage(self.root, "contracts/visual.json", "evidence/candidate.json", [], "evidence/aggregate.json")
+        all_cases = {case["case_id"] for item in migrated for case in item["required_cases"]}
+        self.assertEqual(set(v.load(self.root, "evidence/aggregate.json")["pending_cases"]), all_cases)
+        for surface, candidate in (("dashboard", {"contract": "oaa-omni-native-v1"}),
+                                   ("app", {"contract": "oaa-omni-app-native-v1", "surface": "app"})):
+            with self.subTest(surface=surface):
+                self.put("evidence/candidate.json", candidate)
+                path = f"evidence/{surface}-coverage.json"
+                v.coverage(self.root, "contracts/visual.json", "evidence/candidate.json", [], path)
+                expected = {case["case_id"] for item in migrated if surface in item["target_surfaces"]
+                            for case in item["required_cases"]}
+                self.assertEqual(set(v.load(self.root, path)["pending_cases"]), expected)
+
+    def test_net_new_and_enhancement_coverage_retain_aggregate_cases(self):
+        for mode in ("net-new", "enhancement"):
+            with self.subTest(mode=mode):
+                self.prepare_project("both", mode)
+                item = next(i for i in self.req["items"] if i["required_cases"] and i["disposition"] == "migrate")
+                item.update(target_surfaces=["dashboard"], assignment_reference="source evidence for this dashboard")
+                self.put("contracts/visual.json", self.req)
+                self.put("evidence/candidate.json", {"contract": "oaa-omni-app-native-v1"})
+                v.coverage(self.root, "contracts/visual.json", "evidence/candidate.json", [], "evidence/coverage.json")
+                all_cases = {c["case_id"] for i in self.req["items"] if i["disposition"] == "migrate"
+                             for c in i["required_cases"]}
+                self.assertEqual(set(v.load(self.root, "evidence/coverage.json")["pending_cases"]), all_cases)
 
     def test_deferred_remains_pending_exclusion_needs_decision(self):
         self.req["items"][0]["disposition"] = "defer"

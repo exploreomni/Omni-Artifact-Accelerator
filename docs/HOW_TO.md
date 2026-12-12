@@ -190,13 +190,13 @@ Add the alias manifest as another `--input` only when selected for the task. Reg
 
 Begin with a bounded source scope: one report, Page, dashboard, workbook or analytical workflow. Preserve original files and IDs, independently list all selected objects and retain unsupported behavior. An image is useful appearance evidence; configuration, original results, observed state and permissions supply different evidence.
 
-Create a separate migration engagement:
+Create a separate migration engagement. The default target is an Omni App. For a one-to-one Looker dashboard, add `--source-platform looker --source-kind dashboard --dashboard-fit "Date and region controls filter the bars and the native drill opens detail"` with a short explanation of how its required behavior fits. Supply `--surface` for an explicitly selected destination. [Migration target selection](../skills/omni-artifact-accelerator/references/work-intent.md#choose-the-migration-target)
 
 ```sh
 OAA_MIGRATION_RUN="$HOME/omni-artifact-runs/migration-pilot"
 python skills/omni-artifact-accelerator/scripts/analyst_project.py init \
   --output "$OAA_MIGRATION_RUN" --name 'Migration pilot' \
-  --mode migration --migration-treatment preserve --surface dashboard
+  --mode migration --migration-treatment preserve
 ```
 
 Use the [parser coverage matrix](parser-coverage.md) to select the correct reader, then the source-specific guide:

@@ -6,6 +6,8 @@ The v0.8.0 local workflow captures or imports source evidence, retains separate 
 
 Use one private engagement created by `analyst_project.py init`. Keep the original capture directory intact. Select one dashboard and all required worksheet placements, controls, parameters, text, legends, images and actions. Every supplied object receives a disposition; repeated worksheet placements remain separate obligations. Freeze an independently reviewed expected manifest and explicit REST-view-to-XML mapping. Names alone do not establish identity.
 
+For a new Tableau migration with an unspecified Omni destination, use a native Omni App. Honor an explicit destination or the surface already saved in the engagement. Carry the source's worksheet marks, tooltips, parameter actions and filter scope into that destination.
+
 Use `reuse_existing` for compatible existing Omni Topics, `omni_semantic_reconstruction` for actual semantic changes, or `warehouse_first_refactor` for reviewed upstream work. A missing route allows analysis but blocks target preparation. The [Tableau design mapping](../../omni-dashboard-designer/references/tableau-mapping.md) defines metric, filter, action, branding and improvement decisions.
 
 ## Acquire source evidence
@@ -50,7 +52,11 @@ python3 /installed/omni-artifact-accelerator/scripts/visual_workflow.py \
 
 Use the actual capture path returned by acquisition; the filename above is illustrative. Fill the route, decision reference, target bindings, proposed design and every required case. When the website is unknown, the workflow retains the branding question. It does not scrape or acquire reusable internet images.
 
-## Standalone existing-Topic path
+## Build on an existing Topic
+
+For an App, bind workbook queries to the source worksheet placements and implement the captured marks, tooltips, selections and actions in the App. If a custom Tableau mark or extension has no direct equivalent, reproduce its observed behavior in the supported App runtime and compare the same source states. Record any missing evidence or unsupported behavior for review. Follow the [native App draft contract](../../omni-app-engineer/references/native-app-contract.md).
+
+### Explicit dashboard target
 
 Author the intended native payload, exact ownership and query bindings first. `analyst_existing_omni_baseline_spec` uses schema version 1 and requires `requirements_path`, `payload_path`, `ownership_path`, `review_ref` and `bindings`. Each binding identifies `source_asset_keys`, `query_key`, `topic`, the complete `query`, and `field_ids`. All paths are engagement-relative.
 
@@ -66,13 +72,13 @@ The request's aggregate input limit remains 256 KiB. If the full source packet e
 
 ## Build, compare and return
 
-Reuse [Omni build/export](../../omni-bi-engineer/references/omni-build-export.md). The target must be an existing named development draft. The BI engineer authors the supported native query/chart configuration; this package does not automatically compile every Tableau mark or expression. The adapter checks ownership, drift, durable intent and readback. Reconcile unknown write outcomes before retrying. No publication tool is exposed.
+For a selected dashboard, use the [Omni dashboard build/export procedure](../../omni-bi-engineer/references/omni-build-export.md) against the existing named development draft. The BI engineer authors the native query and chart configurations and verifies ownership, drift and readback. A combined delivery uses a separate App document and candidate. Reconcile an uncertain write before retrying.
 
 For each numerical case pin the exact worksheet/placement, capture, result attachment and state. Use the existing typed comparison contract plus Tableau's explicit result normalization profile when required. Raw CSV bytes remain authoritative; the validator replays normalization from ordinal columns and the raw-file pin. Duplicate headers, localized values, NULL/blank distinctions, totals and ordering require explicit treatment. Unknown effective state or completeness yields `inconclusive`, even if supplied values match.
 
 Coverage independently accounts for numerical, visual, interaction, accessibility, access and performance cases. Native readback, effective access and business acceptance remain distinct. A supplied passing observation is not an authenticated acceptance.
 
-For standalone work, `migration.py` accepts `analyst_standalone_migration_return_spec` with `scope_sha256`, `baseline_path`, `requirements_path`, `candidate_path`, `execution_receipt_path`, `coverage_path` and `unresolved`. Its return/check recompute the pinned scope, baseline, candidate readback and coverage without a DMA catalog. DMA-backed work retains its existing candidate-bound return and DMA finalizer.
+For standalone work, `migration.py` accepts `analyst_standalone_migration_return_spec` with `scope_sha256`, `baseline_path`, `requirements_path`, `candidate_path`, `execution_receipt_path`, `coverage_path` and `unresolved`. Include `"surface":"app"` for an App. A dashboard uses the original specification without a surface key. A combined return uses `"surface":"both"` and separate `surface_deliveries` for the two documents. The verifier rechecks the pinned scope and each delivery. DMA-backed work retains its existing candidate-bound return and finalizer. [Migration lifecycle](../../omni-backend-handoff/references/migration-lifecycle.md)
 
 ## Local Claude/ChatGPT host access
 

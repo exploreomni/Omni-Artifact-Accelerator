@@ -137,6 +137,20 @@ class InventoryTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'external_presentation'):
                 adapter._raw_chart_guard(payload,self.state)
 
+    def test_looker_renderer_policy_skips_net_new_enhancement_and_redesign(self):
+        adapter = object.__new__(N.NativeAdapter)
+        adapter.target = N.TargetConfig(self.target['origin'], 'testing', 'doc', 'draft', 'model', 'viewer', None)
+        tile = {'type': 'query', 'query': {'fields': ['sales']},
+                'visConfig': {'visConfig': {'visType': 'markdown', 'config': {}}}}
+        payload = {'queryPresentations': {'data': {'3': tile}}}
+        for mode, treatment in (('net-new', None), ('enhancement', None), ('migration', 'redesign')):
+            with self.subTest(mode=mode):
+                adapter.root = self.root.parent / mode
+                R.P.init(adapter.root, 'Independent design', mode, 'dashboard', migration_treatment=treatment)
+                # These routes can author a dashboard without a Looker renderer inventory.
+                requirements = {'source_files': [{}, {'path': 'unused-looker-inventory.json'}]}
+                adapter._raw_chart_guard(payload, self.state, requirements=requirements)
+
     def test_uncompiled_looker_dashboard_cannot_substitute_custom_or_move_unclaimed_markdown(self):
         adapter = object.__new__(N.NativeAdapter)
         adapter.target = N.TargetConfig(self.target['origin'], 'testing', 'doc', 'draft', 'model', 'viewer', None)
@@ -144,13 +158,16 @@ class InventoryTest(unittest.TestCase):
         requirements = {'source_files': [{}, {'path': 'inventory.json'}]}
         R.P.write_json(self.root / 'inventory.json', {'source': {'platform': 'looker'}})
         original = copy.deepcopy(self.state)
-        for renderer in ('markdown', 'vegalite', 'omni-custom-vis'):
+        for renderer in ('markdown', 'vegalite', 'omni-custom-vis', 'omni-kpi', 'basic'):
             with self.subTest(renderer=renderer):
                 tile = {'type': 'query', 'query': {'fields': ['sales']},
                         'visConfig': {'visConfig': {'visType': renderer, 'config': {}}}}
                 with self.assertRaisesRegex(ValueError, 'compile-visual'):
                     adapter._raw_chart_guard({'queryPresentations': {'data': {'3': tile}}},
                                              self.state, requirements=requirements)
+        seed = {'type':'query', 'query':{'fields':['sales']}, 'prefersChart':False,
+                'visConfig':{'chartType':'table', 'visConfig':{'visType':'omni-table','config':{}}}}
+        adapter._raw_chart_guard({'queryPresentations':{'data':{'3':seed}}}, self.state, requirements=requirements)
         self.assertEqual(self.state, original)
         markdown = {'type': 'query', 'query': {'fields': ['sales']},
                     'visConfig': {'visConfig': {'visType': 'markdown', 'config': {}}}}

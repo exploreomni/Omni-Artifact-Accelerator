@@ -17,6 +17,8 @@ The QA reviewer collects evidence independently of the translation. The review s
 
 For each data tile, QA derives the expected renderer from the captured Looker visualization and compares it with the saved Omni presentation and its dashboard placement. A plain KPI, horizontal bar or vertical column must retain its native renderer. Screenshots and matching values can both pass while a renderer substitution fails. A native KPI can store its number, comparison and progress sections in `markdownConfig`; check the section types and bound fields. A literal Markdown replica has a different result.
 
+For a registered Looker plugin, bind the captured source type and registration to an Omni custom visualization (`omni-custom-vis`). Check the saved module and placement against the reviewed implementation and exercise the source interactions. An unknown plugin identifier needs its registration evidence.
+
 For an existing analyst visualization, attach the pre-build published snapshot and frozen compiler receipt under `custom_chart_baseline`. QA can then report an untouched external presentation separately from a newly generated substitution. A receipt must identify the skipped placement, and the saved tile and its placement must match the baseline. A missing baseline leaves an unexplained mismatch open for review.
 
 | Input | What the reviewer supplies |

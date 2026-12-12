@@ -725,6 +725,11 @@ def prepare(root, original, inventory, destination, website=None):
 
 
 def requirements(root, path):
+    root, data, _, _ = _validated_requirements(root, path)
+    return root, data
+
+
+def _validated_requirements(root, path):
     root, project = ap.load_project(root)
     data = load(root, path)
     need(data.get("kind") == "analyst_visual_requirements" and data.get("schema_version") == 1
@@ -842,7 +847,7 @@ def requirements(root, path):
             "requirements.invalid_parity")
         need(item.get("implementation_route") in (None, "native", "custom", "app"),
              "requirements.invalid_implementation_route")
-    return root, data
+    return root, data, project, source["source"]["platform"]
 
 
 def rows(root, record):
@@ -1368,15 +1373,46 @@ def compare(root, spec_path, destination, *, expected_spec_sha256=None):
     return output(root, destination, result)
 
 
+def _migration_candidate_surface(candidate, surfaces, separate_candidates):
+    surface = candidate.get("surface")
+    contract = candidate.get("contract")
+    contract_surface = None
+    if contract == "oaa-omni-native-v1":
+        contract_surface = "dashboard"
+    elif contract == "oaa-omni-app-native-v1":
+        contract_surface = "app"
+    if candidate.get("kind") == "report_candidate":
+        need(contract_surface is None, "coverage.candidate_surface_conflict")
+        contract_surface = "report"
+    if contract_surface:
+        need("surface" not in candidate or surface == contract_surface, "coverage.candidate_surface_conflict")
+        surface = contract_surface
+    if "report" in surfaces:
+        need(candidate.get("surface") in surfaces, "coverage.report_candidate_surface_required")
+    if surface is None and "surface" not in candidate:
+        if len(surfaces) == 1:
+            return surfaces[0]
+        if not separate_candidates:
+            # An untyped, aggregate capture retains obligations from every assigned surface.
+            return None
+    need(surface in surfaces, "coverage.selected_candidate_surface_required")
+    return surface
+
+
 def coverage(root, requirements_path, candidate_path, evidence_paths, destination):
-    root, req = requirements(root, requirements_path)
+    root, req, project, source_platform = _validated_requirements(root, requirements_path)
     req_pin, target_pin = pin(root, requirements_path), pin(root, candidate_path)
     candidate = load(root, candidate_path)
-    surface = candidate.get("surface")
-    if candidate.get("contract") == "oaa-omni-native-v1":
-        surface = "dashboard"
-    if 'report' in req['surface']:
-        need(surface in req['surface'], 'coverage.report_candidate_surface_required')
+    need(isinstance(candidate, dict), "coverage.invalid_candidate")
+    if project["mode"] == "migration":
+        preserve_looker = source_platform == "looker" and project.get("migration_treatment") == "preserve"
+        surface = _migration_candidate_surface(candidate, req["surface"], preserve_looker)
+    else:
+        surface = candidate.get("surface")
+        if candidate.get("contract") == "oaa-omni-native-v1":
+            surface = "dashboard"
+        if "report" in req["surface"]:
+            need(surface in req["surface"], "coverage.report_candidate_surface_required")
     selected_items = surface_items(req, surface) if surface in ("app", "dashboard", "report") else [
         i for i in req["items"] if i["disposition"] == "migrate"]
     expected = {c["case_id"]: c for i in selected_items for c in i["required_cases"]}

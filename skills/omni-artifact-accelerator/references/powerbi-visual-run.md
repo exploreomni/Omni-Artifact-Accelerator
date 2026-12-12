@@ -6,6 +6,8 @@ Use this workflow for a selected ordinary Power BI report page. It combines an i
 
 Select the report, internal page names and dependent pages, including slicers, groups, text/images, hidden tooltip/drill targets, bookmarks and navigation. Keep internal visual IDs separate from captions. Ask for the company website URL and approved brand assets if that answer is missing. Apply the [Power BI mapping guide](../../omni-dashboard-designer/references/powerbi-mapping.md).
 
+For a new ordinary Power BI report migration with an unspecified Omni destination, use a native Omni App. Honor an explicit destination or the surface already saved in the engagement. The selected source page supplies the visual and interaction requirements for that destination.
+
 Choose `reuse_existing`, `omni_semantic_reconstruction` or `warehouse_first_refactor` from the actual requirements and authorization. Preserve the choice throughout. Read-only inventory can proceed before the decision; target construction cannot invent it.
 
 Use the customer's official Fabric IQ MCP for supported discovery, metadata and queries, inspecting its actual tool schemas and authorization. Its results alone do not contain every report object or a complete visual reference. The source wrapper adds bounded supplied-file intake and fixed Microsoft REST reads/exports. The [source contract](../../omni-artifact-translator/references/powerbi-source-contract.md) defines the executable request/envelope and supported operations; [vendor research](../../omni-artifact-translator/references/visual-sources-other-bi.md#power-bi) explains permission/capacity differences.
@@ -63,7 +65,9 @@ Fill every retained object's disposition, route, decision reference, metric/quer
 
 ## Existing Omni Topics and backend collaboration
 
-For `reuse_existing`, prepare the intended native payload, ownership and query bindings, then capture a current typed existing-Omni baseline. Use the shared `omni_native.py baseline-capture` or `native_baseline` host tool. The baseline pins model/Topic definitions, branch ancestry and exact inputs; preparation, execution and export recheck it.
+For an App, bind each query-bearing PBIR visual to its reviewed workbook query and preserve the relationships among slicers, selections, bookmarks and drill targets. Capture a custom visual's data roles, formatting, tooltip and cross-filter behavior. Reproduce the behavior with a query-backed App component and compare it under the captured source states. Where a visual depends on an unavailable extension or ambiguous behavior, retain the gap and seek a decision on any adaptation. Use the [native App draft contract](../../omni-app-engineer/references/native-app-contract.md).
+
+For a selected dashboard using `reuse_existing`, prepare the intended native payload, ownership and query bindings, then capture a current typed existing-Omni baseline. Use the shared `omni_native.py baseline-capture` or `native_baseline` host tool. The baseline pins model/Topic definitions, branch ancestry and exact inputs for the dashboard commands below.
 
 The baseline specification has `schema_version:1`, `kind:analyst_existing_omni_baseline_spec`, `requirements_path`, `payload_path`, `ownership_path`, `review_ref` and `bindings`. Each binding supplies `source_asset_keys`, `query_key`, `topic`, the exact `query`, and all `field_ids`. Paths are engagement-relative; identifiers must come from actual source/target inspection. Requirements must contain the selected route and its decision reference before baseline capture.
 
@@ -101,7 +105,7 @@ Cowork retains its aggregate 256 KiB selected-input budget. Use compact canonica
 
 ## Construct, compare and return
 
-Use the [shared native build/export procedure](../../omni-bi-engineer/references/omni-build-export.md) against an existing named development draft. The BI engineer supplies reviewed native query/chart configuration. Source capture never grants target-write authority. Preparation, execution and exports use separately scoped operator configuration; no publication is implicit.
+For a selected dashboard, use the [native dashboard build/export procedure](../../omni-bi-engineer/references/omni-build-export.md) against an existing named development draft. The BI engineer supplies reviewed native query/chart configuration. For a combined delivery, use a separate document, candidate and readback for the App. Prepare, execute and export under the corresponding operator authorization.
 
 For each numerical case retain the visual ID, query/state fingerprint, original result attachment and explicit completeness evidence. A model ExecuteQueries result is a model query; it is not automatically the visual's actual context. Normalize raw rows with explicit field mappings and typed null/BLANK, decimal, date and ordering rules; retain the original bytes so comparisons can be replayed. HTTP 200 errors, truncation and unknown state/completeness remain failed or inconclusive evidence.
 
@@ -111,7 +115,7 @@ Use the existing coverage lanes for numbers, visuals, interaction, accessibility
 
 For the standalone return, first freeze an `analyst_migration_scope_spec` with schema version 1, `scope_id`, `decision_reference`, `inventory_paths`, complete `units`, and an `independent_source_listing_path` when available. Each unit identifies its `unit_id`, `inventory_path`, `asset_keys`, `disposition`, `rationale`, `frontend_asset_ids` and `surfaces`; see the [scope contract](../../omni-backend-handoff/references/migration-lifecycle.md). Do not include a fabricated backend context.
 
-Create `analyst_standalone_migration_return_spec` with schema version 1 and the frozen `scope_sha256`, `baseline_path`, `requirements_path`, `candidate_path`, `execution_receipt_path`, `coverage_path`, and `unresolved` list. Candidate/execution paths come from actual helper output. Missing native cases stay unresolved even when files are present.
+Create `analyst_standalone_migration_return_spec` with schema version 1 and the frozen `scope_sha256`, `baseline_path`, `requirements_path`, `candidate_path`, `execution_receipt_path`, `coverage_path`, and `unresolved` list for a single surface. An App return includes `"surface":"app"`. A dashboard uses the original specification without a surface key. A combined return uses `"surface":"both"` and separate `surface_deliveries`. Candidate and execution paths come from actual helper output. Missing native cases stay unresolved.
 
 ```sh
 python3 /installed/omni-backend-handoff/scripts/migration.py freeze \

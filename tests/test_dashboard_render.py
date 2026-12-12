@@ -228,6 +228,79 @@ class RenderReview(unittest.TestCase):
         self.assertEqual({row["renderer"]["status"] for row in report["tiles"]}, {"source_text"})
         self.assertEqual(report["blockers"], [])
 
+    def test_registered_source_plugin_preserves_one_tile_and_verifies_the_reviewed_rendering(self):
+        type_id = 'fixture::range_bands'
+        self.engagement(source_type=type_id)
+        spec = self.spec
+        recipe = json.loads((self.root/spec['fidelity_spec']['path']).read_text())
+        binding = json.loads((self.root/spec['bindings']['path']).read_text())
+        registration = {'origin':'looker_manifest','source_instance':FIX.request()['source_instance'],
+                        'project':'fixture','visualization':{'id':'range_bands','file':'charts/ranges.js'}}
+        pin = self.pin('registered-visualization',registration)
+        recipe['custom_visualizations'] = {type_id:pin}
+        spec['fidelity_spec'] = self.pin('registered-recipe',recipe)
+        self.fidelity = L.dashboard_fidelity(self.root,recipe)
+        self.visual = self.fidelity['assets'][0]['visual_parity']
+        spec['fidelity'] = self.pin('registered-fidelity',self.fidelity)
+        nodes = R._container_nodes(self.readback['state']['containers'])
+        own = {'query_keys':['1'],'container_keys':list(nodes)}
+        def build(protected=()):
+            return R.VISUAL.compile_visual(self.fidelity,binding,own,self.readback['state'],R._container_nodes,
+                                           protected_query_keys=protected)
+        self.assertIn('chart.custom_visualization',[op['property'] for op in self.visual['operations']])
+        with self.assertRaisesRegex(ValueError,'bind_reviewed_custom_renderer'):
+            build()
+        self.assertEqual(build(['1'])[0],{})
+        self.refresh_observations()
+        self.assertIn('source_renderer_unresolved:sales:cp1',R.review(self.root,spec)['blockers'])
+        case = self.fidelity['assets'][0]['cases'][0]
+        code = {'need':'source_plugin',
+                'reason':'Retain range behavior','interaction_tradeoff':'Custom hover requires testing',
+                'renderer':'omni-custom-vis','chart_type':'custom','source_registration_sha256':pin['sha256'],
+                'config':{'module':'export function render(row) { return row["orders.count"]; }',
+                          'manifest':{'name':'Reviewed bands'}}}
+        for b in binding['placements']:
+            b.update(code_chart=code,binding_id=case['binding_id'])
+        spec['bindings'] = self.pin('reviewed-plugin',binding)
+        code['source_registration_sha256']='f'*64
+        with self.assertRaisesRegex(ValueError,'bind_reviewed_custom_renderer'):
+            build()
+        code['source_registration_sha256']=pin['sha256']
+        code['renderer']='vegalite'
+        with self.assertRaisesRegex(ValueError,'bind_reviewed_custom_renderer'):
+            build()
+        code['renderer']='omni-custom-vis'
+        prior_query = copy.deepcopy(self.query)
+        payload,report=build()
+        self.assertEqual(report['generated_custom_keys'],['1'])
+        self.assertEqual(report['code_chart_reasons']['1']['registration_sha256'],pin['sha256'])
+        tile=payload['queryPresentations']['data']['1']
+        self.assertEqual(tile['query'],prior_query)
+        self.readback['state']['queryPresentations']['data']['1']=tile
+        def review():
+            spec['readback']=self.pin('saved-plugin-readback',self.readback)
+            spec['saved_audit']=self.pin('new-audit',R.audit_saved_queries(self.root,spec,self.runner))
+            self.refresh_observations()
+            return R.review(self.root,spec)
+        matched=review()
+        self.assertEqual({row['renderer']['status'] for row in matched['tiles']},{'matched'})
+        self.assertIn('custom_chart_render_unobserved:1',matched['blockers'])
+        inner=tile['visConfig']['visConfig']
+        inner.update(inner.pop('config'))
+        self.assertTrue(R.VISUAL.renderer_matches(report['renderer_decisions'][0],tile,binding['placements'][0],case))
+        inner['module'] += ' // Different module'
+        self.assertIn('source_renderer_mismatch:sales:cp1',review()['blockers'])
+        tile['visConfig']={'chartType':'custom','visConfig':{'visType':'vegalite','config':{'spec':{'mark':'point'}}}}
+        self.assertIn('source_renderer_mismatch:sales:cp1',review()['blockers'])
+        tile['visConfig']={'chartType':'point','visConfig':{'visType':'basic','config':{}}}
+        self.assertIn('source_renderer_mismatch:sales:cp1',review()['blockers'])
+        protected=R._renderer_review(self.visual,binding['placements'][0],tile,nodes['cp1'],True,[case])
+        self.assertEqual((protected['status'],protected['preserved_external']),('mismatch',True))
+        # Evidence from a different source instance, or an edited registration, cannot replay the fidelity receipt.
+        self.pin(pin['path'],{**registration,'source_instance':'elsewhere.example'})
+        with self.assertRaisesRegex(ValueError,'changed|mismatch'):
+            review()
+
     def test_unqualified_vega_replacement_of_a_standard_bar_is_held(self):
         self.engagement(source_type="looker_bar")
         self.readback["state"]["queryPresentations"]["data"]["1"]["visConfig"] = {

@@ -10,6 +10,18 @@ For a migration ask **“Should we preserve the existing experience, or redesign
 | Migrate and redesign | Review three distinct concepts against the same pinned source scope. Choose one, then resolve detailed design. | Retain the accepted source obligations across all concepts, target mappings and QA. |
 | Build new | Qualify data, create a narrative and interview for the product before presenting three concepts. Resolve the selected concept before building. | Verify the chosen experience, its governed queries and original product requirements. |
 
+### Choose the migration target
+
+Use a destination the user requested or selected in a handoff. On resume, read the saved surfaces. For a new migration without a selected destination, the host supplies the identified source product and artifact kind to `init`. Check the captured filters, cross-tile actions, custom visual behavior and navigation. When those fit a native Looker-to-Omni dashboard, supply the observed basis using `--dashboard-fit`. An unknown fit keeps the App default. The agent can make this assessment from existing evidence. The helper returns the selected surface and the reason in `surface_routing`.
+
+| Source and intent | Default Omni target |
+| --- | --- |
+| Preserve a Looker dashboard one-for-one, including a supported mix of ordinary charts and custom visualizations | Dashboard. Pass `--source-platform looker --source-kind dashboard --dashboard-fit "Date and region controls filter the bars and the native drill opens detail"` with the preserve treatment, using a short source-based explanation. Map built-ins to native charts and source plugins to reviewed custom visualizations. |
+| The source requires App behavior, such as a multi-step workflow that dashboard controls cannot reproduce | App. Pass `--requires-app` and retain the actual capability gap in the brief. |
+| Redesign a Looker dashboard, migrate a standalone Look or Looker Studio report, or migrate another platform such as Tableau, Domo or Power BI | App. Preserve source obligations and apply the selected treatment on that surface. |
+
+If the source is still unidentified, the default is App. Use the user's request or retained evidence for the platform and kind. A dashboard named as the **source** only identifies what to migrate. Supply `--surface` when a **destination** was selected, including an explicit dashboard, App, both, or report. When that destination cannot reproduce required behavior, explain the specific gap before changing the scope. A preserved custom visual on an App needs its own component and behavioral checks. Native dashboards use the placement-level renderer check.
+
 ### Start or resume
 
 From the selected checkout, use the existing standard-library helper. With missing work intent it returns the question and choices. A choice prompt creates no engagement.
@@ -24,7 +36,7 @@ After the answer, initialize once with a private sibling directory. For redesign
 
 ```sh
 python3 -I -S -B "$OAA_PROJECT" init --output "$OAA_RUN" --name 'Service reporting' \
-  --mode migration --migration-treatment preserve --surface app --selection-policy conversation-evidence-v1
+  --mode migration --migration-treatment preserve --source-platform tableau --source-kind workbook --selection-policy conversation-evidence-v1
 ```
 
 A continuation initialized from a handoff may already have a migration project with a pending treatment. From that project, record the user’s answer with `migration-select --project "$OAA_RUN" --migration-treatment preserve` (or `redesign`). Connected hosts can submit the same answer through `execution_lifecycle/migration_select` with a request containing `migration_treatment`. A repeated identical selection is safe. Existing engagements without a treatment keep their recorded workflow. Reuse the selected DMA Topic and the host's [CLI or MCP connection](omni-cli-setup.md) on either route.
@@ -38,7 +50,7 @@ A continuation initialized from a handoff may already have a migration project w
 
 ### One-for-one dashboards
 
-Read the last scope decision before planning or resuming. List the distinct source dashboard IDs and capture each supplied URL verbatim in private evidence, including repeated and empty filter parameters. Tabs, tiles and filtered URLs for the same dashboard are views or test cases within that document. Replace stale host tasks immediately when the user adds or removes a dashboard. Retain earlier captures as history. On a changed scope, record a revised baseline and bind the user's confirmation to that revision. A prior choice covers the scope it actually showed. If the saved engagement explicitly selected a different treatment, preserve its history and start the corrected route using the existing source evidence.
+Use this procedure once a native dashboard destination has been selected. Read the last scope decision before planning or resuming. List the distinct source dashboard IDs and capture each supplied URL verbatim in private evidence, including repeated and empty filter parameters. Tabs, tiles and filtered URLs for the same dashboard are views or test cases within that document. Replace stale host tasks immediately when the user adds or removes a dashboard. Retain earlier captures as history. On a changed scope, record a revised baseline and bind the user's confirmation to that revision. A prior choice covers the scope it actually showed. If the saved engagement explicitly selected a different treatment, preserve its history and start the corrected route using the existing source evidence.
 
 Use the [dashboard scope and document mapping](migration-fidelity.md#one-for-one-document-scope). The technical handoff maps source tiles, layout, saved Topic queries, filter bindings, interactions and expected results. Use source evidence for the visual decisions. Produce one local candidate per selected dashboard. Learn the payload from the packaged native contract, or read the specifically authorized target parent when needed.
 
