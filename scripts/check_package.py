@@ -9,6 +9,23 @@ ROOT = Path(__file__).resolve().parents[1]
 IGNORED = {".git", ".venv", "venv", "node_modules", "__pycache__", ".ruff_cache", ".pytest_cache"}
 
 
+def distribution_errors(root, package):
+    """The full skills bundle must carry the same terms as the repository checkout."""
+    errors = []
+    if package.get("license") != "SEE LICENSE IN LICENSE":
+        errors.append("package.json license must reference the root LICENSE")
+    for name in ("LICENSE", "NOTICE.md"):
+        original = root / name
+        bundled = root / "skills" / "omni-artifact-accelerator" / name
+        if any(path.is_symlink() or not path.is_file() for path in (original, bundled)):
+            errors.append(f"missing or non-regular distribution file: {name}")
+        else:
+            raw = original.read_bytes()
+            if not raw.strip() or bundled.read_bytes() != raw:
+                errors.append(f"skills bundle must carry the exact root {name}")
+    return errors
+
+
 def metadata_scalars(text, keys, indent=""):
     """Read this repository's small scalar-only metadata profile, not general YAML.
 
@@ -39,7 +56,7 @@ def metadata_scalars(text, keys, indent=""):
 def check(root=ROOT):
     package = json.loads((root / "package.json").read_text(encoding='utf-8'))
     names = package["skills"]
-    errors, links = [], 0
+    errors, links = distribution_errors(root, package), 0
     if len(names) != len(set(names)):
         errors.append("duplicate package skill")
     actual = {p.name for p in (root / "skills").iterdir() if p.is_dir()}

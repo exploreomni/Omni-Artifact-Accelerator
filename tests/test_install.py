@@ -106,9 +106,61 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(len(preview["skills"]), count)
         installed = fixture_install(self.destination, apply=True)
         self.assertTrue(installed["applied"])
+        for name in ("LICENSE", "NOTICE.md"):
+            self.assertEqual((self.destination / "omni-artifact-accelerator" / name).read_bytes(),
+                             (installer.ROOT / name).read_bytes())
+        dma = Path("omni-bi-engineer/references/semantic-modeler/LICENSE-DMA.txt")
+        self.assertEqual((self.destination / dma).read_bytes(), (installer.ROOT / "skills" / dma).read_bytes())
         again = fixture_install(self.destination, apply=True)
         self.assertTrue(all(row["action"] == "unchanged" for row in again["skills"]))
         self.assertEqual(len(list(self.destination.iterdir())), count)
+
+    def test_pre_notice_archive_upgrades_orchestrator_and_preserves_customizations(self):
+        main = "omni-artifact-accelerator"
+        contents = {main: "Orchestrator", "omni-bi-engineer": "Engineering"}
+        old = self.make_source("pre-notice", "1", contents, installer.PACKAGE_NAME)
+        current = self.make_source("with-notices", "2", contents, installer.PACKAGE_NAME)
+        for name in ("LICENSE", "NOTICE.md"):
+            text = (installer.ROOT / name).read_bytes()
+            (current / name).write_bytes(text)
+            (current / "skills" / main / name).write_bytes(text)
+        archive = self.archive(old)
+        archive_digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        fixture_install(self.destination, apply=True, source=old)
+        self.assertEqual(installer.verify(self.destination, current)["skills"][0]["missing"], ["LICENSE", "NOTICE.md"])
+        preview = fixture_install(self.destination, source=current, upgrade_from=archive)
+        self.assertEqual([row["action"] for row in preview["skills"]], ["upgrade", "unchanged"])
+        self.assertEqual(preview["baseline"]["sha256"], archive_digest)
+        fixture_install(self.destination, apply=True, source=current, upgrade_from=archive)
+        self.assertEqual(installer.verify(self.destination, current)["status"], "matching")
+        self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(), archive_digest)
+        again = fixture_install(self.destination, source=current, upgrade_from=archive)
+        self.assertTrue(all(row["action"] == "unchanged" for row in again["skills"]))
+        customized = self.destination / main / "NOTICE.md"
+        customized.write_text("Operator changes")
+        with self.assertRaisesRegex(ValueError, "customized or unrelated"):
+            fixture_install(self.destination, apply=True, source=current, upgrade_from=archive)
+        self.assertEqual(customized.read_text(), "Operator changes")
+
+    def test_package_check_requires_matching_terms_and_package_reference(self):
+        checker_path = installer.ROOT / "scripts/check_package.py"
+        spec = importlib.util.spec_from_file_location("installer_package_checks", checker_path)
+        checker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(checker)
+        package = {"license": "SEE LICENSE IN LICENSE"}
+        source = self.root / "distribution"
+        skill = source / "skills/omni-artifact-accelerator"
+        skill.mkdir(parents=True)
+        for name in ("LICENSE", "NOTICE.md"):
+            (source / name).write_bytes(name.encode())
+            (skill / name).write_bytes(name.encode())
+        self.assertEqual(checker.distribution_errors(source, package), [])
+        self.assertTrue(checker.distribution_errors(source, {}))
+        (skill / "NOTICE.md").write_bytes(b"old notice")
+        self.assertTrue(checker.distribution_errors(source, package))
+        (skill / "NOTICE.md").write_bytes((source / "NOTICE.md").read_bytes())
+        (source / "LICENSE").unlink()
+        self.assertTrue(checker.distribution_errors(source, package))
 
     def test_verify_detects_missing_changed_and_extra_files_without_writing(self):
         source = self.make_source("verify-source", "0.17.0", {"omni-alpha": "Source skill"})

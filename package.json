@@ -2,6 +2,7 @@
   "name": "omni-artifact-accelerator",
   "version": "0.40.0",
   "private": true,
+  "license": "SEE LICENSE IN LICENSE",
   "description": "Portable analyst skills for native Omni Apps, dashboards and Reports Beta preparation",
   "skills": [
     "omni-artifact-accelerator",

@@ -466,3 +466,9 @@ requires distinct target documents and separate evidence.
 Claude and ChatGPT tool support depends on the actual host/account configuration. The included [local host workflow](skills/omni-artifact-accelerator/references/connected-visual-migration.md) does not provision a remote connector or give a web chat access to a local process. A clearly recorded operator-assisted file workflow remains available where direct integration is unavailable.
 
 [How to use the package](docs/HOW_TO.md) · [Parser coverage](docs/parser-coverage.md) · [Testing](docs/TESTING.md) · [Data Model Accelerator](https://github.com/exploreomni/Data-Model-Accelerator)
+
+## Licensing
+
+Customers can run and modify the accelerator internally. Partners can charge for migration services and deliver the resulting dashboards, Apps, reports and models. Free forks are permitted with attribution and a description of changes. Selling a copy or rebranded fork, commercially sublicensing the accelerator, or charging for hosted access requires a separate written agreement. Contact the repository maintainers for commercial licensing. [License](LICENSE) · [Attribution and third-party notices](NOTICE.md)
+
+When sharing a standalone skill, include the license and notices with the copy. Keep the original DMA MIT notice with the adapted Topic modeling guidance. [Modeler provenance](skills/omni-bi-engineer/references/semantic-modeler/PROVENANCE.md)

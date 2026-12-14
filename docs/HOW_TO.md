@@ -6,6 +6,8 @@ Start with a business question, a migration source or an existing model. The orc
 
 For first use, follow the [three-step local quick start](../README.md#quick-start). Your assistant reads the cloned repository directly and sets up your project in a sibling folder.
 
+The complete skills bundle carries its [license](../skills/omni-artifact-accelerator/LICENSE) and [notice](../skills/omni-artifact-accelerator/NOTICE.md) inside the orchestrator directory. When packaging a permitted standalone skill or subset, include those two files with the material you distribute. Keep applicable component notices with their files, including the [DMA attribution and license](../skills/omni-bi-engineer/references/semantic-modeler/LICENSE-DMA.txt) when including the adapted semantic modeler.
+
 ### Resume a project on its original version
 
 Reopen the original workspace, select the same checkout and ask the assistant to continue the existing project. Source checks include the checkout path, revision and product files. Moving an identical clone or pulling new product files into the active checkout can make the saved startup stale.
