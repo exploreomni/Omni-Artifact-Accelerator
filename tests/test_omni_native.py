@@ -169,6 +169,33 @@ class NativeTests(unittest.TestCase):
         self.assertNotIn("standalone_baseline", candidate)
         self.assertEqual(self.adapter.execute(result["candidate_sha256"], "authorized")["status"], "readback_matched")
 
+    def test_chart_compiler_selects_looker_checks_only_for_looker_dashboard_migrations(self):
+        project = native.WORKFLOW.ap
+        config = {'spec':{'mark':'point','encoding':{'x':{'field':'day','type':'temporal',
+                   'axis':{'labelExpr':'date(datum.value)+1'}}}}}
+        tile = {'type':'query','query':{'fields':['day']},'visConfig':{'chartType':'custom',
+                'visConfig':{'visType':'vegalite','config':config}}}
+        bound = {'source_type':'scatter','model_reference':'reviewed model','model_fields':{'day':'DATE'},
+                 'code_chart':{'need':'specialized_scatter','native_sufficient':False,
+                               'reason':'Inset scale','native_capability':'Native scatter',
+                               'interaction_tradeoff':'Separate drill'}}
+        compiled = []
+        for mode,platform in [('net-new',None),('migration','tableau'),('migration','looker')]:
+            root = self.root.parent / (platform or 'new')
+            project.init(root,'Example',mode,'dashboard','none',source_platform=platform,
+                         migration_treatment='preserve' if platform else None)
+            project.write_json(root/'template.json',{'queryPresentations':{'data':{'1':tile}}})
+            project.write_json(root/'bindings.json',{'1':bound})
+            args = root,'template.json','bindings.json','out.json'
+            if platform=='looker':
+                with self.assertRaisesRegex(ValueError,'date.label_offset'):
+                    native._compile_chart_payload(*args)
+                self.assertFalse((root/'out.json').exists())
+            else:
+                native._compile_chart_payload(*args)
+                compiled.append((root/'out.json').read_bytes())
+        self.assertEqual(compiled[0],compiled[1])
+
     def test_source_neutral_chart_prepare_pins_model_fields_and_native_choice(self):
         # The established Sigma migration fixture uses the same entry as Tableau, Domo and net-new work.
         tile = self.payload['queryPresentations']['data']['2']

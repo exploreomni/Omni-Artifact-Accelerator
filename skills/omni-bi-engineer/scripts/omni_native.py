@@ -445,7 +445,8 @@ def _compile_visual(root, target, inspection, fidelity_path, bindings_path, owne
                      "snapshot_sha256":inspection["snapshot_sha256"], "report":report, "pins":pins}
 
 
-def _check_uncompiled_chart_patch(payload, state, previous=None, chart_bindings=None, *, looker_preserve=False):
+def _check_uncompiled_chart_patch(payload, state, previous=None, chart_bindings=None, *,
+                                  looker_preserve=False, looker_dates=False):
     """Recheck typed code candidates and preserve any external presentations from the last inventory."""
     updates = payload.get('queryPresentations', {}).get('data', {})
     inventory = _rebuild_tools().CHARTS
@@ -476,7 +477,8 @@ def _check_uncompiled_chart_patch(payload, state, previous=None, chart_bindings=
     inventory.check_writes((previous or {}).get('target', {}), (previous or {}).get('revision'),
                            state, payload, previous, preserve_markdown=looker_preserve)
     if chart_bindings is not None:
-        result = inventory.rules().validate_dashboard_candidate({'queryPresentations':{'data':proposed}},chart_bindings)
+        result = inventory.rules().validate_dashboard_candidate({'queryPresentations':{'data':proposed}},chart_bindings,
+                                                               looker=looker_preserve or looker_dates)
         if result['status'] == 'blocked':
             raise NativeError('Custom chart binding or validation changed: ' + json.dumps(result['findings'],separators=(',',':')))
         return result
@@ -489,6 +491,7 @@ def _compile_chart_payload(root, payload_path, binding_path, output):
     bindings = P.read_json(P.relative_file(root,binding_path))[0]
     charts = _rebuild_tools().CHARTS
     rules = charts.rules()
+    looker = charts.looker_migration(P.load_project(root)[1])
     data = payload.get('queryPresentations',{}).get('data',{})
     custom = {key for key,tile in data.items() if isinstance(tile,dict) and charts.presentation(tile)[0] in charts.CODE}
     if not isinstance(bindings,dict) or not custom or custom != bindings.keys():
@@ -505,8 +508,9 @@ def _compile_chart_payload(root, payload_path, binding_path, output):
         inner = outer.get('visConfig')
         if not isinstance(inner,dict) or not isinstance(inner.get('config'),dict) or inner.get('visType') != kind:
             raise NativeError('Compound presentation requires the inspected v2 write envelope')
-        inner['config'] = rules.prepare_config(kind, config, fields, source=key)
-    report = rules.validate_dashboard_candidate({'queryPresentations':{'data':{k:data[k] for k in custom}}},bindings)
+        inner['config'] = rules.prepare_config(kind, config, fields, source=key, looker=looker)
+    report = rules.validate_dashboard_candidate({'queryPresentations':{'data':{k:data[k] for k in custom}}},
+                                                bindings, looker=looker)
     if report['status'] == 'blocked':
         raise NativeError('Compiled custom chart validation failed')
     P.routing_helper('stage_gates')._relative(output)
@@ -942,22 +946,27 @@ class NativeAdapter:
     def _raw_chart_guard(self, payload, state, live=False, chart_bindings=None, requirements=None):
         tools = _rebuild_tools()
         looker_preserve = False
-        if requirements:
+        looker_dates = False
+        if requirements or chart_bindings:
             _, project = WORKFLOW.ap.load_project(self.root)
-            if (project['mode'] == 'migration' and project.get('migration_treatment') == 'preserve'
-                    and 'dashboard' in project['surfaces']):
+            source = None
+            if (requirements and project['mode'] == 'migration' and 'dashboard' in project['surfaces']
+                    and (project.get('migration_treatment') == 'preserve' or chart_bindings)):
                 inventory = WORKFLOW.load(self.root, requirements['source_files'][1]['path'])
-                looker_preserve = inventory.get('source', {}).get('platform') == 'looker'
+                source = inventory.get('source', {})
+                looker_preserve = (project.get('migration_treatment') == 'preserve'
+                                   and source.get('platform') == 'looker')
+            looker_dates = tools.CHARTS.looker_migration(project,source)
         for previous in tools.registry(self.root).values():
             target = previous['target']
             if target['origin'] == self.target.base_url and target['document_id'] == self.target.document_id:
                 report = _check_uncompiled_chart_patch(payload,state,previous,chart_bindings,
-                                                       looker_preserve=looker_preserve)
+                                                       looker_preserve=looker_preserve,looker_dates=looker_dates)
                 if live and previous.get('tiles'):
                     self._visual_destination(previous)
                 return report
         return _check_uncompiled_chart_patch(payload,state,chart_bindings=chart_bindings,
-                                            looker_preserve=looker_preserve)
+                                            looker_preserve=looker_preserve,looker_dates=looker_dates)
 
     def chart_inventory(self, folders, output, types_path=None):
         """Read the chosen published folders using this profile. Persist a private inventory locally."""
@@ -999,7 +1008,7 @@ class NativeAdapter:
             return {"phase":"published", "target":row, "state":state, "field_types":field_types}
         result = tools.audit_folders(self.root, self.target.base_url, folders, page, read, confirm_listing=True)
         tools.P.write_json(self.root / output, result)
-        return {"status":result["status"], "tiles":len(result["tiles"]), "report":output}
+        return tools.CHARTS.audit_summary(result,output)
 
     def _visual_destination(self, bindings):
         """Only read the configured folder and the named published document. Never follow response URLs."""

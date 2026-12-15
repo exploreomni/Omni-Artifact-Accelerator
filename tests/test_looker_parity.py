@@ -415,6 +415,75 @@ class Parity(unittest.TestCase):
         self.assertNotIn('17.987654321',json.dumps(observed))
         self.assertFalse(observed['cause_established'])
 
+    def test_map_projection_requires_both_numeric_coordinate_columns_for_parity(self):
+        class MapSource(Scoped):
+            def __call__(self, method, url, token, body, maximum, timeout):
+                path=urlsplit(url).path
+                if path.endswith('/run/sql'):
+                    return 200,{'content-type':'text/plain'},b'SELECT site, units, lat, lon FROM map_fixture'
+                if path.endswith('/queries/q-trend'):
+                    q=query('q-trend')
+                    for name in ('limit','sorts','pivots','dynamic_fields','total','row_total'):
+                        q.pop(name,None)
+                    q['fields'].append('stock.point')
+                    q['vis_config']={'type':'looker_map','point_color_mode':'value'}
+                    return reply(q)
+                return super().__call__(method,url,token,body,maximum,timeout)
+        self.transport=MapSource()
+        capture=C.capture(self.cap['request'],self.root/'map',token=TOKEN,transport=self.transport,
+                          now=NOW,allow_source_read=True)
+        self.cap,self.capfile=capture['capture'],Path(capture['output'])
+        spec=self.mapping()
+        item=spec['cases'][self.key]
+        coords={'latitude':'catalog.lat','longitude':'catalog.lon'}
+        item['mapping']['fields']['stock.point']=coords
+        def read(side,method,path,body):
+            status,data=original(side,method,path,body)
+            if not path.endswith('/sql_queries'):
+                data=b''.join(row+b','+addition+b'\n' for row,addition in zip(
+                    data.splitlines(),[b'Lat,Lon',b'41,-81',b'41,-81',b'41,-81']))
+            return status,data
+        original=self.host.request
+        self.host.request=read
+        for profile in item['profiles'].values():
+            profile['headers'].extend(['Lat','Lon'])
+            profile['columns'].extend([{'ordinal':2,'field':'lat'},{'ordinal':3,'field':'lon'}])
+        out=self.root/'observed'
+        A.run_bound(self.root,spec,self.key,self.host,out)
+        self.assertEqual(self.host.calls[-1][3]['query']['fields'][-2:],list(coords.values()))
+        item['observation']=self.pin(out/'observation.json')
+        path=self.root/'map.json'
+        for key in ('lat','lon'):
+            item['columns'].append({'source':key,'target':key,'source_field':'stock.point',
+                                    'target_field':'catalog.'+key,'type':'number'})
+            self.file(path.name,spec)
+            result=A.compare(path)
+            self.assertEqual(result['status']=='matched',key=='lon',result)
+        item['columns'][-1]['type']='string'
+        self.file(path.name,spec)
+        self.assertNotEqual(A.compare(path)['status'],'matched')
+
+    def test_legacy_rebuilt_on_routes_the_entire_tile_to_combined_comparison(self):
+        spec = self.mapping()
+        spec.update(scope=['tile-merged'],cases={})
+        cases = A.plan(self.cap,spec['scope'])['cases']
+        for marker in ('combined_query', ['region','month'], True):
+            with self.subTest(marker=marker):
+                spec['cases'][cases[0]['binding_id']] = {'mapping':{'merge':{'rebuilt_on':marker}}}
+                self.file('legacy-merge.json',spec)
+                result = A.compare(self.root/'legacy-merge.json')
+                self.assertEqual(result['cases'],[])
+                self.assertEqual(result['merged_results'][0]['cause'],'missing_or_invalid_merged_evidence')
+                self.assertEqual(result['merged_result_reconciliation_required'],['tile-merged'])
+                with self.assertRaisesRegex(ValueError,'use_merged_result_comparison'):
+                    A.run_bound(self.root,spec,cases[-1]['binding_id'],self.host,self.root/'no-run')
+        self.assertFalse(self.host.calls)
+        with self.assertRaisesRegex(ValueError,'without_source_merge_lineage'):
+            A.rebuilt_ids(spec,[{**cases[0],'merge_component':None}])
+        spec['cases'][cases[0]['binding_id']]['mapping']['merge']['rebuilt_on'] = ''
+        with self.assertRaisesRegex(ValueError,'invalid_rebuilt_merge_marker'):
+            A.rebuilt_ids(spec,cases)
+
     def test_rebuilt_merge_uses_combined_result_and_holds_on_missing_access_or_rows(self):
         spec=self.mapping()
         spec.update(scope=['tile-merged'],cases={})

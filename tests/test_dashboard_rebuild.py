@@ -88,11 +88,28 @@ class RebuildTests(unittest.TestCase):
             R.plan(self.root,self.port,limit=0)
         self.assertFalse((self.root/R.STATE).exists())
 
+    def test_look_and_dashboard_with_same_id_keep_distinct_receipts(self):
+        source = dict(platform='looker',origin=self.source['origin'],look_id=self.source['dashboard_id'])
+        look = dict(self.asset,source=source,target=dict(self.target,document_id='look'))
+        self.assertEqual(len(R.asset_roster(dict(self.port,assets=[look,self.asset]))),2)
+        self.assertEqual(R.identity(self.asset),R.hash_json(self.source))
+        with self.assertRaisesRegex(ValueError,'single_look_capture_required'):
+            R.source_matches(self.root,look)
+        look['capture']=self.pin('single-look',{'schema_version':'looker-visual-capture.v1','source':{
+            'identity':{'source_instance':source['origin'],'dashboard_id':'parent'},
+            'dashboard_export':{'id':'parent','dashboard_elements':[{'id':'slot','look_id':source['look_id']}]}}})
+        self.assertEqual(R.source_matches(self.root,look),'parent')
+        source['look_id']='another'
+        with self.assertRaisesRegex(ValueError,'single_look_capture_required'):
+            R.source_matches(self.root,look)
+
     def test_verified_stamp_retry_drift_and_source_change(self):
         render = Mock()
+        self.report['custom_charts']=[{'tile_key':'1','post_publish_hover':'verified'}]
         render.review.return_value = self.report
         with patch.object(R,'sibling',return_value=render), patch.object(R,'freeze_check') as freeze:
             stamp = R.record(self.root,self.port,self.delivery)
+            self.assertEqual(R.registry(self.root)[R.hash_json(self.source)]['custom_charts'],self.report['custom_charts'])
             self.assertEqual(freeze.call_args.args[-1],self.report['candidate_sha256'])
             self.assertEqual(R.record(self.root,self.port,self.delivery)['status'],'already_recorded')
             self.assertEqual(R.plan(self.root,self.port)['assets'][0]['action'],'target_drift')
@@ -219,8 +236,10 @@ class RebuildTests(unittest.TestCase):
         gate = {'required':True,'release_ready':True,'candidate_sha256':'2'*64}
         with patch.object(R,'sibling',return_value=renderer), patch.object(R,'freeze_check'), \
                 patch.object(R.P,'stage_require',return_value=gate), \
-                patch.object(R,'record',return_value={'status':'recorded','stamp_sha256':'s'}):
+                patch.object(R,'record',return_value={'status':'recorded','stamp_sha256':'s'}), \
+                patch.object(R.CHARTS,'check_writes',wraps=R.CHARTS.check_writes) as writes:
             batch = R.run_batch(self.root,dict(self.port,assets=assets),host,limit=2)
+        self.assertTrue(writes.called and all(c.kwargs['preserve_markdown'] for c in writes.call_args_list))
         self.assertEqual([row['status'] for row in batch['results']],['draft_blocked','recorded','recorded'])
         self.assertEqual(batch['results'][0]['conflict']['drafts'][0]['draft_id'],'other-draft')
         self.assertEqual(len(submitted),3)

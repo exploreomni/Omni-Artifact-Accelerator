@@ -87,6 +87,9 @@ def plan(cap, selected=None):
             if not q:
                 case['reason']='missing_component_query_definition'
             else:
+                kind = M.map_kind(q,element,deps.get(('merge_query',merges[0])) if len(merges)==1 else None)
+                if kind:
+                    case['map_kind'] = kind
                 state=req['state']
                 row={}
                 problem=P.tile_binding(dash,element,P.filter_defaults(dash),q,{'controls':state['filters'],
@@ -140,8 +143,10 @@ def target_request(case, mapping, target, defaults, query, source_filters):
          'exact_https_target_origin_required')
     require_fields=query.get('fields')
     fm=mapping.get('fields')
-    need(M.ids(require_fields) and isinstance(fm,dict) and set(fm)==set(require_fields) and
-         M.ids(list(fm.values())) and fm, 'field_crosswalk_required')
+    projection = M.projected_fields(require_fields,fm,case.get('map_kind') if case else M.map_kind(query,{}))
+    if any(isinstance(v,dict) for v in fm.values()):
+        need(not query.get('pivots') and query.get('dynamic_fields') in (None,'',[],'[]'),
+             'map_location_calculations_require_review')
     need(isinstance(defaults,dict) and set(defaults)=={'target','filters','profile','filter_contract'} and
          defaults['target']==target and defaults['profile']==PROFILE,'topic_default_destination_changed')
     mapped=mapping.get('filter_map')
@@ -167,7 +172,8 @@ def target_request(case, mapping, target, defaults, query, source_filters):
     sorts = []
     for sort in query.get('sorts') or []:
         parts=sort.split() if isinstance(sort,str) else []
-        need(len(parts) in (1,2) and parts[0] in fm and (len(parts)==1 or parts[1] in ('asc','desc')),
+        need(len(parts) in (1,2) and parts[0] in fm and isinstance(fm[parts[0]],str)
+             and (len(parts)==1 or parts[1] in ('asc','desc')),
              'source_sort_requires_reviewed_equivalent')
         sorts.append({'column_name':fm[parts[0]], 'sort_descending':len(parts)==2 and parts[1]=='desc'})
     if sorts:
@@ -192,7 +198,7 @@ def target_request(case, mapping, target, defaults, query, source_filters):
         need(signature in contract['supported'],'unsupported_target_filter_shape:'+signature)
         pending.extend(obj.get('filters',[]))
     q={**extra, 'modelId':target['model_id'], 'table':target['table'],'join_paths_from_topic_name':target['topic'],
-       'fields':[fm[x] for x in require_fields]+[calc['calc_name'] for calc in calculations], 'filters':filters}
+       'fields':projection+[calc['calc_name'] for calc in calculations], 'filters':filters}
     request={'query':q,'resultType':'csv','formatResults':False}
     if target['branch_id'] is not None:
         request['branchId']=target['branch_id']
@@ -443,11 +449,13 @@ def compare_case(root, spec, case, baseline, capture, preflight, defaults):
     expected = dict(item['mapping']['fields'])
     for calc in body['query'].get('calculations', []):
         expected[calc['calc_name']] = calc['calc_name']
+    pairs = {(name,field) for name,target in expected.items() for field in
+             (M.coordinate_pair(target) if isinstance(target,dict) else [target])}
     columns = item['columns']
-    need(isinstance(columns,list) and len(columns)==len(expected) and
-         all(isinstance(c,dict) and isinstance(c.get('source_field'),str) and
-             expected.get(c['source_field']) == c.get('target_field') and c['source_field'] in expected
-             for c in columns) and {c['source_field'] for c in columns}==set(expected),
+    need(isinstance(columns,list) and len(columns)==len(pairs) and
+         all(isinstance(c,dict) and isinstance(c.get('source_field'),str) and isinstance(c.get('target_field'),str)
+             and (not isinstance(expected.get(c['source_field']),dict) or c.get('type')=='number') for c in columns)
+         and {(c['source_field'],c['target_field']) for c in columns}==pairs,
          'incomplete_projected_field_crosswalk')
     ctx=linked_context(case,row,body,spec,capture['evidence_mode'])
     file,raw=pinned(root,item['observation'])
@@ -542,8 +550,17 @@ def rebuilt_ids(spec, cases):
         item = spec['cases'].get(case['binding_id'], {})
         mapping = item.get('mapping') if isinstance(item,dict) else None
         merge = mapping.get('merge') if isinstance(mapping,dict) else None
-        if isinstance(merge,dict) and merge.get('rebuilt') is True:
-            result.add(case['element_id'])
+        if isinstance(merge,dict):
+            # A legacy marker selects the route. It never proves combined parity.
+            marker = merge.get('rebuilt_on')
+            marked = marker is not None and marker is not False
+            if marked:
+                need(marker is True or C.text(marker) or
+                     (M.ids(marker) and marker and all(C.text(key) for key in marker)),
+                     'invalid_rebuilt_merge_marker')
+                need(merge.get('rebuilt') is not False, 'conflicting_rebuilt_merge_marker')
+            if merge.get('rebuilt') is True or marked:
+                result.add(case['element_id'])
     need(result <= available, 'rebuilt_without_source_merge_lineage')
     return result
 

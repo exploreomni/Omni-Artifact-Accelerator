@@ -144,7 +144,17 @@ def confirm_overrides(approvals, target, candidate, payload, verify):
             raise ValueError('host_verification_of_named_tile_override_required')
 
 
-def inspect_document(doc, metadata, previous, history, observed_at):
+def looker_migration(project, source=None):
+    """A folder or renderer name alone never opts a project into Looker rules."""
+    if not project or project.get('mode') != 'migration' or 'dashboard' not in project.get('surfaces', []):
+        return False
+    declared = (project.get('surface_routing') or {}).get('source_platform')
+    platform = (source or {}).get('platform')
+    choices = [str(v).strip().lower() for v in (declared,platform) if v]
+    return bool(choices) and set(choices) == {'looker'}
+
+
+def inspect_document(doc, metadata, previous, history, observed_at, *, looker_repairs=None):
     state, target = doc['state'], doc['target']
     if (doc.get('phase') != 'published' or any(target[k] != metadata[k] for k in
             ('document_id', 'origin', 'folder_id', 'revision'))):
@@ -164,7 +174,8 @@ def inspect_document(doc, metadata, previous, history, observed_at):
         for field in source_fields:
             if isinstance(field, str):
                 types.setdefault(field, 'unknown')
-        lint = rules().lint_chart(kind, config, types, source='queryPresentations.data.' + key)
+        lint = rules().lint_chart(kind, config, types, source='queryPresentations.data.' + key,
+                                  looker=looker_repairs is not None)
         identity_hash = digest(identity)
         old = history.get(identity_hash, {})
         status = scope['protected'].get(key, classify(key, facts, previous))
@@ -178,6 +189,18 @@ def inspect_document(doc, metadata, previous, history, observed_at):
                         'builder_sha256': (previous or {}).get('tiles', {}).get(key, {}).get('builder_sha256'),
                         'date_safety': lint['status'], 'date_fields': lint['date_fields'],
                         'timestamp_fields': lint['timestamp_fields'], 'findings': lint['findings']})
+        if looker_repairs is not None:
+            entry_row = entries[-1]
+            entry_row['date_safe'] = {'safe':True,'unsafe':False,'unknown':None}[lint['status']]
+            if lint['status'] != 'safe':
+                requests = []
+                if lint['status'] == 'unsafe' and not any(
+                        f['code'].endswith('unverified') for f in lint['findings']):
+                    for field in lint['date_fields']:
+                        requests.extend(looker_repairs(key, tile, field))
+                entry_row['repair_request'] = requests[0] if len(requests) == 1 else None
+                entry_row['next_step'] = ('review_exact_patch' if entry_row['repair_request'] else
+                                          'verify_types_and_reads' if lint['status']=='unknown' else 'manual_review')
     return entries, scope['deleted']
 
 
@@ -199,7 +222,8 @@ def _confirm_folder(origin, folder, page, expected):
     raise ValueError('unresolved_pagination')
 
 
-def audit(origin, folder_ids, page, read, receipts, history, observed_at, *, confirm_listing=False):
+def audit(origin, folder_ids, page, read, receipts, history, observed_at, *, confirm_listing=False,
+          project=None, looker_repairs=None):
     """Callbacks read only list pages and published documents. Cursor chains and target identities are bounded."""
     if not folder_ids or len(folder_ids) != len(set(folder_ids)):
         raise ValueError('unique_migration_folders_required')
@@ -226,7 +250,15 @@ def audit(origin, folder_ids, page, read, receipts, history, observed_at, *, con
                         receipt = receipts.get((origin, doc_id))
                         if receipt and receipt['target']['folder_id'] != folder:
                             receipt = None
-                        entries, deleted = inspect_document(doc, meta, receipt, history, observed_at)
+                        source = (receipt or {}).get('source') or meta.get('source') or doc.get('source')
+                        repairs = looker_repairs if looker_migration(project, source) else None
+                        if repairs and any(isinstance(other,dict) and other.get('platform') and
+                                not looker_migration(project,other) for other in (meta.get('source'),doc.get('source'))):
+                            raise ValueError('conflicting_document_source')
+                        if repairs and source:
+                            meta = {**meta,'source':source}
+                        entries, deleted = inspect_document(doc, meta, receipt, history, observed_at,
+                                                            looker_repairs=repairs)
                         result.extend(entries)
                         summaries.append({'document_id': doc_id, 'folder': folder, 'custom_charts': len(entries),
                                           'deleted_presentation_keys': deleted})
@@ -252,9 +284,27 @@ def audit(origin, folder_ids, page, read, receipts, history, observed_at, *, con
                 summaries[:] = [r for r in summaries if r['folder'] != folder or r['document_id'] not in stale]
                 gaps.extend({'folder':folder, 'document_id':key, 'reason':'folder_or_revision_changed'}
                             for key in sorted(stale))
-    return {'schema_version': 'custom-chart-inventory.v1', 'status': 'incomplete' if gaps else 'complete',
-            'documents': summaries, 'tiles': result, 'coverage_gaps': gaps,
-            'repair_candidates': [r['identity'] for r in result if r['date_safety'] == 'unsafe']}
+    report = {'schema_version': 'custom-chart-inventory.v1', 'status': 'incomplete' if gaps else 'complete',
+              'documents': summaries, 'tiles': result, 'coverage_gaps': gaps,
+              'repair_candidates': [r['identity'] for r in result if r['date_safety'] == 'unsafe']}
+    scoped = [r for r in result if 'date_safe' in r]
+    if scoped or (not result and looker_migration(project)):
+        counts = {k:sum(r['date_safety']==k for r in scoped) for k in ('safe','unsafe','unknown')}
+        report['looker_date_review'] = {
+            'counts':counts, 'coverage':report['status'], 'out_of_scope':len(result)-len(scoped),
+            'status': 'held' if gaps or counts['unknown'] or counts['unsafe'] else 'ready' if scoped else 'no_charts',
+            'queue':[{k:r[k] for k in ('identity','document_revision','tile_sha256','tile_owner','document_owner',
+                                        'date_fields','findings','repair_request','next_step')}
+                     for r in scoped if not r['date_safe']]}
+    return report
+
+
+def audit_summary(report, output):
+    summary = {'status':report['status'], 'tiles':len(report['tiles']), 'report':output}
+    if 'looker_date_review' in report:
+        review = report['looker_date_review']
+        summary.update(date_readiness=review['status'],date_counts=review['counts'])
+    return summary
 
 
 def isolated_tile_drift(previous, state, *, preserve_markdown=False):

@@ -11,6 +11,11 @@ _spec = importlib.util.spec_from_file_location('looker_visual_settings', Path(__
 _settings = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_settings)
 
+POINT_MAPS = {'google_map','map'}
+MAPS = POINT_MAPS | {'geo_choropleth'}
+COORDINATES = ('latitude','longitude')
+MAP_COLOR_KEYS = ('point_color_mode','map_color_mode','point_color','map_color')
+
 
 def require(value, reason):
     if not value:
@@ -24,6 +29,116 @@ def day(value):
 
 def ids(value):
     return isinstance(value, list) and all(isinstance(x, str) and x for x in value) and len(set(value)) == len(value)
+
+
+def css(value):
+    return isinstance(value,str) and bool(re.fullmatch(r'#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?',value))
+
+
+def map_kind(query, element, merge=None):
+    # Only the effective type is needed here. Avoid copying large chart configs during parity planning.
+    raw = element.get('type')
+    for _,cfg in _settings.layers(query,element,merge):
+        if isinstance(cfg,dict) and 'type' in cfg:
+            raw = cfg['type']
+    kind = raw.removeprefix('looker_') if isinstance(raw,str) else ''
+    return kind if kind in MAPS else None
+
+
+def coordinate_pair(target):
+    """Only explicit, distinct native field names. A location is never guessed from its label."""
+    require(isinstance(target,dict) and set(target)==set(COORDINATES)
+            and all(isinstance(v,str) and re.fullmatch(r'[A-Za-z_]\w*\.[A-Za-z_]\w*',v) for v in target.values())
+            and target['latitude']!=target['longitude'], 'qualified_map_coordinate_fields_required')
+    return [target[k] for k in COORDINATES]
+
+
+def location_fields(name, field):
+    """Resolve direct LookML coordinate references through a reviewed crosswalk, without running SQL."""
+    if 'location_sql' not in field:
+        require(set(field)=={'target','label','type'}, 'qualified_map_location_required')
+        coordinate_pair(field['target'])
+        return field['target']
+    require(set(field) in ({'type','label','location_sql','coordinate_fields'},
+                           {'type','label','location_sql','coordinate_fields','target'}),
+            'qualified_map_location_required')
+    sql, mapped = field['location_sql'], field['coordinate_fields']
+    if isinstance(sql,str):
+        pair = sql.split(',')
+        require(len(pair)==2, 'direct_location_sql_required')
+        sql = dict(zip(COORDINATES,pair))
+    require(isinstance(sql,dict) and set(sql)==set(COORDINATES) and isinstance(mapped,dict),
+            'direct_location_sql_required')
+    result = {}
+    for role in COORDINATES:
+        expression = sql[role]
+        match = isinstance(expression,str) and re.fullmatch(
+            r'\s*\$\{([a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)?)\}(?:\.([a-zA-Z_]\w*))?\s*(?:;;)?\s*',expression)
+        require(match and (bool(match[2]) == (match[1]=='TABLE')), 'direct_location_sql_required')
+        ref = match[2] or match[1]
+        if '.' not in ref:
+            ref = name.split('.')[0]+'.'+ref
+        require(ref in mapped and ref != name, 'coordinate_mapping_required')
+        result[role] = mapped[ref]
+    coordinate_pair(result)
+    require(field.get('target',result)==result, 'conflicting_location_sql_mapping')
+    return result
+
+
+def projected_fields(source_fields, crosswalk, kind):
+    """Expand a mapped location here, before anyone freezes or runs a query."""
+    require(ids(source_fields) and isinstance(crosswalk,dict) and set(crosswalk)==set(source_fields)
+            and crosswalk, 'field_crosswalk_required')
+    fields = []
+    locations = 0
+    for name in source_fields:
+        target = crosswalk[name]
+        if isinstance(target,dict):
+            require(kind in MAPS and not locations, 'single_map_location_required')
+            fields.extend(coordinate_pair(target))
+            locations += 1
+        else:
+            fields.append(target)
+    require(ids(fields), 'field_crosswalk_required')
+    return fields
+
+
+def map_intent(kind, query, cfg, fields):
+    """Preserve field order and explicit source visibility. Numeric dimensions are not measures."""
+    selected = query.get('fields')
+    require(ids(selected) and selected and isinstance(fields,dict) and all(
+        isinstance(fields.get(name),dict) and ('target' in fields[name] or fields[name].get('type')=='location') and
+        fields[name].get('type') in ('date','timestamp','boolean','string','number','location')
+        for name in selected), 'map_metadata_required')
+    order = cfg.get('column_order',selected)
+    hidden = cfg.get('hidden_fields',[])
+    require(ids(order) and ids(hidden) and set(order+hidden) <= set(selected), 'map_field_scope_required')
+    order = order + [k for k in selected if k not in order]
+    mapping = {k:location_fields(k,fields[k]) if fields[k]['type']=='location' else fields[k]['target']
+               for k in selected}
+    projection = projected_fields(selected,mapping,kind)
+    locations = [k for k in selected if fields[k].get('type')=='location']
+    require(locations == [k for k in selected if isinstance(mapping[k],dict)], 'map_location_type_required')
+    visible = [k for k in order if k not in hidden and k not in locations]
+    tips = [mapping[k] for k in visible]
+    result = {'query_fields':projection,'tooltips':tips,'hidden_fields':[f for f in projection if f not in tips]}
+    if not locations or kind == 'geo_choropleth':
+        require(tips, 'map_region_no_visible_columns')
+        return {**result,'kind':'region'}
+    modes = {cfg[k] for k in MAP_COLOR_KEYS if k in cfg and isinstance(cfg[k],str) and cfg[k] in ('fixed','value')}
+    require(len(modes)==1 and all(cfg[k] in ('fixed','value') or (not k.endswith('_mode') and css(cfg[k]))
+                                 for k in MAP_COLOR_KEYS if k in cfg), 'map_color_mode_unverified')
+    colors = {cfg[k] for k in ('point_color','map_color') if k in cfg and css(cfg[k])}
+    if 'value' in modes:
+        require(not colors, 'map_color_mode_unverified')
+        require(all(fields[k].get('role') in ('measure','dimension') for k in visible), 'map_field_roles_required')
+        measures = [k for k in visible if fields[k]['role']=='measure']
+        require(measures or len(visible)>1, 'map_color_field_missing')
+        color = {'field':mapping[measures[0] if measures else visible[-1]]}
+    else:
+        require(len(colors)==1, 'map_fixed_color_required')
+        color = {'fixed':colors.pop()}
+    return {**result,'kind':'point','coordinates':mapping[locations[0]],'color':color}
 
 
 def filters(rows, profile):
@@ -112,7 +227,12 @@ def visual_spec(query, element, merge=None):
     series = vis.get('series_colors') or {}
     palette = vis.get('color_application') or {}
     require(isinstance(series,dict) and isinstance(palette,dict),'unsupported_color_mapping')
-    return {'column_order':raw_order,'source_headers':headers, 'header_origin':{
+    kind = map_kind(query,element,merge)
+    if kind:
+        require(ids(query.get('fields')) and set(raw_order)<=set(query['fields']), 'ambiguous_column_order')
+        raw_order = raw_order + [k for k in query['fields'] if k not in raw_order]
+        headers.update({k:labels.get(k,k) for k in raw_order})
+    return {**({'map_kind':kind} if kind else {}),'column_order':raw_order,'source_headers':headers, 'header_origin':{
             k:'series_label' if k in labels else 'field_id_needs_source_display_label' for k in raw_order},
             'series_colors':series,'palette':palette,'source_colors':vis.get('colors'),'palette_resolution':'resolve_collection_or_palette_name'
             if palette else 'explicit_series_or_source_default','conditional_priority':'first_match',
@@ -220,7 +340,14 @@ def fidelity(visual, metadata):
     columns=[]; gaps=[]
     for source in visual['column_order']:
         field=mapped[source]
-        require(isinstance(field,dict) and set(field)=={'target','label','type'}
+        if visual.get('map_kind') in MAPS and isinstance(field,dict) and field.get('type')=='location':
+            for role,name in zip(COORDINATES,coordinate_pair(location_fields(source,field))):
+                columns.append({'source':source,'target':name,'label':field['label'],'type':'number',
+                                'coordinate':role,'hidden':True,'rules_first_match_wins':[]})
+            continue
+        require(isinstance(field,dict) and (set(field)=={'target','label','type'} or
+                visual.get('map_kind') in MAPS and set(field)=={'target','label','type','role'}
+                and field['role'] in ('measure','dimension'))
                 and isinstance(field['target'],str) and field['target'] and field['type'] in ('date','timestamp','boolean','string','number'),
                 'qualified_target_column_required')
         label=visual['source_headers'][source] if visual['header_origin'][source]=='series_label' else field['label']
@@ -247,7 +374,6 @@ def fidelity(visual, metadata):
     if isinstance(direct,str):
         palette_id=direct
     colors=direct if isinstance(direct,list) else metadata['palette_catalog'].get(palette_id) if palette_id else None
-    css=lambda v: isinstance(v,str) and bool(re.fullmatch(r'#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?',v))
     if (ref or direct) and not (isinstance(colors,list) and colors and all(css(x) for x in colors)):
         gaps.append('source_palette_unresolved')
         colors=None

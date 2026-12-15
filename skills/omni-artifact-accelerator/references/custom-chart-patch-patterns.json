@@ -1,5 +1,38 @@
 {
   "version": "1",
+  "looker_version": "1",
+  "looker_rules": {
+    "vega-calendar-axis-offset": {
+      "renderer": "vegalite",
+      "paths": [["spec"], ["vegaLiteSpec"], []],
+      "match": "timeFormat(datetime(year(datum.value),month(datum.value),date(datum.value)+1), \"%b %d\")",
+      "replacement": "timeFormat(datum.value, \"%b %d\")"
+    },
+    "module-calendar-parse": {
+      "renderer": "omni-custom-vis",
+      "paths": [["module"], ["moduleText"], ["moduleCode"], ["code"]],
+      "match": "Date.parse(r[FIELD])",
+      "replacement": "oaaCalendarDate(r[FIELD])?.getTime() ?? NaN"
+    },
+    "module-calendar-column": {
+      "renderer": "omni-custom-vis",
+      "paths": [["module"], ["moduleText"], ["moduleCode"], ["code"]],
+      "match": "ctx.column(FIELD)[0]",
+      "replacement": "oaaCalendarDate(ctx.column(FIELD)[0])"
+    },
+    "module-calendar-column-date": {
+      "renderer": "omni-custom-vis",
+      "paths": [["module"], ["moduleText"], ["moduleCode"], ["code"]],
+      "match": "new Date(ctx.column(FIELD)[0])",
+      "replacement": "oaaCalendarDate(ctx.column(FIELD)[0])"
+    },
+    "module-calendar-column-parse": {
+      "renderer": "omni-custom-vis",
+      "paths": [["module"], ["moduleText"], ["moduleCode"], ["code"]],
+      "match": "Date.parse(ctx.column(FIELD)[0])",
+      "replacement": "oaaCalendarDate(ctx.column(FIELD)[0])?.getTime() ?? NaN"
+    }
+  },
   "rules": {
     "vega-calendar-calculate": {
       "renderer": "vegalite",

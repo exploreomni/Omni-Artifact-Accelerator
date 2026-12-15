@@ -50,3 +50,20 @@ assert.deepEqual(dom.marks,vega.marks);
 fallback = true;
 await assert.rejects(renderModule(moduleReq,fixture,host),/fallback/);
 assert.equal(unmounted,2);
+
+// Production input shapes for the Looker host differ. Preserve the generic contract above.
+fallback = false;
+const contract = "looker-calendar.v1";
+host.mountLooker = async ctx => {
+  assert.equal(ctx.data[0].d,"2026-08-14");
+  assert.equal(ctx.column("d")[0],"2026-08-14");
+  assert.deepEqual(ctx.column("n"),[7340]);
+  return {querySelector:s=>s === "svg",querySelectorAll:s=>labels[s] ? [labels[s]] : []};
+};
+const actual = await renderModule({...moduleReq,input_shape:"iso-day",input_contract:contract},fixture,host);
+assert.equal(actual.marks[0].tick,"Aug 14");
+marks.pop();
+marks.push({mark:{role:"axis-label"},datum:{value:new Date(2026,7,14)},text:"Aug 15"});
+const shifted = await renderVega({...request,input_contract:contract},fixture,{},runtime);
+assert.deepEqual(shifted.ticks,[{day:"2026-08-14",label:"Aug 15"}]);
+await assert.rejects(renderModule({...moduleReq,input_contract:contract},fixture,host),/ISO text/);

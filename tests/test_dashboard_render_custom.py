@@ -31,6 +31,7 @@ class CustomReview(unittest.TestCase):
         self.root, self.spec = self.base.root, self.base.spec
         state = self.base.readback
         tile = state["state"]["queryPresentations"]["data"]["1"]
+        tile["query"] = {**tile["query"],"fields":["day","n"]}
         tile["visConfig"] = {"visConfig":{"visType":"omni-custom-vis","config":{"module":"original-fixture"}}}
         self.spec["readback"] = self.base.pin("chart-state",state)
         self.chart = R.CUSTOM.binding(tile,"1",R.chart_api())
@@ -45,6 +46,10 @@ class CustomReview(unittest.TestCase):
             "schema_version":"chart-field-metadata.v1","query_sha256":self.chart["query_sha256"],
             "fields":self.fixture["field_types"],"model_ref":"fixture model r1"})
         self.tile = tile
+        self.fixture["query_result_evidence"] = self.base.pin("saved-rows",self.fixture["rows"])
+        self.audit = R.audit_saved_queries(self.root,self.spec,self.base.runner)
+        self.audit["queries"][0]["result_sha256"] = self.fixture["query_result_evidence"]["sha256"]
+        self.spec["saved_audit"] = self.base.pin("chart-audit",self.audit)
         self.input = {"fixture":self.base.pin("probe",self.fixture)}
         self.spec["custom_chart_checks"] = {"1":self.input}
 
@@ -55,12 +60,14 @@ class CustomReview(unittest.TestCase):
 
     def observations(self):
         cases = R.custom_chart_requests(self.root,self.spec,"1")["jobs"]
-        self.assertEqual(len(cases),9)
+        self.assertEqual(len(cases),3)
+        self.assertEqual({case["input_shape"] for case in cases},{"iso-day"})
+        self.assertIn("America/Chicago",{case["zone"] for case in cases})
         self.assertEqual(set(cases[0]["sample_indices"]),{0,1,2})
         rows = [{"schema_version":"chart-render-observation.v1","request":case,"drawn_renderer":"omni-custom-vis",
                  "observed_zone":case["zone"],"runtime":{"engine":"isolated-dom","version":"fixture-1",
                  "profile_sha256":"c"*64},"fallback":False,"marks":[
-                 {"row_index":i,"coordinate":i,"axis_coordinate":i,"tooltip":value}
+                 {"row_index":i,"coordinate":i,"axis_coordinate":i,"tooltip":value,"tick":value["axis"]}
                  for i,value in enumerate(self.fixture["expected_labels"])]} for case in cases]
         self.input["offline"] = [self.base.pin("obs-chart-"+str(i),r) for i,r in enumerate(rows)]
         return rows
@@ -68,7 +75,8 @@ class CustomReview(unittest.TestCase):
     def test_query_success_and_table_fallback_do_not_pass(self):
         self.assertIn("custom_chart_render_unobserved:1",self.result()[1])
         rows = self.observations()
-        self.assertEqual(self.result(),({**self.chart,"offline":"verified","post_publish_hover":"unobserved"},[]))
+        self.assertEqual(self.result(),({**self.chart,"offline":"verified","post_publish_hover":"unobserved"},
+                                       ["custom_chart_hover_unobserved:1"]))
         rows[0]["drawn_renderer"] = "table"
         self.input["offline"][0] = self.base.pin("table",rows[0])
         self.assertIn("custom_chart_render_failed:1",self.result()[1])
@@ -85,7 +93,9 @@ class CustomReview(unittest.TestCase):
                 "expected_tooltip":tip,"row":self.fixture["rows"][1],
                 "query_result_evidence":self.base.pin("saved-rows",self.fixture["rows"])})
         rec = {**scope,"schema_version":"chart-hover.v1","method":"native_point_hover","zone":"America/Chicago",
-               "known_row":known,"observation_evidence":self.base.pin("hover-log",{"captured":"synthetic tooltip"}),
+               "known_row":known,"observation_evidence":self.base.pin("hover-log",{
+                   **scope,"schema_version":"looker-chart-hover-observation.v1","method":"native_point_hover",
+                   "zone":"America/Chicago","tooltip":tip}),
                "tooltip":tip, "fallback":False,"drawn_renderer":"omni-custom-vis"}
         class Observer:
             allowed = False
@@ -101,6 +111,10 @@ class CustomReview(unittest.TestCase):
         actual = R.collect_custom_hover(self.root,self.spec,"1",known,observer)
         self.input["hover"] = self.base.pin("hover",actual)
         self.assertEqual(self.result()[0]["post_publish_hover"],"verified")
+        raw = R.Evidence(self.root).document(actual["observation_evidence"])
+        bad = self.base.pin("bad-hover",{**raw,"tooltip":{**tip,"axis":"8/15/2026"}})
+        self.input["hover"] = self.base.pin("contradictory-hover",{**actual,"observation_evidence":bad})
+        self.assertEqual(self.result()[0]["post_publish_hover"],"failed")
         self.input["hover"] = self.base.pin("fallback-hover",{**rec,"drawn_renderer":"table"})
         self.assertEqual(self.result()[0]["post_publish_hover"],"failed")
         self.input["hover"] = self.base.pin("wrong-hover",{**rec,"candidate_sha256":"b"*64})
@@ -110,10 +124,11 @@ class CustomReview(unittest.TestCase):
     def test_render_gate_is_in_normal_dashboard_review(self):
         # Refresh existing data lane for the new published readback before exercising its chart gate.
         b = self.base
-        audit = R.audit_saved_queries(self.root,self.spec,b.runner)
+        audit = self.audit
         self.spec["saved_audit"] = b.pin("new-audit",audit)
         q = json.loads((self.root/self.spec["qualification"]["path"]).read_bytes())
         old = json.loads((self.root/q["data"]["evidence"]["path"]).read_bytes())
+        old["cases"][0]["query_sha256"] = self.chart["query_sha256"]
         q["data"]["evidence"] = b.pin("new-data",{**old,"readback_sha256":self.spec["readback"]["sha256"]})
         self.spec["qualification"] = b.pin("updated-qualification",q)
         self.assertIn("custom_chart_render_unobserved:1",R.review(self.root,self.spec)["blockers"])
@@ -130,6 +145,50 @@ class CustomReview(unittest.TestCase):
         self.tile["visConfig"]["visConfig"]["config"]["module"] = "replaced"
         with self.assertRaisesRegex(ValueError,"duplicate_stale"):
             self.result()
+
+    def test_copied_incorrect_labels_and_conflicting_saved_query_rows_cannot_pass(self):
+        self.fixture["expected_labels"][1]["axis"]="8/15/2026"
+        self.input["fixture"]=self.base.pin("probe-bad-label",self.fixture)
+        self.observations()
+        self.assertEqual(self.result()[0]["offline"],"failed")
+        self.fixture["expected_labels"][1]["axis"]="8/14/2026"
+        self.fixture["rows"][1]["n"]=7341
+        self.fixture["expected_labels"][1]["value"]="7,341"
+        self.input["fixture"]=self.base.pin("probe-bad-row",self.fixture)
+        self.observations()
+        self.assertIn("custom_chart_saved_rows_unverified:1",self.result()[1])
+
+    def test_looker_query_requires_long_form_pivot_fields(self):
+        def typed(query):
+            return R.CUSTOM.typed_fixture(R.Evidence(self.root),self.input["fixture"],self.chart,looker_query=query)
+        self.assertEqual(typed({"fields":["n"],"pivots":["day"]}),self.fixture)
+        with self.assertRaisesRegex(ValueError,"long_pivots"):
+            typed({"fields":["n"],"pivots":["missing"]})
+        with self.assertRaisesRegex(ValueError,"field_types"):
+            typed({"fields":["missing"]})
+
+    def test_looker_formats_derive_from_calendar_and_instant(self):
+        self.fixture["probe"]["tick_format"] = "%b %-d"
+        self.assertEqual(R.CUSTOM._axis_label("2026-08-14",self.fixture,tick=True),"Aug 14")
+        self.fixture["field_types"]["day"]="TIMESTAMP"
+        self.fixture["timestamp_zone"]="UTC"
+        self.fixture["probe"]["timestamp_format"]="en-US"
+        self.assertEqual(R.CUSTOM._axis_label("2026-08-14T23:30:00Z",self.fixture),"08/14/2026, 23:30:00 UTC")
+
+    def test_tick_only_shift_and_distinct_renderer_contracts(self):
+        rows = self.observations()
+        marks = rows[0]["marks"]
+        marks[1]["tick"]="8/15/2026"
+        self.input["offline"][0] = self.base.pin("bad-tick",rows[0])
+        self.assertEqual(self.result()[0]["offline"],"failed")
+        vega={**self.chart,"renderer":"vegalite"}
+        jobs=R.CUSTOM.requests(self.fixture,vega,"abc",looker=True)
+        self.assertEqual({r["input_shape"] for r in jobs},{"utc-midnight-date"})
+        self.assertEqual(len(R.CUSTOM.requests(self.fixture,vega,"abc")),9)
+        record={"drawn_renderer":"vegalite","marks":marks,"ticks":[{"day":"2026-08-14","label":"8/15/2026"}]}
+        self.assertFalse(R.CUSTOM.samples_ok(record,self.fixture,[0,1,2],looker=True))
+        record["ticks"][0]["label"]="8/14/2026"
+        self.assertTrue(R.CUSTOM.samples_ok(record,self.fixture,[0,1,2],looker=True))
 
     def test_protected_unchanged_external_chart_keeps_unrelated_candidate_eligible(self):
         before = copy.deepcopy(self.base.readback)

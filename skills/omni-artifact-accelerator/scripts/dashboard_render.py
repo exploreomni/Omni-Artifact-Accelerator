@@ -339,6 +339,9 @@ def _renderer_review(visual, binding, tile, node, protected, cases=()):
         return {"status": "unresolved", "reason": str(exc), "preserved_external": protected}
     if decision is None and tile is None:
         return {"status": "source_text"}
+    if decision and decision.get("region_fallback"):
+        return {"status": "unresolved", "reason": "region_map_requires_native_example",
+                "expected": decision, "preserved_external": protected}
     actual = (tile or {}).get("visConfig")
     outer = actual if isinstance(actual, dict) else {}
     inner = outer.get("visConfig", outer)
@@ -738,8 +741,9 @@ def custom_chart_requests(root, spec, key):
         chart = CUSTOM.binding(rows[key], key, chart_api())
         need(chart is not None, "custom_chart_required")
         pin = spec["custom_chart_checks"][key]["fixture"]
-        fixture = CUSTOM.typed_fixture(evidence,pin,chart)
-        cases = CUSTOM.requests(fixture, chart, pin["sha256"])
+        looker = CUSTOM.looker_fidelity(evidence,spec)
+        fixture = CUSTOM.typed_fixture(evidence,pin,chart,looker_query=rows[key].get("query",{}) if looker else None)
+        cases = CUSTOM.requests(fixture, chart, pin["sha256"], looker=looker)
         return {"jobs": cases, "fixture":fixture, "vis_config":rows[key]["visConfig"]}
 
 
@@ -846,6 +850,35 @@ def preserved_external_charts(root, evidence, anchors, scope, state, review_spec
     return preserved
 
 
+def _map_checks(evidence, spec, scope, presentations, tiles, blockers):
+    """A saved point-map config alone cannot prove that the basemap pans and zooms."""
+    keys = {t["native_key"] for t in tiles.values()
+            if (t["renderer"].get("expected") or {}).get("native_map_sha256")
+            and t["renderer"].get("status") == "matched"}
+    if not keys:
+        return
+    checks = spec.get("map_checks",{})
+    need(isinstance(checks,dict) and set(checks)<=keys,"foreign_map_observation")
+    def point(p):
+        return (isinstance(p,list) and len(p)==2 and all(type(n) in (int,float) for n in p)
+                and -90<=p[0]<=90 and -180<=p[1]<=180)
+    for key in sorted(keys):
+        if key not in checks:
+            blockers.append("map_interaction_unobserved:"+key)
+            continue
+        obs = evidence.document(checks[key])
+        expected = {**scope,"tile_key":key,"readback_sha256":spec["readback"]["sha256"],
+                    "config_sha256":digest(presentations[key]["visConfig"]),
+                    "query_sha256":digest(presentations[key]["query"])}
+        before, after = obs.get("before",{}), obs.get("after",{})
+        if not (obs.get("schema_version")=="looker-point-map-observation.v1" and
+                all(obs.get(k)==v for k,v in expected.items()) and obs.get("street_basemap") is True
+                and all(isinstance(p,dict) and point(p.get("center")) and type(p.get("zoom")) in (float,int)
+                        and 0 <= p["zoom"] < float("inf") for p in (before,after))
+                and before["center"] != after["center"] and before["zoom"] != after["zoom"]):
+            blockers.append("map_interaction_mismatch:"+key)
+
+
 def review(root, spec):
     """Reconcile source-derived obligations, pinned target readback and supplied observations."""
     with P.validation_operation(root):
@@ -876,6 +909,7 @@ def review(root, spec):
             blockers.append("source_health_requires_review")
         comparisons = _compare(evidence, spec.get("contexts", []), case_scope, tiles, limits, blockers)
         audit = _audit(evidence, spec, scope, presentations, blockers)
+        _map_checks(evidence, spec, scope, presentations, tiles, blockers)
         selected_keys = {tile["native_key"] for tile in tiles.values() if tile["native_key"] is not None}
         charts = CUSTOM.checked(evidence, spec, scope, presentations, selected_keys, chart_api(), blockers,
                                 preserved_external=preserved)

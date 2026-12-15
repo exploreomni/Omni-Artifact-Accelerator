@@ -74,7 +74,8 @@ def identifier(value):
 
 def identity(asset):
     source, target = asset['source'], asset['target']
-    P.need(set(source) == {'platform','origin','dashboard_id'} and set(target) == set(TARGET)
+    look = source.get('platform') == 'looker' and set(source) == {'platform','origin','look_id'}
+    P.need((look or set(source) == {'platform','origin','dashboard_id'}) and set(target) == set(TARGET)
            and all(identifier(v) for v in (*source.values(), *target.values())), 'invalid_dashboard_identity')
     origin(source['origin'])
     origin(target['origin'])
@@ -139,10 +140,20 @@ def source_matches(root, asset):
     if asset['source']['platform'] == 'looker':
         declared = captured['source']['identity']
         P.need(captured.get('schema_version') == 'looker-visual-capture.v1'
-               and declared['source_instance'] == asset['source']['origin']
-               and declared['dashboard_id'] == asset['source']['dashboard_id'], 'source_capture_identity_changed')
+               and declared['source_instance'] == asset['source']['origin'], 'source_capture_identity_changed')
+        if 'look_id' in asset['source']:
+            # A Look is a distinct source even when its numeric ID collides with a dashboard.
+            # Rebuild only with a real, single-Look dashboard capture for presentation replay.
+            export = captured['source'].get('dashboard_export',{})
+            dashboard = export.get('dashboard') if export.get('kind')=='looker_dashboard_export' else export
+            elements = dashboard.get('dashboard_elements') if isinstance(dashboard,dict) else None
+            P.need(isinstance(elements,list) and len(elements)==1 and dashboard.get('id')==declared['dashboard_id']
+                   and elements[0].get('look_id')==asset['source']['look_id'], 'single_look_capture_required')
+            return declared['dashboard_id']
+        P.need(declared['dashboard_id'] == asset['source']['dashboard_id'], 'source_capture_identity_changed')
     else:
         P.need(captured.get('source_identity') == asset['source'], 'source_adapter_identity_required')
+    return asset['source']['dashboard_id']
 
 
 def prior_target(root, target):
@@ -155,13 +166,13 @@ def prior_target(root, target):
 
 def audit_folders(root, tenant, folders, page, read, *, confirm_listing=False):
     """Remember sightings across partial scans, even when a chart becomes inaccessible."""
-    root, _ = P.load_project(root)
+    root, project = P.load_project(root)
     origin(tenant)
     P.need(all(identifier(f) for f in folders), 'invalid_inventory_folder')
     records = {(r['target']['origin'], r['target']['document_id']):r for r in registry(root).values()}
     history_path = P.no_links(root / CHART_HISTORY)
     report = CHARTS.audit(tenant, folders, page, read, records, {}, datetime.now(timezone.utc).isoformat(),
-                          confirm_listing=confirm_listing)
+                          confirm_listing=confirm_listing, project=project, looker_repairs=REPAIR.looker_repair_requests)
     with P.local_file_lock(root / 'evidence/.custom-chart-sightings.lock', wait=True, single_link=True):
         history = P.read_json(history_path)[0] if history_path.exists() else {}
         for tile in report['tiles']:
@@ -277,11 +288,11 @@ def freeze_check(root, provenance, build_pin, candidate_hash):
 
 def record(root, spec, delivery):
     """Stamp an exact published revision after re-running its evidence check. Never publish."""
-    root, _ = P.load_project(root)
+    root, project = P.load_project(root)
     assets = asset_roster(spec)
     key = hash_json(delivery['source'])
     asset = assets[key]
-    source_matches(root, asset)
+    dashboard_id = source_matches(root, asset)
     before, before_hash = published_state(root, asset['published'])
     target = asset['target']
     P.need(all(before['target'].get(k) == target[k] for k in TARGET), 'unowned_rebuild_baseline')
@@ -289,7 +300,7 @@ def record(root, spec, delivery):
     report = sibling('dashboard_render').review(root, review_spec)
     P.need(report['phase'] == 'published' and report['status'] == 'verified'
            and all(report['target'].get(k) == target[k] for k in TARGET)
-           and report['dashboard_id'] == asset['source']['dashboard_id']
+           and report['dashboard_id'] == dashboard_id
            and report['capture_sha256'] == asset['capture']['sha256'], 'verified_owned_published_dashboard_required')
     readback, state_hash = published_state(root, review_spec['readback'])
     P.need(readback['target'] == report['target'] and readback['candidate_sha256'] == report['candidate_sha256'],
@@ -316,6 +327,8 @@ def record(root, spec, delivery):
              'document_sha256':state_hash, 'capture_sha256':report['capture_sha256'],
              'candidate_sha256':report['candidate_sha256'], 'builder_sha256':version,
              'review':delivery['review'], 'build':delivery['build']}
+    if CHARTS.looker_migration(project, asset['source']) and report.get('custom_charts'):
+        stamp['custom_charts'] = report['custom_charts']
     lock = P.no_links(root / 'evidence' / '.dashboard-builds.lock')
     with P.local_file_lock(lock, wait=True, single_link=True):
         records = registry(root)
@@ -353,7 +366,7 @@ def run_batch(root, portfolio, host, limit=16):
     reserve_once must durably bind the key and exact operation before a write.
     On ambiguity return immediately; only reconciliation or a fresh reviewed operation can resume.
     """
-    root, _ = P.load_project(root)
+    root, project = P.load_project(root)
     roster = asset_roster(portfolio)
     queue = plan(root, portfolio, limit)
     completed, available = [], limit
@@ -361,19 +374,21 @@ def run_batch(root, portfolio, host, limit=16):
         if item['action'] not in ELIGIBLE or not available:
             continue
         asset = roster[hash_json(item['source'])]
+        looker = CHARTS.looker_migration(project, item['source'])
         operation = {**item, 'builder_sha256':queue['builder_sha256']}
         identity_key = hash_json(operation)
         outcome = {'source':item['source'], 'operation_sha256':identity_key, 'status':'prepare_failed'}
         completed.append(outcome)
         try:
-            REPAIR.require_no_main_draft(host, item['target'], authorized_draft=asset.get('authorized_draft'))
+            REPAIR.require_no_main_draft(host, item['target'], authorized_draft=asset.get('authorized_draft'),
+                                         looker=looker)
             available -= 1
             prepared = host.prepare_candidate(operation)
             review_spec = pinned_doc(root, prepared['review'])
             check = sibling('dashboard_render').review(root, review_spec)
             if (check['phase'] != 'candidate' or check['status'] != 'verified'
                     or check['capture_sha256'] != item['capture_sha256']
-                    or check['dashboard_id'] != item['source']['dashboard_id']
+                    or check['dashboard_id'] != source_matches(root, asset)
                     or any(check['target'][k] != item['target'][k] for k in TARGET)):
                 outcome['status'] = 'candidate_held'
                 break
@@ -400,7 +415,8 @@ def run_batch(root, portfolio, host, limit=16):
             candidate = pinned_doc(root, review_spec['readback'])
             ownership = build_input(root, build, 'ownership')
             CHARTS.check_writes(item['target'], item['revision'], live['state'], payload,
-                                prior_target(root, item['target']), operation['tile_overrides'])
+                                prior_target(root, item['target']), operation['tile_overrides'],
+                                preserve_markdown=looker)
             if (candidate.get('phase') != 'candidate' or candidate.get('target') != check['target']
                     or candidate.get('candidate_sha256') != check['candidate_sha256']
                     or not VISUAL.published_matches(live['state'], payload, candidate.get('state'), ownership)):
@@ -415,11 +431,12 @@ def run_batch(root, portfolio, host, limit=16):
             else:
                 draft = prepared.get('draft_id')
                 if draft is None:
-                    REPAIR.require_no_main_draft(host, item['target'])
+                    REPAIR.require_no_main_draft(host, item['target'], looker=looker)
                 else:
                     P.need(identifier(draft), 'invalid_prepared_draft_id')
                     active = REPAIR.draft_status(host.list_drafts(item['target']),
-                                                 document_id=item['target']['document_id'])
+                                                 document_id=item['target']['document_id'], looker=looker,
+                                                 origin=item['target']['origin'] if looker else None)
                     if asset.get('authorized_draft') and asset['authorized_draft']['draft_id'] != draft:
                         raise REPAIR.DraftConflict(active)
                     if [r['draft_id'] for r in active['drafts']] != [draft]:
@@ -449,7 +466,8 @@ def run_batch(root, portfolio, host, limit=16):
                            published_new_revision=bool(payload))
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
             if isinstance(exc, HTTPError) and exc.code == 409:
-                exc = REPAIR.DraftConflict.from_409(host, item['target'])
+                exc.close()
+                exc = REPAIR.DraftConflict.from_409(host, item['target'], looker=looker)
             if isinstance(exc, REPAIR.DraftConflict):
                 # A confirmed rejection frees a batch slot. Keep any durable write reservation.
                 available = limit - sum(r['status'] != 'draft_blocked' for r in completed[:-1])
@@ -497,18 +515,19 @@ def main():
     check.add_argument('--html', help='New project-relative file for the paired original images and tile crops')
     args = parser.parse_args()
     try:
-        root, _ = P.load_project(args.project)
+        root, project = P.load_project(args.project)
         def load(path):
             return P.read_json(P.relative_file(root, path))[0]
         if args.action == 'version':
             result = {'builder_sha256':builder_sha256()}
         elif args.action == 'chart-create-check':
-            result = CHARTS.rules().validate_dashboard_candidate(load(args.state), load(args.bindings))
+            result = CHARTS.rules().validate_dashboard_candidate(load(args.state), load(args.bindings),
+                                                                 looker=CHARTS.looker_migration(project))
         elif args.action == 'chart-inventory':
             P.routing_helper('stage_gates')._relative(args.output)
             report = audit_captures(root, load(args.captures))
             P.write_json(root / args.output, report)
-            result = {'status':report['status'], 'tiles':len(report['tiles']), 'report':args.output}
+            result = CHARTS.audit_summary(report,args.output)
         elif args.action == 'saved-query-requests':
             P.routing_helper('stage_gates')._relative(args.output)
             requests = sibling('dashboard_render').saved_query_requests(root, load(args.spec))

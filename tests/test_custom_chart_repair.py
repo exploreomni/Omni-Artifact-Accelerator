@@ -2,8 +2,14 @@
 from contextlib import nullcontext
 from copy import deepcopy
 import importlib.util
+import io
+import json
 from pathlib import Path
+import subprocess
+import sys
+import tempfile
 import unittest
+from urllib.error import HTTPError
 
 
 path = Path(__file__).resolve().parents[1] / 'skills/omni-artifact-accelerator/scripts/custom_chart_repair.py'
@@ -345,6 +351,230 @@ class RepairTests(unittest.TestCase):
             self.flow.publish_rehearsed(result['rehearsal'])
         with self.assertRaisesRegex(ValueError, 'reconciliation_required'):
             self.flow.publish_rehearsed(result['rehearsal'])
+
+
+class LookerRepairTests(unittest.TestCase):
+    def setUp(self):
+        self.host = Host()
+        self.flow = repair.RepairWorkflow(self.host, looker=True)
+        self.copy = dict(COPY,document_id='zz-rehearsal')
+        self.doc = self.host.docs['report']
+        self.tiles = self.doc['state']['queryPresentations']['data']
+        self.args = TARGET, [REQUEST], self.copy, SAMPLES
+
+    def test_cli_requires_opt_in_and_a_matching_migration(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            project = {'schema_version':1,'kind':'omni_analyst_project','id':'repair','name':'test',
+                       'sources':[],'artifacts':[],'decisions':[],'open_questions':[]}
+            config = self.tiles['5']['visConfig']['visConfig']['config']
+            config['module'] = config['module'].replace('new Date(', 'Date.parse(')
+            requests = repair.looker_repair_requests('5',self.tiles['5'],'orders.day')
+            (root/'requests.json').write_text(json.dumps(requests))
+            for mode, surface, platform, source, flag, status in (
+                ('net-new','dashboard','looker','looker',True,None),
+                ('migration','app','looker','looker',True,None),
+                ('migration','dashboard','tableau','looker',True,None),
+                ('migration','dashboard','looker','tableau',True,None),
+                ('migration','dashboard','looker','looker',False,'skipped'),
+                ('migration','dashboard','looker','looker',True,'proposed')):
+                with self.subTest(mode=mode,surface=surface,platform=platform,source=source,flag=flag):
+                    project.update(mode=mode,surfaces=[surface],surface_routing={'source_platform':platform})
+                    (root/'project.json').write_text(json.dumps(project))
+                    (root/'published.json').write_text(json.dumps(dict(self.doc,source={'platform':source})))
+                    output = 'proposal-'+str(flag)+'.json'
+                    cmd = [sys.executable,'-I','-S','-B',str(path),'--project',str(root),
+                           '--requests','requests.json','--published','published.json','--output',output]
+                    run = subprocess.run(cmd+(['--looker'] if flag else []),capture_output=True)
+                    self.assertEqual(run.returncode,2 if status is None else 0,run.stderr)
+                    if status is not None:
+                        proposal = json.loads((root/output).read_bytes())
+                        self.assertEqual(proposal['rows'][0]['status'],status)
+                        self.assertEqual(proposal['writes'],0)
+                    else:
+                        self.assertFalse((root/output).exists())
+
+    def test_date_rules_are_explicit_single_match_and_preserve_number_semantics(self):
+        config = self.tiles['5']['visConfig']['visConfig']['config']
+        original = config['module']
+        for expr, rule in (
+            ('Date.parse(r["orders.day"])','module-calendar-parse'),
+            ('ctx.column("orders.day")[0]','module-calendar-column'),
+            ('new Date(ctx.column("orders.day")[0])','module-calendar-column-date'),
+            ('Date.parse(ctx.column("orders.day")[0])','module-calendar-column-parse')):
+            with self.subTest(expr=expr):
+                config['module'] = original.replace('const d = new Date(r["orders.day"]);','const d = '+expr+';')
+                requests = repair.looker_repair_requests('5',self.tiles['5'],'orders.day')
+                self.assertEqual([req['rule'] for req in requests],[rule])
+                self.assertFalse(repair.dry_run(self.doc,requests)['payload'])
+                self.doc['tile_owners'] = {'5':'reviewer'}
+                result = repair.dry_run(self.doc,requests,looker=True)
+                row = result['rows'][0]
+                self.assertEqual((row['status'],row['tile_owner']),('proposed','reviewer'))
+                self.assertIn(expr,row['owner_note'])
+                self.assertIn('oaaCalendarDate(',row['diff']['new'])
+                self.assertEqual('?.getTime() ?? NaN' in row['diff']['new'],expr.startswith('Date.parse'))
+                fixed = self.flow._with_patch(self.doc['state'],result['payload'])
+                inner = fixed['queryPresentations']['data']['5']['visConfig']['visConfig']['config']
+                self.assertEqual(inner['prompt'],config['prompt'])
+                self.assertEqual(inner['manifest'],config['manifest'])
+                again = repair.dry_run(capture(TARGET,fixed),requests,looker=True)
+                self.assertEqual(again['rows'][0]['status'],'already_patched')
+                self.assertFalse(again['payload'])
+                config['module'] += '\n// later edit'
+                stale = repair.dry_run(self.doc,requests,looker=True)
+                self.assertEqual(stale['rows'][0]['reason'],'tile_changed_since_inventory')
+                config['module'] += '\nconst other = '+expr+';\n'
+                self.assertEqual(repair.looker_repair_requests('5',self.tiles['5'],'orders.day'),[])
+
+    def test_typed_inventory_supplies_reviewable_repair_requests_for_both_renderers(self):
+        self.doc['field_types'] = {key:{'orders.day':'date'} for key in ('2','5')}
+        module = self.tiles['5']['visConfig']['visConfig']['config']
+        module['module'] = module['module'].replace('new Date(', 'Date.parse(')
+        project = {'mode':'migration','surfaces':['dashboard'],'surface_routing':{'source_platform':'looker'}}
+        def page(*args):
+            return {'records':[dict(TARGET,revision='r1')],'pageInfo':{'hasNextPage':False}}
+        report = repair.INV.audit(TARGET['origin'],['team'],page,lambda *args:self.doc,{},{},'now',
+                                  project=project,looker_repairs=repair.looker_repair_requests)
+        requests = [row['repair_request'] for row in report['tiles']]
+        self.assertEqual({r['rule'] for r in requests},{'vega-calendar-calculate','module-calendar-parse'})
+        self.assertFalse(self.host.calls)
+        result = self.flow.run_reviewed(TARGET,requests,self.copy,{**SAMPLES,'5':SAMPLES['2']})
+        self.assertEqual(result['status'],'verified')
+        self.assertEqual(self.host.calls,['create','stage','publish','delete'])
+
+    def test_one_day_offset_is_removed_only_on_a_bound_normalized_date_axis(self):
+        expression = 'timeFormat(datetime(year(datum.value), month(datum.value), date(datum.value) + 1), "%b %d")'
+        spec = self.tiles['2']['visConfig']['visConfig']['config']['spec']
+        spec.pop('transform')
+        axis = {'field':'orders.day','type':'temporal','axis':{'labelExpr':expression}}
+        spec['encoding'] = {'x':axis}
+        requests = repair.looker_repair_requests('2',self.tiles['2'],'orders.day')
+        self.assertEqual([r['rule'] for r in requests],['vega-calendar-axis-offset'])
+        self.assertFalse(repair.dry_run(self.doc,requests)['payload'])
+        result = repair.dry_run(self.doc,requests,looker=True)
+        self.assertIn('Normalize the calendar axis',result['rows'][0]['owner_note'])
+        fixed = self.flow._with_patch(self.doc['state'],result['payload'])
+        current = fixed['queryPresentations']['data']['2']['visConfig']['visConfig']['config']['spec']
+        channel = current['encoding']['x']
+        self.assertEqual(channel['axis']['labelExpr'],'timeFormat(datum.value, "%b %d")')
+        self.assertEqual(channel['type'],'temporal')
+        self.assertEqual(channel['field'],current['transform'][0]['as'])
+        self.assertEqual(current['transform'][0]['calculate'],repair.INV.rules().vega_local_date('datum["orders.day"]'))
+        again = repair.dry_run(capture(TARGET,fixed),requests,looker=True)
+        self.assertEqual(again['rows'][0]['status'],'already_patched')
+        self.assertEqual(axis['axis']['labelExpr'],expression)
+        spec['encoding']['y'] = deepcopy(axis)
+        self.assertFalse(repair.looker_repair_requests('2',self.tiles['2'],'orders.day'))
+        del spec['encoding']['y']
+        axis['field'] = 'other.day'
+        self.assertFalse(repair.looker_repair_requests('2',self.tiles['2'],'orders.day'))
+        axis['field'] = 'orders.day'
+        axis['axis']['labelExpr'] = expression.replace('+ 1','+ 2')
+        self.assertFalse(repair.looker_repair_requests('2',self.tiles['2'],'orders.day'))
+        spec.update(deepcopy(current))
+        spec['encoding']['x']['axis']['labelExpr'] = expression
+        result = repair.dry_run(self.doc,[dict(REQUEST,rule='vega-calendar-axis-offset')],looker=True)
+        self.assertEqual(result['payload']['queryPresentations']['data'],{'2':fixed['queryPresentations']['data']['2']})
+
+    def test_draft_without_metadata_stops_before_copy_and_requires_approval_even_when_identical(self):
+        self.host.store_draft(TARGET,state())
+        meta = self.host.drafts['report']['working'][0]
+        for field in ('url','createdBy','lastEditedBy'):
+            del meta[field]
+        result = self.flow.run_reviewed(*self.args)
+        self.assertEqual(result['status'],'blocked_by_draft')
+        self.assertIn('receipt',result)
+        item = result['draft']['drafts'][0]
+        self.assertEqual(item['ui_url'],TARGET['origin']+'/dashboards/working')
+        self.assertIsNone(item['created_by'])
+        inspection = self.flow.inspect_draft(TARGET,'working')
+        self.assertEqual(inspection['comparison']['status'],'no_changes')
+        self.host.authorize = lambda op: None
+        with self.assertRaisesRegex(ValueError,'approval_required'):
+            self.flow.archive_reviewed_draft(inspection['archive_snapshot'])
+        self.assertEqual(self.host.calls,[])
+        self.assertEqual(self.host.read_draft(TARGET,'working')['state'],state())
+        self.assertIsNone(repair.draft_status([meta],document_id='report',origin=TARGET['origin'])['drafts'][0]['ui_url'])
+        self.assertEqual(repair.draft_status([dict(meta,hasDashboard=False)],document_id='report',
+            origin=TARGET['origin'],looker=True)['drafts'][0]['ui_url'],TARGET['origin']+'/w/working')
+
+    def test_late_409_records_conflicting_draft_and_cleans_only_our_copy(self):
+        def conflict(*args):
+            self.host.store_draft(TARGET,state())
+            raise HTTPError('https://example.invalid',409,'conflict',{},io.BytesIO())
+        self.host.stage_new_main_draft = conflict
+        result = self.flow.run_reviewed(*self.args)
+        self.assertEqual(result['status'],'blocked_by_draft')
+        self.assertEqual(result['draft']['http_status'],409)
+        self.assertEqual(result['draft']['drafts'][0]['draft_id'],'working')
+        self.assertIn('working',self.host.drafts['report'])
+        self.assertEqual(self.host.calls,['create','delete'])
+        self.assertTrue(self.host.absent(self.copy))
+
+    def test_interrupted_rehearsal_can_only_recover_exact_owned_copy_for_cleanup(self):
+        original = self.host.read_published
+        def lost(target):
+            if target==self.copy:
+                raise OSError('lost first readback')
+            return original(target)
+        self.host.read_published = lost
+        result = self.flow.run_reviewed(*self.args)
+        self.assertEqual((result['status'],result['cleanup']),('copy_reconciliation_required','pending'))
+        intent = self.host.load_private(result['receipt'])['data']['copy_intent']
+        self.host.read_published = original
+        self.host.private = False
+        with self.assertRaisesRegex(ValueError,'ownership_unverified'):
+            self.flow.reconcile_copy(intent)
+        self.host.private = True
+        content = self.host.docs[self.copy['document_id']]['state']
+        content['name'] = 'adopted'
+        with self.assertRaisesRegex(ValueError,'copy_changed'):
+            self.flow.reconcile_copy(intent)
+        self.assertEqual(self.host.calls,['create'])
+        content['name'] = 'Report'
+        evidence = self.flow.reconcile_copy(intent)
+        self.flow.cleanup_copy(evidence)
+        self.assertEqual(self.host.calls,['create','delete'])
+        self.assertTrue(self.host.absent(self.copy))
+        self.assertEqual(self.host.read_published(TARGET),self.doc)
+
+    def test_approval_and_observation_precede_live_patch_and_cleanup_is_separate(self):
+        result = self.flow.run_reviewed(TARGET,[REQUEST],COPY,SAMPLES)
+        self.assertEqual(result['reason'],'temporary_copy_identifier_required')
+        self.assertEqual(self.host.calls,[])
+        approved = []
+        def capture_operation(op):
+            approved.append(op)
+        self.host.post_approval = capture_operation
+        result = self.flow.run_reviewed(*self.args)
+        self.assertEqual(result['status'],'verified')
+        self.assertEqual(self.host.calls,['create','stage','publish','delete'])
+        self.assertEqual([op['action'] for op in approved],
+                         ['create_rehearsal_copy','publish_chart_repair','delete_rehearsal_copy'])
+        self.assertTrue(approved[0]['omit_folder'])
+        self.assertIn('toDate',approved[0]['owner_notes'][0]['owner_note'])
+        self.assertEqual(self.host.load_private(result['write_evidence'])['data']['baseline'],self.doc)
+
+    def test_conflicting_source_and_timestamp_stop_before_creating_a_copy(self):
+        self.doc['source'] = {'platform':'tableau'}
+        report = self.flow.run_reviewed(*self.args)
+        self.assertEqual(report['reason'],'conflicting_migration_source')
+        self.doc['source'] = {'platform':'looker'}
+        self.host.field_type = lambda *args: 'timestamp'
+        report = self.flow.run_reviewed(*self.args)
+        self.assertEqual(report['reason'],'independent_calendar_field_binding_required')
+        self.assertFalse(self.host.calls)
+
+    def test_model_scope_changed_during_approval_holds_live_write(self):
+        def change_scope(op):
+            if op['action']=='publish_chart_repair':
+                self.host.effective_context = lambda target: {'model':'other'}
+        self.host.post_approval = change_scope
+        report = self.flow.run_reviewed(*self.args)
+        self.assertEqual(report['reason'],'model_topic_or_effective_data_scope_changed')
+        self.assertEqual(self.host.calls,['create','delete'])
+        self.assertEqual(self.host.read_published(TARGET),self.doc)
 
 
 if __name__ == '__main__':

@@ -19,6 +19,87 @@ VEGA = {'mark':'bar','encoding':{'x':{'type':'temporal','field':'activity.day'},
 
 
 class RulesTest(unittest.TestCase):
+    def test_looker_uses_projected_day_before_underlying_timestamp_and_keeps_source_lineage(self):
+        key = "orders.created_at[date]"
+        spec = {"mark":"bar","encoding":{"x":{"field":key,"type":"temporal"}}}
+        fields = {key:{"type":"timestamp","display_zone":"UTC"}}
+        def compile_x(looker):
+            return C.prepare_config("vegalite",{"spec":spec},fields,"calendar",looker=looker)["spec"]["encoding"]["x"]
+        self.assertEqual(compile_x(True)["field"],"oaa_date_0")
+        self.assertEqual(compile_x(False)["field"],"oaa_instant_0")
+        fields[key]["timeframe"] = "hour"
+        with self.assertRaisesRegex(ValueError,"unverified"):
+            compile_x(True)
+        text = {"mark":"point","encoding":{"x":{"field":"day","type":"nominal"}}}
+        for kind, expected in (("string","safe"), ({"type":"string","looker_type":"date"},"unsafe")):
+            self.assertEqual(C.lint_chart("vegalite",text,{"day":kind},looker=True)["status"],expected)
+        self.assertEqual(C.lint_chart("vegalite",text,{"day":{"type":"string","looker_type":"date"}})["status"],"safe")
+
+    def test_looker_mixed_column_reads_and_existing_local_dates(self):
+        def report(snippet,looker=True):
+            return C.lint_chart("omni-custom-vis",{"module":C.JS_HELPERS+"\n"+snippet},{"day":"date"},looker=looker)
+        mixed='const ok = oaaCalendarDate(row.day);\nconst bad = Date.parse(ctx.column("day")[0]);'
+        self.assertEqual(report(mixed)["status"],"unsafe")
+        self.assertEqual(report(mixed,False)["status"],"safe")
+        for code in ('Date.parse("2026-08-14")','new Date(str)','Date.parse(ctx . column("day")[0])'):
+            snippet = 'const ok = oaaCalendarDate(row.day);\n'+code
+            self.assertEqual(report(snippet)["status"],"unsafe")
+            with self.assertRaisesRegex(ValueError,'"line":2'):
+                C.prepare_config("omni-custom-vis",{"module":snippet},{"day":"date"},"tile",looker=True)
+        self.assertEqual(report('new Date(ctx.data[0]["day"])')["status"],"unsafe")
+        self.assertEqual(report('oaaCalendarDate(ctx.column("day")[0])')["status"],"safe")
+        self.assertEqual(report('oaaCalendarDate(row.day); const raw=ctx.column(key);')["status"],"unknown")
+        local='const parts = String(row.day).split("-").map(Number); const d = new Date(parts[0], parts[1]-1, parts[2]);'
+        self.assertEqual(report(local)["status"],"safe")
+        self.assertEqual(report(local.replace("parts[1]-1","parts[1]"))["status"],"unsafe")
+        self.assertEqual(report('new Date(String(row.day).replace(/-/g, "/"))')["status"],"safe")
+        local='const s=String(row.day); const [y,m,d]=s.split("-").map(Number); return new Date(y,m-1,d);'
+        self.assertEqual(report(local)["status"],"safe")
+        self.assertEqual(report(local+" Date.parse(s);")["status"],"unsafe")
+        self.assertEqual(report(local.replace("m-1","m+1"))["status"],"unsafe")
+        with self.assertRaisesRegex(ValueError,"lint_failed"):
+            C.prepare_config("omni-custom-vis",{"module":local},{"day":"date"},"chart",looker=True)
+        self.assertEqual(report('String(row.day)')["status"],"unsafe")
+
+    def test_looker_bound_types_preserve_date_and_enforce_zone(self):
+        case = {"columns":[{"target":"day","type":"date"}]}
+        binding = {"query_key":"sales","model_reference":"review","model_fields":{"day":"string"},
+                   "code_chart":{"renderer":"vegalite","config":{"spec":{"mark":"point",
+                                 "encoding":{"x":{"field":"day","type":"nominal"}}}}}}
+        with self.assertRaisesRegex(ValueError,"lint_failed"):
+            VIS.prepare_bound_chart(binding,case,["day"])
+        cfg=C.prepare_config("vegalite",{"spec":VEGA},FIELDS,"orders",looker=True)
+        cfg["spec"]["usermeta"]["timestamp_zones"]["activity.when"]="Asia/Tokyo"
+        self.assertEqual(C.lint_chart("vegalite",cfg,FIELDS,looker=True)["status"],"unknown")
+        self.assertEqual(C.lint_chart("vegalite",cfg,FIELDS)["status"],"safe")
+
+    def test_looker_late_label_lint_at_build_and_in_nested_vega_audit(self):
+        axis={'labelExpr':'timeFormat(datetime(year(datum.value),month(datum.value),date(datum.value) + 1), "%b %d")'}
+        spec={'layer':[{'mark':'bar','encoding':{'x':{'field':'day','type':'temporal','axis':axis}}}]}
+        fields={'day':'DATE'}
+        with self.assertRaisesRegex(ValueError,'date.label_offset.*sales'):
+            C.prepare_config("vegalite",spec,fields,"sales",looker=True)
+        compiled=C.prepare_config("vegalite",spec,fields,"sales")
+        self.assertEqual(C.lint_chart("vegalite",compiled,fields)["status"],"safe")
+        error=C.lint_chart("vegalite",compiled,fields,looker=True)["findings"][0]
+        self.assertEqual((error["code"],error["path"]),("date.label_offset","/layer/0/encoding/x/axis/labelExpr"))
+        axis['labelExpr']='timeFormat(datum.value, "%b %d")'
+        C.prepare_config("vegalite",spec,fields,"sales",looker=True)
+        bad={'mark':'line','transform':[{'calculate':'\n toDate(datum["day"])','as':'wrong'}]}
+        f=C.lint_chart("vegalite",bad,fields,source="sales",looker=True)["findings"][0]
+        self.assertEqual((f["source"],f["line"],f["path"]),("sales",2,"/transform/0/calculate"))
+
+    def test_looker_timestamp_needs_its_own_declared_zone(self):
+        for zone in ("America/Chicago","UTC","Asia/Tokyo"):
+            code='const label=oaaTimestampLabel(row.when, "'+zone+'");'
+            fields={"when":{"type":"timestamp","display_zone":zone}}
+            if zone=="Asia/Tokyo":
+                with self.assertRaisesRegex(ValueError,"timestamp.unverified"):
+                    C.prepare_config("omni-custom-vis",{"module":code},fields,"clock",looker=True)
+            else:
+                C.prepare_config("omni-custom-vis",{"module":code},fields,"clock",looker=True)
+            C.prepare_config("omni-custom-vis",{"module":code},fields,"clock")
+
     def test_dates_and_instants_in_native_js_runtime(self):
         node = shutil.which('node')
         if not node:
@@ -176,6 +257,12 @@ if (!oaaTimestampLabel(ts,"UTC").includes("23:30:00")) throw Error("wrong timest
         body,_ = self.build(request)
         binding = {'key':{'model_reference':'qualified-model','model_fields':FIELDS,'source_type':'scatter','code_chart':request}}
         self.assertEqual(C.validate_dashboard_candidate(body,binding)['status'],'ready_for_render_check')
+        late = copy.deepcopy(body)
+        changed = late['queryPresentations']['data']['key']['visConfig']['visConfig']
+        changed['config']['spec']['encoding']['x']['axis']={'labelExpr':'date(datum.value)+1'}
+        changed['config'] = C.stamp_config(changed['config'])
+        self.assertEqual(C.validate_dashboard_candidate(late,binding,looker=True)['status'],'blocked')
+        self.assertEqual(C.validate_dashboard_candidate(late,binding)['status'],'ready_for_render_check')
         self.assertEqual(C.validate_dashboard_candidate(body,{})['status'],'blocked')
         self.assertEqual(C.validate_dashboard_candidate(body,{**binding,'stray':binding['key']})['status'],'blocked')
         inner = body['queryPresentations']['data']['key']['visConfig']['visConfig']['config']

@@ -13,6 +13,7 @@ def sibling(name):
 
 
 S = sibling('looker_visual_settings')
+M = sibling('looker_parity_mapping')
 T = sibling('looker_visual_text')
 CHECKS = {
     'QA-2':'Account for captured source settings and any unqualified behavior.',
@@ -183,6 +184,26 @@ def compile_component(out, query, meta, element, merge, prefix, registration=Non
                 out.note(source_paths,'QA-2','Check this registered visualization setting against the reviewed custom renderer.')
         return
     kind=raw_type.removeprefix('looker_') if isinstance(raw_type,str) else ''
+    if kind in M.MAPS:
+        source = paths.get('type') or out.capture('/element/type',raw_type)
+        keys = {'type','hidden_fields','column_order',*M.MAP_COLOR_KEYS}
+        out.emit(source,'CH-1','chart.type',kind)
+        evidence = source + [p for k,items in paths.items() if k in keys-{'type'} for p in items]
+        try:
+            if keys & conflicts:
+                raise ValueError('looker.parity.conflicting_map_settings')
+            intent = M.map_intent(kind,query,cfg,fields)
+        except ValueError as exc:
+            out.handoff(evidence,'CH-1',str(exc))
+            return
+        out.emit(evidence,'CH-1','map.binding',intent)
+        if intent['kind']=='region':
+            out.handoff(source,'CH-1','Use a table for review until an observed native region map is qualified.',
+                        scope='presentation')
+        for key,items in paths.items():
+            if key not in keys:
+                out.note(items,'QA-2','Qualify this map option against the saved native example.',disposition='unsupported')
+        return
     chart=kind in {'column','bar','line','area','scatter','pie','donut','waterfall','combo','gauge'}
     table=kind in {'grid','table'}
     kpi=kind=='single_value'

@@ -1,6 +1,8 @@
 """Typed date handling, code-chart selection and source-only checks. Never executes chart input."""
 import copy
 import hashlib
+import importlib.util
+from functools import lru_cache
 import json
 import re
 from pathlib import Path
@@ -9,6 +11,14 @@ HELPER_VERSION = '1.0.0'
 RENDERERS = {'vegalite', 'omni-custom-vis'}
 JS_HELPERS = Path(__file__).with_name('custom_chart_dates.js').read_text(encoding='utf-8')
 NEEDS = {'additional_axes', 'stacked_panes', 'gauge', 'progress', 'specialized_scatter'}
+
+
+@lru_cache(maxsize=1)
+def looker_rules():
+    spec = importlib.util.spec_from_file_location('oaa_looker_chart_rules', Path(__file__).with_name('custom_chart_looker.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def fingerprint(value):
@@ -191,14 +201,19 @@ def field_refs(field):
     return re.compile(r'\b[A-Za-z_$][\w$]*(?:' + quoted + '|' + attr + ')')
 
 
-def js_lint(module, typed, path, flag):
+def js_lint(module, typed, path, flag, *, looker_fields=None, generated=False):
     """Check direct reads and simple variable aliases. Arbitrary programs cannot be certified statically."""
     trusted = JS_HELPERS.strip() in module
     text = module.replace(JS_HELPERS.strip(), '\n' * JS_HELPERS.strip().count('\n'))
+    profile = looker_rules() if looker_fields is not None else None
+    declarations = set()
+    if profile:
+        profile.check_js(text, typed, looker_fields, path, flag)
     for field, kind in typed.items():
         if kind not in ('date', 'timestamp'):
             continue
-        refs = field_refs(field)
+        refs = profile.references(field) if profile else field_refs(field)
+        safe = profile.local_parses(text,refs,declarations) if profile and kind == 'date' and not generated else set()
         tokens = [(m.start(), m.end()) for m in refs.finditer(text)]
         aliases = set()
         for start, end in tokens:
@@ -210,12 +225,16 @@ def js_lint(module, typed, path, flag):
                 if not re.match(r'\s*=', text[m.end():]):
                     tokens.append((m.start(), m.end()))
         for start, end in tokens:
+            if (start,end) in safe:
+                continue
             before, after = text[:start], text[end:]
             line = before.count('\n') + 1
             if re.search(r'\b(?:const|let|var)\s+\w+\s*=\s*$', before) and re.match(r'\s*[;\n]', after):
                 continue
             if kind == 'date':
-                if re.search(r'\b(?:new\s+Date|toDate|String)\s*\(\s*$', before) or re.match(
+                if profile and re.search(r'\bDate\s*\.\s*parse\s*\(\s*$',before):
+                    flag('date.unsafe_cast', path, field, 'Date.parse interprets an ISO day as an instant.', line)
+                elif re.search(r'\b(?:new\s+Date|toDate|String)\s*\(\s*$', before) or re.match(
                         r'\s*\.(?:getDate|getMonth|getFullYear|toLocaleDateString|toISOString|toString)\(', after):
                     flag('date.unsafe_cast', path, field, 'Raw calendar value parsed, formatted or read locally.', line)
                 elif not trusted or not re.search(r'\boaaCalendarDate\s*\(\s*$', before) or not re.match(r'\s*\)', after):
@@ -224,13 +243,15 @@ def js_lint(module, typed, path, flag):
                 flag('timestamp.truncated', path, field, 'Calendar helper would discard time of day.', line)
         if not tokens:
             flag('date.unverified', path, field, 'No statically traceable read for this temporal field.')
+    for start,end in sorted(declarations,reverse=True):
+        text = text[:start] + ' ' + text[end:]
     if re.search(r'\b(?:eval|Function)\s*\(|\[\s*[a-zA-Z_$][\w$]*\s*\]|\b(?:let|var|const)\s*[{\[]|'
                  r'\bObject\.(?:values|entries)\(|\bReflect\.get\(|\b(?:function|const|let|var)\s+oaa(?:CalendarDate|Timestamp)', text):
         flag('date.unverified', path, None, 'Dynamic dispatch or field lookup requires review.')
     return trusted
 
 
-def vega_lint(spec, typed, path, flag, parent_aliases=None):
+def vega_lint(spec, typed, path, flag, parent_aliases=None, *, looker=False):
     """Walk transform order and nested view scope; a derived alias is safe only after normalization."""
     states = dict(parent_aliases or typed)
     for i, trans in enumerate(spec.get('transform', [])):
@@ -250,6 +271,11 @@ def vega_lint(spec, typed, path, flag, parent_aliases=None):
                 continue
             referenced = [f for f, t in states.items() if t in ('date', 'timestamp', 'instant', 'normalized', 'text_date')
                           and field_refs(f).search(expr)]
+            if looker and any(states[f] in ('date','normalized') for f in referenced):
+                offset = looker_rules().DAY_SHIFT.search(expr)
+                if offset:
+                    flag('date.label_offset', (*loc,'calculate'), None, 'Remove the calendar-day adjustment.',
+                         expr.count('\n',0,offset.start())+1)
             if re.search(r'\bdatum\s*\[\s*[^"\'\s]',expr):
                 flag('date.unverified', loc, None, 'Computed field access has unresolved lineage.')
             if len(referenced) == 1 and expr == datum(referenced[0]):
@@ -261,8 +287,11 @@ def vega_lint(spec, typed, path, flag, parent_aliases=None):
                 states[alias] = 'unverified'
             for field in referenced:
                 if states[field] == 'date':
-                    flag('date.unsafe_cast' if re.search(r'\btoDate\s*\(', expr) else 'date.unverified',
-                         loc, field, 'A raw calendar field is used before normalization.')
+                    unsafe = re.search(r'\btoDate\s*\(', expr)
+                    line = expr.count('\n', 0, unsafe.start() if unsafe else field_refs(field).search(expr).start())+1
+                    flag('date.unsafe_cast' if unsafe else 'date.unverified',
+                         (*loc,'calculate') if looker else loc, field,
+                         'A raw calendar field is used before normalization.', line if looker else None)
             continue
         for inner, val in walk(trans):
             if isinstance(val, str):
@@ -284,16 +313,18 @@ def vega_lint(spec, typed, path, flag, parent_aliases=None):
         elif key in ('layer','vconcat','hconcat','concat') and isinstance(value, list):
             for i, child in enumerate(value):
                 if isinstance(child, dict):
-                    vega_lint(child, typed, (*here, str(i)), flag, states)
+                    vega_lint(child, typed, (*here, str(i)), flag, states, looker=looker)
         elif key == 'spec' and isinstance(value, dict):
-            vega_lint(value, typed, here, flag, states)
+            vega_lint(value, typed, here, flag, states, looker=looker)
         elif key in ('encoding','facet','repeat','params','selection'):
             for inner, node in walk(value):
                 if isinstance(node,str) and inner and inner[-1] in ('expr','test','labelExpr'):
                     for field, kind in states.items():
-                        if kind == 'date' and field_refs(field).search(node):
+                        read = field_refs(field).search(node) if kind == 'date' else None
+                        if read:
                             flag('date.unsafe_cast' if re.search(r'\btoDate\s*\(',node) else 'date.unverified',
-                                 (*here,*inner), field, 'A display or predicate expression reads a raw calendar field.')
+                                 (*here,*inner), field, 'A display or predicate expression reads a raw calendar field.',
+                                 node.count('\n',0,read.start())+1 if looker else None)
                 if not isinstance(node, dict):
                     continue
                 raw = node.get('field')
@@ -301,6 +332,8 @@ def vega_lint(spec, typed, path, flag, parent_aliases=None):
                 kind = states.get(field)
                 channel = inner[0] if inner else key
                 loc = (*here, *inner)
+                if looker:
+                    looker_rules().check_axis(node,states,loc,flag)
                 if kind == 'date':
                     flag('date.unsafe_timeunit' if 'timeUnit' in node else 'date.unnormalized',
                          loc, field, 'Normalize the calendar field before using it in a channel.')
@@ -317,8 +350,10 @@ def vega_lint(spec, typed, path, flag, parent_aliases=None):
                     flag('timestamp.unverified', loc, field, 'Timestamp label must explicitly format the display zone.')
 
 
-def lint_chart(renderer, definition, fields, *, source='chart'):
+def lint_chart(renderer, definition, fields, *, source='chart', looker=False, generated=False):
     fields = fields if isinstance(fields, dict) else {}
+    if looker:
+        fields = looker_rules().typed_fields(fields,field_type)
     typed = {key: field_type(value) for key, value in fields.items()}
     findings = []
 
@@ -328,6 +363,10 @@ def lint_chart(renderer, definition, fields, *, source='chart'):
         if finding not in findings:
             findings.append(finding)
 
+    if looker:
+        for name, meta in fields.items():
+            if meta.get('lost_calendar_type'):
+                flag('date.text_axis', (), name, 'Source calendar field has been converted to text.')
     if not typed or any(v == 'unknown' for v in typed.values()):
         flag('date.unverified', (), None, 'Missing model field type.')
     if renderer == 'vegalite':
@@ -350,10 +389,15 @@ def lint_chart(renderer, definition, fields, *, source='chart'):
             flag('date.unverified', (), None, 'Expected a unique Vega-Lite specification.')
         else:
             path, spec = specs[0]
-            vega_lint(spec, typed, path, flag)
+            vega_lint(spec, typed, path, flag, looker=looker)
             if any(kind == 'timestamp' for kind in typed.values()) and not (isinstance(spec.get('usermeta'),dict) and
                     isinstance(spec['usermeta'].get('timestamp_zones'),dict)):
                 flag('timestamp.unverified', path, None, 'No bound timestamp display-zone declaration.')
+            elif looker:
+                for name, kind in typed.items():
+                    if kind == 'timestamp' and (spec['usermeta']['timestamp_zones'].get(name) != 'UTC'
+                            or fields[name].get('display_zone','UTC') != 'UTC'):
+                        flag('timestamp.unverified', path, name, 'Vega timestamp scale and labels must agree on UTC.')
     elif renderer == 'omni-custom-vis':
         modules = [(p, v) for p, v in walk(definition) if p and p[-1] in ('module','moduleText','moduleCode','code')
                    and isinstance(v, str)] if isinstance(definition, dict) else [((), definition)]
@@ -361,7 +405,7 @@ def lint_chart(renderer, definition, fields, *, source='chart'):
             flag('date.unverified', (), None, 'Unknown or ambiguous module envelope.')
         else:
             path, code = modules[0]
-            js_lint(code, typed, path, flag)
+            js_lint(code, typed, path, flag, looker_fields=fields if looker else None, generated=generated)
             for field, kind in typed.items():
                 if kind == 'timestamp':
                     zone = fields[field].get('display_zone') if isinstance(fields[field], dict) else None
@@ -466,11 +510,12 @@ def normalize_spec(spec, fields):
     return spec
 
 
-def prepare_config(renderer, config, fields, source):
+def prepare_config(renderer, config, fields, source, *, looker=False):
     """Compile the reviewed renderer envelope; retain unknown renderer keys and detect ambiguous payloads."""
     if renderer not in RENDERERS or not isinstance(config, dict) or not config:
         raise ValueError('custom_chart.renderer_envelope_required')
     value = copy.deepcopy(config)
+    helper_lines = 0
     if renderer == 'vegalite':
         # Keep the inspected property name and its serialization when returning the v2 envelope.
         candidates = []
@@ -488,7 +533,8 @@ def prepare_config(renderer, config, fields, source):
         if len(candidates) != 1:
             raise ValueError('custom_chart.ambiguous_vega_spec')
         path, spec, was_json = candidates[0]
-        spec = normalize_spec(spec, fields)
+        resolved = looker_rules().typed_fields(fields,field_type) if looker else fields
+        spec = normalize_spec(spec, resolved)
         if not path:
             value = spec
         else:
@@ -508,13 +554,18 @@ def prepare_config(renderer, config, fields, source):
             for component in path[:-1]:
                 parent = parent[component]
             parent[path[-1]] = JS_HELPERS + '\n' + code
-    result = lint_chart(renderer, value, fields, source=source)
+            helper_lines = JS_HELPERS.count('\n') + 1
+    result = lint_chart(renderer, value, fields, source=source, looker=looker, generated=True)
     if result['status'] != 'safe':
+        if looker and helper_lines:
+            for finding in result['findings']:
+                if finding['line'] and finding['line'] > helper_lines:
+                    finding['line'] -= helper_lines
         raise ValueError('custom_chart.lint_failed ' + json.dumps(result['findings'],separators=(',',':')))
     return stamp_config(value)
 
 
-def validate_dashboard_candidate(state, reviewed_bindings):
+def validate_dashboard_candidate(state, reviewed_bindings, *, looker=False):
     """Check a dashboard create payload before its operator requests publication. Pure and offline."""
     if not isinstance(state,dict) or not isinstance(reviewed_bindings,dict):
         raise ValueError('custom_chart.invalid_dashboard_candidate')
@@ -541,7 +592,8 @@ def validate_dashboard_candidate(state, reviewed_bindings):
             if not selection:
                 raise ValueError('custom_chart.native_renderer_sufficient')
             reasons[key] = selection
-            check = lint_chart(renderer,config,{f:fields[f] for f in query_fields},source=key)
+            check = lint_chart(renderer,config,{f:fields[f] for f in query_fields},source=key,
+                               looker=looker,generated=True)
             checks[key] = check
             if check['status'] != 'safe':
                 raise ValueError('custom_chart.lint_failed')

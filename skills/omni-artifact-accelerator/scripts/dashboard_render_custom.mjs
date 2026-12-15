@@ -37,6 +37,20 @@ function sceneItems(node, probe, items) {
   for (const child of node.items ?? []) sceneItems(child, probe, items);
 }
 
+function calendarTicks(node, probe, ticks) {
+  const value = node.datum?.value;
+  if (node.mark?.role === "axis-label" && (value instanceof Date ||
+      (probe.axis_mark_name && Number.isSafeInteger(value))) &&
+      (!probe.axis_mark_name || node.mark.name === probe.axis_mark_name) && node.opacity !== 0) {
+    const d = new Date(value);
+    check(Number.isFinite(+d), "invalid calendar axis datum");
+    const day = [String(d.getFullYear()).padStart(4,"0"),String(d.getMonth()+1).padStart(2,"0"),
+                 String(d.getDate()).padStart(2,"0")].join("-");
+    ticks.push({day,label:node.text});
+  }
+  for (const child of node.items ?? []) calendarTicks(child, probe, ticks);
+}
+
 function observed(request, runtime, marks) {
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   check(zone === request.zone, "worker timezone differs from requested zone");
@@ -48,6 +62,8 @@ function observed(request, runtime, marks) {
 // renderer package closure. Runtime functions are supplied by that host only.
 export async function renderVega(request, fixture, spec, {vega, vegaLite, profileSha256}) {
   check(request.renderer === "vegalite", "wrong renderer");
+  const calendar = request.input_contract === "looker-calendar.v1";
+  if (calendar) check(request.input_shape === "utc-midnight-date", "Vega calendar data must be UTC Date objects");
   const probe = fixture.probe;
   check(["x", "y"].includes(probe.channel), "invalid coordinate channel");
   check(typeof probe.record_id === "string" && probe.record_id.length, "stable row ID required");
@@ -80,8 +96,14 @@ export async function renderVega(request, fixture, spec, {vega, vegaLite, profil
       return {row_index:i, coordinate, axis_coordinate:expected,
         tooltip:{axis:String(tip[probe.axis_title]), value:String(tip[probe.value_title])}};
     });
-    return observed(request, {engine:"vega-scenegraph", version:vega.version + "/" + vegaLite.version,
+    const result = observed(request, {engine:"vega-scenegraph", version:vega.version + "/" + vegaLite.version,
       profile_sha256:profileSha256}, marks);
+    if (calendar && fixture.field_types[probe.axis_field] === "DATE") {
+      result.ticks = [];
+      calendarTicks(view.scenegraph().root, probe, result.ticks);
+      check(result.ticks.length, "no visible calendar axis labels");
+    }
+    return result;
   } finally {
     view.finalize();
   }
@@ -93,9 +115,13 @@ export async function renderVega(request, fixture, spec, {vega, vegaLite, profil
 // an unexpected fallback table, a coincident tooltip, or a missing tick holds.
 export async function renderModule(request, fixture, host) {
   check(request.renderer === "omni-custom-vis", "wrong renderer");
-  const root = await host.mount(shapedRows(fixture, request.input_shape));
+  const calendar = request.input_contract === "looker-calendar.v1";
+  const data = shapedRows(fixture, request.input_shape);
+  if (calendar) check(request.input_shape === "iso-day", "custom calendar data must be ISO text");
   const probe = fixture.probe;
   try {
+    const root = calendar ? await host.mountLooker({data, column:field => data.map(row => row[field])})
+                          : await host.mount(data);
     check(root && !root.querySelector("table") && root.querySelector(probe.chart_selector), "missing chart or table fallback");
     check(["x","y"].includes(probe.channel), "invalid coordinate channel");
     const center = el => {
@@ -116,6 +142,7 @@ export async function renderModule(request, fixture, host) {
       check(tick.textContent.trim() === selectors.expected_tick, "axis label differs");
       await host.hover(mark);
       marks.push({row_index:i, coordinate:center(mark), axis_coordinate:center(tick),
+        ...(calendar ? {tick:tick.textContent.trim()} : {}),
         tooltip:{axis:one(probe.tooltip_axis).textContent.trim(), value:one(probe.tooltip_value).textContent.trim()}});
     }
     return observed(request, {engine:"isolated-dom",version:host.runtimeVersion,profile_sha256:host.profileSha256}, marks);

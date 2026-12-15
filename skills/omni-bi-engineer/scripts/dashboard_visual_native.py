@@ -37,6 +37,7 @@ NATIVE_FAMILIES = {**{k: ('basic', shape[0]) for k, shape in CARTESIAN.items()},
                    'table': ('omni-table','table'), 'grid': ('omni-table','table'),
                    'single_value': ('omni-kpi','kpi'), 'pie': ('basic','pie'), 'donut': ('basic','pie')}
 TEXT_TYPES = {'text','text_tile','rich_text','markdown','note','image','button'}
+LOOKER_MAPS = {'map','google_map','geo_choropleth'}
 STACK_SUFFIX = {'group':'Grouped', 'stack':'Stacked', 'stack_percentage':'StackedPercentage','overlay':''}
 
 
@@ -133,6 +134,92 @@ def exception_evidence(need, source, settings, code):
     return []
 
 
+def _point_template(binding, intent):
+    """Bind verified field slots in a copy of a reviewed map. Never modify a query or add a key."""
+    example = binding.get('map_example')
+    check(isinstance(example,dict) and set(example)-{'reference_fields'}=={'observation_ref','vis_config','paths','sha256'}
+          and isinstance(example['observation_ref'],str) and example['observation_ref'].strip()
+          and fingerprint({k:v for k,v in example.items() if k not in ('observation_ref','sha256')})==example['sha256'],
+          'reviewed_native_map_example_required')
+    outer = example['vis_config']
+    check(isinstance(outer,dict) and outer.get('chartType')=='map' and isinstance(outer.get('visConfig'),dict),
+          'native_map_example_required')
+    inner = write_shape({'visConfig':outer})['visConfig']['visConfig']
+    cfg = inner.get('config')
+    check(set(inner)=={'config','visType'} and inner['visType'] in ('basic','map','omni-map') and
+          isinstance(cfg,dict) and cfg.get('configType','map')=='map' and inert_option(cfg) and
+          not any(p and str(p[-1]).lower() in ('module','modulecode','moduletext','code','script','manifest','spec',
+                                             'vistype','charttype','markdownconfig') for p,_ in CHART_RULES.walk(cfg)),
+          'map_example_must_be_passive_native_config')
+    paths = example['paths']
+    check(isinstance(paths,dict) and set(paths)=={'latitude','longitude','tooltip','color'},'map_example_paths')
+    types = binding.get('model_fields')
+    check(isinstance(binding.get('model_reference'),str) and binding['model_reference'].strip() and
+          isinstance(types,dict) and all(types.get(name)=='number' for name in intent['coordinates'].values()),
+          'numeric_model_coordinates_required')
+    wanted = {**intent['coordinates'],'tooltip':intent['tooltips'],'color':intent['color']}
+    source = example.get('reference_fields',wanted)
+    check(isinstance(source,dict) and set(source)==set(paths) and isinstance(source['tooltip'],list)
+          and len(source['tooltip'])==len(wanted['tooltip']) and isinstance(source['color'],dict)
+          and set(source['color'])==set(wanted['color']), 'map_example_field_shape')
+    for roles in (source,wanted):
+        refs = [roles['latitude'],roles['longitude'],*roles['tooltip']]
+        check(all(isinstance(name,str) and re.fullmatch(r'[A-Za-z_]\w*\.[A-Za-z_]\w*',name) for name in refs)
+              and len(set(refs))==len(refs), 'map_example_field_shape')
+        if 'field' in roles['color']:
+            check(roles['color']['field'] in roles['tooltip'], 'map_color_binding_mismatch')
+        else:
+            check(re.fullmatch('#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?',str(roles['color'].get('fixed'))),
+                  'map_color_binding_mismatch')
+    if 'field' in source['color']:
+        check(source['tooltip'].index(source['color']['field'])==wanted['tooltip'].index(wanted['color']['field']),
+              'map_color_binding_mismatch')
+    # Resolve only disjoint, already-existing channels. The reusable form additionally
+    # requires role-named keys and refuses stray fields elsewhere in the example.
+    terminals = {'latitude':{'latitude','lat'},'longitude':{'longitude','lon','lng'},
+                 'tooltip':{'tooltip','tooltips'},'color':{'color','colour'}}
+    slots = {}
+    for role,path in paths.items():
+        check(isinstance(path,list) and 1<=len(path)<=12, 'map_example_paths')
+        current = cfg
+        for k in path:
+            check(isinstance(current,dict) and isinstance(k,str) and k and k in current
+                  and k not in ('__proto__','constructor','prototype'),'map_example_paths')
+            parent,current = current,current[k]
+        check(all(path[:len(p)]!=list(p) and list(p[:len(path)])!=path for p in slots),'map_example_paths')
+        if 'reference_fields' in example:
+            check(path[-1].lower() in terminals[role], 'map_example_paths')
+        slots[tuple(path)] = (role,parent)
+    if 'reference_fields' in example:
+        check(not any(isinstance(v,str) and re.fullmatch(r'[A-Za-z_]\w*\.[A-Za-z_]\w*',v)
+                      and not any(p[:len(slot)]==slot for slot in slots) for p,v in CHART_RULES.walk(cfg)),
+              'map_example_unbound_field')
+    def channel(value, old, new, reason):
+        if value==old:
+            return new
+        check(isinstance(value,dict) and isinstance(value.get('field'),dict)
+              and value['field'].get('name')==old
+              and ('reference_fields' not in example or value=={'field':{'name':old}}), reason)
+        value['field']['name'] = new
+        return value
+    for slot,(role,parent) in slots.items():
+        key = slot[-1]
+        old,new = source[role],wanted[role]
+        if role=='tooltip':
+            tip = parent[key]
+            check(isinstance(tip,list) and len(tip)==len(old), 'map_tooltip_binding_mismatch')
+            parent[key] = [channel(v,a,b,'map_tooltip_binding_mismatch') for v,a,b in zip(tip,old,new)]
+        elif role=='color':
+            if 'fixed' in old:
+                check(parent[key]==old['fixed'], 'map_color_binding_mismatch')
+                parent[key] = new['fixed']
+            else:
+                parent[key] = channel(parent[key],old['field'],new['field'],'map_color_binding_mismatch')
+        else:
+            parent[key] = channel(parent[key],old,new,'map_coordinate_binding_mismatch')
+    return inner
+
+
 def renderer_decision(presentation, binding):
     source, paths, ops, settings = source_renderer_inputs(presentation,binding)
     if source is None:
@@ -141,6 +228,26 @@ def renderer_decision(presentation, binding):
     check(code is None or isinstance(code,dict),'invalid_custom_renderer_binding')
     decision = {'source_type':source,'source_paths':paths,'custom_exception':None}
     plugins = [op for op in ops if op['property']=='chart.custom_visualization' and op['scope']=='presentation']
+    if source in LOOKER_MAPS:
+        intents = [op['value'] for op in ops if op['property']=='map.binding' and op['scope']=='presentation']
+        check(not plugins and len(intents)==1 and isinstance(intents[0],dict), 'qualify_source_map_settings')
+        intent = intents[0]
+        fields,tips,hidden = (intent.get(k) for k in ('query_fields','tooltips','hidden_fields'))
+        check(all(isinstance(row,list) and all(isinstance(name,str) and name for name in row)
+                  and len(set(row))==len(row) for row in (fields,tips,hidden)) and fields
+              and set(tips)<=set(fields) and [name for name in fields if name not in tips]==hidden,
+              'map_visibility_binding_mismatch')
+        decision['map_binding'] = copy.deepcopy(intent)
+        if intent.get('kind')=='region':
+            return {**decision,'renderer':'omni-table','chart_type':'table',
+                    'region_fallback':'region_map_requires_native_example'}
+        coords = intent.get('coordinates')
+        check(intent.get('kind')=='point' and source!='geo_choropleth' and isinstance(coords,dict)
+              and set(coords)=={'latitude','longitude'} and all(name in hidden for name in coords.values())
+              and isinstance(intent.get('color'),dict) and set(intent['color']) in ({'field'},{'fixed'}),
+              'qualify_source_map_settings')
+        inner = _point_template(binding,intent)
+        return {**decision,'renderer':inner['visType'],'chart_type':'map','native_map_sha256':fingerprint(inner)}
     if plugins:
         check(len(plugins)==1 and 'type' in settings,'ambiguous_source_plugin')
         registration = plugins[0]['value']
@@ -201,8 +308,15 @@ def prepare_bound_chart(binding, case, query_fields):
     check(isinstance(query_fields,list) and all(isinstance(field,str) and field in columns for field in query_fields),
           'code_chart_model_fields_required')
     fields = {field:columns[field] for field in query_fields}
+    # Keep source provenance when reviewed model types replace the translated field dictionary.
+    for entry in case.get('columns', []):
+        field = entry['target']
+        if field in fields and entry['type'] in ('date','timestamp'):
+            raw = fields[field]
+            fields[field] = {**(raw if isinstance(raw,dict) else {'type':raw}), 'looker_type':entry['type']}
     code = binding['code_chart']
-    return CHART_RULES.prepare_config(code.get('renderer'),code.get('config'),fields,source=binding['query_key'])
+    return CHART_RULES.prepare_config(code.get('renderer'),code.get('config'),fields,
+                                      source=binding.get('title') or binding['query_key'], looker=True)
 
 
 def renderer_matches(decision, tile, binding=None, case=None):
@@ -235,6 +349,17 @@ def renderer_matches(decision, tile, binding=None, case=None):
     fields = query.get('fields') if isinstance(query,dict) else None
     if not isinstance(fields,list) or not fields:
         return False
+    if kind in LOOKER_MAPS:
+        intent = decision['map_binding']
+        result = tile.get('resultConfig')
+        if (fields!=intent['query_fields'] or not isinstance(result,dict) or
+                result.get('hiddenColumns')!=intent['hidden_fields']):
+            return False
+        if decision.get('region_fallback'):
+            return not cfg.get('markdownConfig') and not cfg.get('configType')
+        actual = write_shape(tile)['visConfig']['visConfig']
+        return (tile.get('prefersChart') is True and vis.get('fields')==fields
+                and fingerprint(actual)==decision['native_map_sha256'])
     if kind in ('grid','table'):
         return not cfg.get('markdownConfig') and not cfg.get('configType')
     if kind == 'single_value':
@@ -713,7 +838,19 @@ def compile_visual(fidelity, bindings, ownership, state, nodes, *, protected_que
             case = next((c for c in asset.get('cases',[]) if c.get('binding_id') == component), {})
             code = binding.get('code_chart')
             selected = decision and decision['custom_exception']
-            if decision and not selected:
+            if decision and 'map_binding' in decision:
+                intent = decision['map_binding']
+                fields = tile['query']['fields']
+                check(fields==intent['query_fields'],'prepare_map_query_fields_before_visual_freeze')
+                if decision.get('region_fallback'):
+                    visual_kind('table',{},fields,tile)
+                    notes.append({'placement':list(source),'query_key':query_key,'result':'requires_review',
+                                  'reason':decision['region_fallback']})
+                else:
+                    tile.update(automaticVis=False,prefersChart=True,visConfig={
+                        'chartType':'map','fields':list(fields),'visConfig':_point_template(binding,intent)})
+                tile.setdefault('resultConfig',{})['hiddenColumns'] = list(intent['hidden_fields'])
+            elif decision and not selected:
                 check(visual_kind(decision['source_type'],binding,tile['query']['fields'],tile),
                       'native_chart_requires_reviewed_series_fields_and_category_field_for_'+decision['source_type'])
             if selected:
@@ -757,8 +894,8 @@ def compile_visual(fidelity, bindings, ownership, state, nodes, *, protected_que
                 value = op.get('value')
                 if op['scope'] == 'container':
                     applied = change_container(node,op['property'],value,binding,ownership['container_keys'])
-                elif op['property'] in ('chart.type','chart.custom_visualization') and op['scope']=='presentation':
-                    applied = bool(decision)
+                elif op['property'] in ('chart.type','chart.custom_visualization','map.binding') and op['scope']=='presentation':
+                    applied = bool(decision) and not decision.get('region_fallback')
                 elif selected and op['scope']=='presentation':
                     notes.append({**entry,'result':'requires_review','reason':'Verify this setting in the custom renderer.'})
                     continue

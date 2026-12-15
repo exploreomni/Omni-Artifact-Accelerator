@@ -52,6 +52,48 @@ class InventoryTest(unittest.TestCase):
         self.tile['visConfig']['visConfig']['config']['usermeta'].clear()
         self.assertEqual(I.drift(self.state, self.stamp)['protected'], {'1':'externally_modified'})
 
+    def test_looker_inventory_distinguishes_scan_coverage_and_safe_repair_requests(self):
+        project = {'mode':'migration','surfaces':['dashboard'],'surface_routing':{'source_platform':'Looker'}}
+        def run(project, source=None):
+            page = lambda *args: {'records':[dict(self.meta,source=source)], 'pageInfo':{'hasNextPage':False}}
+            return I.audit(self.target['origin'],['folder'],page,lambda *args:self.doc,{},{},'today',
+                           project=project,looker_repairs=R.REPAIR.looker_repair_requests)
+        self.tile['visConfig']['visConfig']['config'] = {'spec':{'mark':'bar','transform':[
+            {'calculate':'toDate(datum["calendar_day"])','as':'d'}]}}
+        evidence = self.doc.pop('field_types')
+        report = run(project)
+        self.assertEqual(report['status'],'complete')
+        review = report['looker_date_review']
+        self.assertEqual((review['status'],review['counts']['unknown']), ('held',1))
+        self.assertIsNone(review['queue'][0]['repair_request'])
+        self.doc['field_types']=evidence
+        row = run(project)['looker_date_review']['queue'][0]
+        self.assertEqual(row['repair_request']['rule'],'vega-calendar-calculate')
+        self.assertEqual(row['repair_request']['before_sha256'],I.digest(self.tile))
+        self.assertIsNone(row['tile_owner'])
+        for mode in ('net-new','enhancement'):
+            self.assertNotIn('looker_date_review',run(dict(project,mode=mode)))
+        self.assertNotIn('looker_date_review',run(project,{'platform':'tableau'}))
+        self.assertNotIn('looker_date_review',run(dict(project,surfaces=['app'])))
+        legacy = {**project,'surface_routing':{}}
+        self.assertNotIn('looker_date_review',run(legacy))
+        self.assertIn('looker_date_review',run(legacy,{'platform':'looker','look_id':'10'}))
+        self.doc['source']={'platform':'looker','look_id':'10'}
+        self.assertEqual(run(legacy)['tiles'][0]['source'],self.doc['source'])
+        self.doc['source']={'platform':'tableau'}
+        self.assertNotIn('looker_date_review',run(project))
+        self.assertEqual(run(project,{'platform':'looker'})['status'],'incomplete')
+
+    def test_looker_inventory_proposes_no_change_for_an_analyst_local_iso_parser(self):
+        self.tile['visConfig']['visConfig']={'visType':'omni-custom-vis','config':{
+            'module':'const d=new Date(String(row.calendar_day).replace(/-/g, "/"));'}}
+        project={'mode':'migration','surfaces':['dashboard'],'surface_routing':{'source_platform':'looker'}}
+        page=lambda *args:{'records':[self.meta],'pageInfo':{'hasNextPage':False}}
+        report=I.audit(self.target['origin'],['folder'],page,lambda *args:self.doc,{},{},'today',
+                       project=project,looker_repairs=R.REPAIR.looker_repair_requests)
+        self.assertEqual(report['looker_date_review']['status'],'ready')
+        self.assertEqual(report['looker_date_review']['queue'],[])
+
     def test_changed_replacement_and_unknown_future_properties_are_preserved(self):
         baseline = copy.deepcopy(self.state)
         external = self.state['queryPresentations']['data']['1']
