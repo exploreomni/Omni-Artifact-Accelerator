@@ -535,8 +535,11 @@ class LookerCommand(SigmaCommand):
         saved = Path(value["output"])
         workflow.need(saved.is_absolute() and saved.is_relative_to(self.directory), "host.capture_output_escaped")
         workflow.need(value.get("status") in ("complete", "partial", "blocked"), "host.capture_status_invalid")
-        summary = {"status": value["status"], "evidence": workflow.pin(self.root, str(saved.relative_to(self.root))),
+        summary = {"status": value["status"], "evidence": workflow.pin(self.root, saved.relative_to(self.root).as_posix()),
                    "native_validation": "not_run"}
+        req = workflow.load(self.root, self.request['path'])
+        if req.get('evidence_mode') == 'live_tenant' and not self.compile_only and value['status'] != 'blocked':
+            summary.update(workflow.ap.routing_helper('migration_workbook').connected_listing(self.root, summary['evidence'], req))
         if self.compile_only and value.get("progress_stalled") is True:
             summary["progress_stalled"] = True
         return summary
@@ -1831,8 +1834,10 @@ class Bridge:
                 value = capture.import_api(request, raw, directory, allow_source_read=True)
             saved = Path(value["output"])
             workflow.need(saved.is_absolute() and saved.is_relative_to(directory), "host.capture_output_escaped")
-            return {"status": value["status"], "evidence": workflow.pin(self.root, str(saved.relative_to(self.root))),
-                    "native_validation": "not_run"}
+            evidence = workflow.pin(self.root, saved.relative_to(self.root).as_posix())
+            workbook = (workflow.ap.routing_helper('migration_workbook').connected_listing(self.root, evidence, request)
+                        if request.get('evidence_mode') == 'manual_transfer' else {})
+            return {"status": value["status"], "evidence": evidence, **workbook, "native_validation": "not_run"}
         if name in ("looker_import_capture", "looker_check_capture", "looker_translate"):
             folder = Path(__file__).resolve().parents[2] / "omni-artifact-translator/scripts"
             source = workflow.ap.relative_file(self.root, args["source"])

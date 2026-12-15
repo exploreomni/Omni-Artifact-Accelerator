@@ -328,6 +328,9 @@ def prepare(root, request):
             'external_mutations_authorized': False}
     if 'migration_brief' in packet:
         data['migration_brief'] = packet['migration_brief']
+    if 'migration_wave' in packet:
+        data['migration_wave'] = {'sha256': packet['migration_wave']['sha256'], 'assets': packet['migration_assets'],
+                                  'updates': packet['migration_updates']}
     if experience is not None:
         data['product_constraints']['experience_summary'] = experience['summary']
     if request['mode'] == 'delta':

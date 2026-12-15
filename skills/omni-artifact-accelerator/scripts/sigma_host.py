@@ -195,6 +195,9 @@ class SigmaOperations:
                      and envelope.get('result_sha256') == ap.digest(ap.canonical(envelope.get('result')))
                      and envelope.get('content_hash') == ap.digest(ap.canonical({k: v for k, v in envelope.items() if k != 'content_hash'}))
                      and envelope.get('target_write_authority') is False, 'output_integrity')
+                evidence = {"path": saved.relative_to(self.root).as_posix(), "sha256": ap.digest(raw)}
+                workbook = (ap.routing_helper('migration_workbook').connected_listing(self.root, evidence, value)
+                            if value['operation'] == 'inventory' and value['evidence_mode'] == 'live_tenant' else {})
                 return {"status": "source_operation_recorded", "operation_id": operation_id,
-                        "evidence": {"path": str(saved.relative_to(self.root)), "sha256": ap.digest(raw)},
+                        "evidence": evidence, **workbook,
                         "native_validation": "not_run", "target_write_authority": False}

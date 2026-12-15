@@ -83,9 +83,17 @@ def outputs_overlap(left, right):
 
 
 def validate_assignment(value):
-    need(type(value) is dict and set(value) == FIELDS, 'Invalid assignment fields')
+    need(type(value) is dict and set(value) - {'migration_assets'} == FIELDS, 'Invalid assignment fields')
     need(type(value['schema_version']) is int and value['schema_version'] == 1, 'Unsupported assignment version')
     result = copy.deepcopy(value)
+    if 'migration_assets' in result:
+        assets = result['migration_assets']
+        need(type(assets) is list and 0 < len(assets) <= 512, 'Bounded migration asset scope required')
+        for item in assets:
+            need(type(item) is dict and set(item) == {'asset_type', 'asset_id'}, 'Typed migration asset required')
+            text(item['asset_type'])
+            text(item['asset_id'])
+        need(len({(a['asset_type'], a['asset_id']) for a in assets}) == len(assets), 'Duplicate migration asset')
     for key in ('task_id', 'domain_id', 'stage', 'role', 'objective'):
         text(result[key])
     result['role'] = ALIASES.get(result['role'], result['role'])

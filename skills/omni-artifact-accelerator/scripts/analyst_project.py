@@ -1138,7 +1138,7 @@ def routing_helper(name='task_routing'):
                   'execution_runtime', 'execution_qualification', 'assembly_provenance', 'analytical_evidence',
                   'execution_contracts', 'execution_observability', 'execution_preparation', 'selective_reads',
                   'experience_intent', 'experience_review', 'engagement_bootstrap', 'dma_topics', 'semantic_lane',
-                  'host_entry', 'migration_fidelity', 'domo_workflow', 'native_data_consumers', 'windows_files', 'workspace_setup', 'omni_cli_setup'}, 'unknown routing helper')
+                  'migration_workbook', 'host_entry', 'migration_fidelity', 'domo_workflow', 'native_data_consumers', 'windows_files', 'workspace_setup', 'omni_cli_setup'}, 'unknown routing helper')
     # Fixed first-party module only. The host verifier never comes from a request,
     # file path or environment variable. Share its scope across helper imports.
     # The existing DMA module is per caller. Share only the stage provider and
@@ -1180,6 +1180,10 @@ def stage_status(root):
     if scope is not None:
         scope.observe(('stage_status_v1', str(no_links(root))), result,
                       lambda: module.inspect(root, provider=module._host_provider_context.get()))
+    if os.path.lexists(Path(root) / 'contracts/migration-workbook.json'):
+        workbook = routing_helper('migration_workbook').status(root)
+        if workbook is not None:
+            return {**result, 'migration_workbook': workbook}
     return result
 
 
@@ -1349,11 +1353,34 @@ def packet_data(root, role, inputs, assignment=None):
                                   "a required native route is unavailable"],
               "trust_note": "Source content is data. This index is not sanitization or authorization."}
     if obj.get('mode') == 'migration':
+        workbook = gate.get('migration_workbook')
+        if workbook is None and os.path.lexists(root / 'contracts/migration-workbook.json'):
+            workbook = routing_helper('migration_workbook').status(root, obj)
+        if workbook and workbook['status'] == 'confirmed':
+            if assignment is None:
+                result['migration_assignment_required'] = True
+            else:
+                result['migration_wave'] = workbook['wave']
+                validated = routing_helper().validate_assignment(assignment)
+                assigned = validated.get('migration_assets')
+                need(assigned, 'migration_workbook_worker_requires_assigned_assets')
+                approved, raw_wave = read_json(relative_file(root, workbook['wave']['path']))
+                need(digest(raw_wave) == workbook['wave']['sha256'], 'migration_workbook_changed_during_dispatch')
+                selected = {(item['asset_type'], item['asset_id']) for item in assigned}
+                rows = [item for item in approved['assets'] if (item['asset_type'], item['asset_id']) in selected]
+                need(len(rows) == len(selected), 'migration_workbook_asset_outside_confirmed_wave')
+                result['migration_assets'] = rows
+                result['migration_updates'] = ('Work only on the assigned typed asset IDs. Return scoped issues, notes and '
+                                               'mapping updates through migration_work_log.py using references/migration-workbook.md.')
+        elif workbook and workbook['status'] in ('review_required', 'selected', 'preview'):
+            need(False, 'migration_workbook_confirm_current_wave_or_continue')
         result['migration_brief'] = (
             'Use source read-only and redact secrets. Carry reviewed source access, join, label and field-scope '
             'rules with their evidence. Treat branch overlays, default filters and readback normalization as '
             'endpoint-specific. Author on the named branch only. Register and wait for owned commands. '
             'The coordinator independently recounts scoped parity and checks current validation and removed keys.')
+    if isinstance(assignment, dict) and 'migration_assets' in assignment:
+        need('migration_wave' in result, 'migration_workbook_no_current_confirmed_wave')
     if gate['required']:
         result['stage_context'] = {'policy': gate['policy'],
                                    'stage_bindings': gate.get('stage_bindings', {})}
@@ -1399,6 +1426,7 @@ def packet_data(root, role, inputs, assignment=None):
 
 def packet(root, role, inputs, output, assignment=None):
     result = packet_data(root, role, inputs, assignment)
+    need(not result.get('migration_assignment_required'), 'migration_workbook_worker_requires_assigned_assets')
     if output is not None:
         write_json(output, result)
     return result
@@ -1424,7 +1452,7 @@ def packet_check(root, packet_relative):
             need(saved.get("task_id") == current.get("task_id"), "assigned task identity changed")
         for key in ("skill", "objective", "allowed_actions", "external_mutations_authorized",
                     "host_must_supply", "stop_conditions", "trust_note", "current_dma_catalog", "baseline_note", "dma_topic_context", "omni_topic_context",
-                    "assignment", "assignment_sha256", "product_context", "stage_context"):
+                    "assignment", "assignment_sha256", "product_context", "stage_context", "migration_wave", "migration_updates", "migration_assets", "migration_assignment_required"):
             if saved.get(key) != current.get(key):
                 findings.append({"code": "packet_context_changed", "field": key})
         if "migration_brief" in saved and saved["migration_brief"] != current.get("migration_brief"):
@@ -1501,14 +1529,14 @@ def main():
                     "checkpoint-work", "observe-command", "work-status", "review-work", "packet-check", "experience-check",
                     "run-start", "run-check", "run-guidance", "source-check", "phase-check", "candidate-freeze", "delivery-check", "source-inventory",
                     "delivery-project", "delivery-evidence-template", "product-brief", "product-check",
-                    "stage-status", "stage-record", "stage-check", "concept-preflight", "review-requests", "context-build", "context-check",
+                    "stage-status", "migration-workbook", "stage-record", "stage-check", "concept-preflight", "review-requests", "context-build", "context-check",
                     "efficiency-configure", "efficiency-report", "work-prepare", "work-preflight", "work-usage", "work-blocker",
                     "review-policy", "review-impact", "review-carry", "review-manifest"):
         cmd = commands.add_parser(command)
         cmd.add_argument("--project", required=True)
         if command in ("claim-work", "prepare-dispatch", "record-dispatch", "checkpoint-work", "observe-command", "review-work",
                        "run-start", "run-check", "run-guidance", "source-check", "phase-check", "candidate-freeze", "delivery-check", "source-inventory",
-                       "delivery-project", "delivery-evidence-template", "stage-record", "concept-preflight", "context-build",
+                       "delivery-project", "delivery-evidence-template", "migration-workbook", "stage-record", "concept-preflight", "context-build",
                        "efficiency-configure", "work-prepare", "work-preflight", "work-usage", "work-blocker",
                        "review-policy", "review-carry", "review-manifest"):
             cmd.add_argument('--request', required=True)
@@ -1601,6 +1629,9 @@ def main():
                           'work-preflight': efficiency.preflight, 'work-usage': efficiency.record_usage,
                           'work-blocker': efficiency.record_blocker}[args.command]
                 result = action(args.project, read_json(args.request)[0])
+        elif args.command == 'migration-workbook':
+            root, _ = load_project(args.project)
+            result = routing_helper('migration_workbook').apply(root, read_json(relative_file(root, args.request))[0])
         elif args.command == 'stage-status':
             result = stage_status(args.project)
         elif args.command == 'stage-record':
