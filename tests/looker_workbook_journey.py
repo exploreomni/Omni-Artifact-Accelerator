@@ -29,6 +29,42 @@ class PilotJourney(unittest.TestCase):
         else:
             self.assertEqual(result.returncode, 2, result.stderr)
 
+    def test_looker_regression_handoff(self):
+        # Exercise both packaged verifiers against the very same issued receipt.
+        # All source, query, identity and model observations come from test fixtures.
+        loader = spec_from_file_location('wave_inputs', Path(__file__).with_name('test_wave_parity_bridge.py'))
+        bridge = module_from_spec(loader)
+        loader.loader.exec_module(bridge)
+        capture = bridge.BridgeTests()
+        self.addCleanup(capture.doCleanups)
+        capture.setUp()
+        registration = bridge.bridge.migration_portfolio([(capture.adapter, 'current')])
+        self.addCleanup(sys.path.__setitem__, slice(None), sys.path[:])
+        sys.path.insert(0, str(self.dma.parents[3] / 'tests'))
+        import test_looker_regression as dma
+        pilot = dma.pilot
+        audit, baseline = pilot.case()
+        doc = audit['documents'][0]
+        baseline.update(capture.main)
+        audit['target'] = {k: baseline[k] for k in ('instance_url','model_id')}
+        doc['target']['origin'] = capture.main['instance_url']
+        doc['source'].update(origin=capture.adapter.capture['request']['source_instance'],
+                             dashboard_id=capture.case['dashboard_id'])
+        audit['baseline_sha256'] = doc['baseline_sha256'] = dma.W.digest(baseline)
+        doc['capture_sha256'] = capture.manifest['capture']['sha256']
+        scope = doc['scope_sha256'] = dma.W.digest({k: doc[k] for k in pilot.planner.PINS})
+        doc['tiles']['tile']['scope_sha256'] = scope
+        edit = doc['edits'][0]
+        edit['id'] = dma.W.digest([scope, edit['path'], edit['kind'], edit['field'], None])
+        plan = pilot.planner.prepare_branch(pilot.seal(audit), baseline, 'dev', 'current', registration)['proposal']
+        host = dma.branch(plan)
+        receipt = dma.run(plan, host)
+        output = bridge.bridge.W.verify_receipt(json.loads(json.dumps(receipt)), dict(plan, action='merge'))
+        self.assertEqual(output['observed_status'], 'merged_verified')
+        self.assertEqual(output['case_status_counts']['unaffected'], 1)
+        self.assertFalse(host.queries or host.compare_counts)
+        self.assertFalse(output['external_authorization_conferred'])
+
     def test_both_clis(self):
         for promote in (False, True):
             with self.subTest(promote=promote), TemporaryDirectory() as folder:

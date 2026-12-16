@@ -26,6 +26,21 @@ S = P.routing_helper('semantic_lane')
 D = P.routing_helper('dma_topics')
 
 
+class WaveIsolation(unittest.TestCase):
+    def test_only_scoped_looker_migrations_accept_the_new_envelope(self):
+        project = dict(mode='migration', surfaces=['dashboard'], migration_route={'source_platform':'looker'})
+        scoped = {'looker_regression': {}}
+        S.check_wave_route(project, scoped)
+        for change in ({'mode':'refactor'}, {'mode':'net-new'}, {'surfaces':['app']},
+                       {'surface_routing':{'source_platform':'powerbi'}}, {'migration_route':{}},
+                       *({'migration_route':{'source_platform':name}} for name in
+                         ('sigma', 'tableau', 'domo', 'hex', 'powerbi'))):
+            other = {**project, **change}
+            S.check_wave_route(other, {})
+            with self.assertRaisesRegex(ValueError,'looker_migration_wave_required'):
+                S.check_wave_route(other, scoped)
+
+
 class SemanticLane(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

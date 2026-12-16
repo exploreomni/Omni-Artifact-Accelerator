@@ -28,6 +28,14 @@ def specialist(name):
     return module
 
 
+def check_wave_route(project, plan):
+    if 'looker_regression' in plan:
+        sources = {str(source).strip().casefold() for key in ('migration_route', 'surface_routing')
+                   if (source := (project.get(key) or {}).get('source_platform'))}
+        need(project.get('mode') == 'migration' and 'dashboard' in project.get('surfaces', [])
+             and sources == {'looker'}, 'looker_migration_wave_required')
+
+
 def active(root, project):
     return project.get('semantic_lane') == POLICY or (root / FIRST).exists()
 
@@ -539,6 +547,7 @@ def execute(root, P, operation, request, output=None):
             target = {'instance_url':ctx['base_url'],'model_id':ctx['model_id'],'branch_id':ctx['branch_id']}
             need(plan['target'] == target,'deployment_wave_destination_changed')
             receipt = D.evidence(root,req['receipt'],P)
+            check_wave_route(project, plan)
             assessment = specialist('omni_wave_receipt').verify_receipt(receipt,plan)
             value = {'kind':'omni_migration_wave_handoff','schema_version':1,'project_id':project['id'],
                      'source':source,'wave_id':plan['wave_id'],'target':target,'assessment':assessment,
