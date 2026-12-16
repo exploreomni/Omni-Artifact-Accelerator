@@ -7,7 +7,15 @@ python3 scripts/translate_artifact.py /absolute/private/source.json \
   --format looker-api --output /absolute/private/new/source-inventory.json
 ```
 
-The parent output directory must already exist. Choose an output outside the preserved source snapshot. Existing outputs are rejected; provide a fresh output name for a changed snapshot. Files are created with mode `0600`. Symlinks, including ancestor symlinks, are rejected, so use canonical absolute paths (for example `/private/tmp`, not the `/tmp` symlink on macOS). The CLI reads only its one input file. Paths and URLs inside the input are never dereferenced.
+The parent output directory must already exist. Choose a fresh output name outside the preserved source snapshot. The CLI rejects existing outputs, symlinks and linked ancestors. Use canonical absolute paths such as `/private/tmp` on macOS. The CLI reads only its one input file. Paths and URLs inside the input are never dereferenced.
+
+For Windows, keep the translator and accelerator skills together in the same checkout or installation. In PowerShell, run the following from the translator folder with the approved Python interpreter and a private local directory.
+
+```powershell
+python -I -S -B .\scripts\translate_artifact.py C:\Evidence\saved.json --format normalized-inventory --output C:\Evidence\projection.json
+```
+
+Pass `--producer-revision` with the export's producer revision when the format requires it. Windows uses bounded local NTFS reads, rejects reparse points and creates output with a current-user-only ACL. POSIX output uses mode `0600`. Run the source-specific attachment checks separately against the original snapshot. Offline replay works independently of live acquisition. Windows capture commands that require a live session stop before reading credentials. The standard-library example excludes optional packages. For YAML exports use an already approved interpreter configuration with PyYAML available.
 
 Limits: 8 MiB input, JSON depth 32, 150,000 JSON nodes, 5,000 projected assets, and 48 MiB output. Inputs with duplicate JSON keys, nonfinite numbers, conflicting identities or malformed declared collections fail closed. Split large source scopes coherently outside the parser; do not truncate inputs and claim completeness. Console output contains counts only. The saved JSON retains source expressions and potentially confidential metadata; use approved storage and disclosure boundaries, not a shared public artifact directory.
 

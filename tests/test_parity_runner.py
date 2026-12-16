@@ -1,0 +1,99 @@
+"""Coverage, sanitization and read-only installation verification for the offline runner."""
+import importlib.util
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+HERE = Path(__file__).resolve().parent
+
+
+def load(path):
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    obj = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(obj)
+    return obj
+
+
+runner = load(HERE / 'accelerator_parity.py')
+install = load(HERE.parent / 'scripts/install_skills.py')
+
+
+def example(native):
+    suites = {}
+    for repo, name, count in runner.cases(native):
+        row = dict(tests=count, skipped=0, status='PASS')
+        if name == 'test_windows_files':
+            row['ntfs'] = {'case_' + str(i): 'ok' if native else 'skipped' for i in range(9)}
+            if not native:
+                row.update(status='EXPECTED_NATIVE_SKIPS', skipped=9)
+        suites[repo + '/' + name] = row
+    return dict(suites=suites, stage='complete', inputs='synthetic', windows_build=22000, powershell='7.4.0',
+                sources={k: dict(clean=True, revision='a' * 40) for k in ['oaa', 'dma']},
+                skill_digests={k: 'f' * 64 for k in ['oaa', 'dma']},
+                platform='win32' if native else 'darwin', status='PASS' if native else 'REHEARSAL')
+
+
+class RunnerTests(unittest.TestCase):
+    def test_install_plan_verify_and_drift_use_the_real_host_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            source = base / 'release'
+            target = base / 'private skills'
+            target.mkdir()
+            name = 'omni-artifact-accelerator'
+            folder = source / 'skills' / name
+            folder.mkdir(parents=True)
+            (source / 'package.json').write_bytes(json.dumps(dict(name=name, skills=[name], version='1')).encode())
+            (folder / 'SKILL.md').write_bytes(b'example\n')
+            plan = install.install(target, source=source)
+            self.assertFalse(plan['applied'] or list(target.iterdir()))
+            (target / name).mkdir()
+            copy = target / name / 'SKILL.md'
+            copy.write_bytes(b'example\n')
+            self.assertEqual(install.verify(target, source)['status'], 'matching')
+            copy.write_bytes(b'example\r\n')
+            self.assertEqual(install.verify(target, source)['status'], 'drift')
+            with self.assertRaises(ValueError):
+                install.install(target, source=source)
+            self.assertEqual(copy.read_bytes(), b'example\r\n')
+
+    def test_never_qualify_skips_or_missing_tests(self):
+        partial = 'Ran 2 tests in 0.008s\n\nOK (skipped=1)\n'
+        self.assertEqual(runner.summary('example', 0, partial, 2, True)['status'], 'INCOMPLETE')
+        self.assertEqual(runner.summary('example', 0, partial.split(' (')[0], 3, True)['status'], 'INCOMPLETE')
+        self.assertEqual(runner.summary('example', 0, '', 1, True)['status'], 'FAIL')
+
+    def test_no_external_values_in_failure_receipt(self):
+        log = 'FAIL: test_case (module.Sample)\nuser input omitted in report\nRan 1 test in 0.01s\nFAILED\n'
+        row = runner.summary('example', 1, log, 1, True)
+        self.assertEqual(row['failures'], ['test_case'])
+        self.assertNotIn('user input', json.dumps(row))
+
+    def test_match_only_clean_identical_pairs(self):
+        mac, windows = example(False), example(True)
+        runner.compare(mac, windows)
+        for key in ('oaa', 'dma'):
+            for prop, value in (('revision', '9' * 40), ('clean', False)):
+                data = example(True)
+                data['sources'][key][prop] = value
+                with self.assertRaises(ValueError):
+                    runner.compare(mac, data)
+            windows['skill_digests'][key] = '0' * 64
+            with self.assertRaises(ValueError):
+                runner.compare(mac, windows)
+            windows = example(True)
+
+    def test_native_only_missing_case_never_matches(self):
+        mac, windows = example(False), example(True)
+        windows['suites']['oaa/test_windows_files']['ntfs']['case_0'] = 'skipped'
+        with self.assertRaises(ValueError):
+            runner.compare(mac, windows)
+        windows = example(True)
+        del windows['suites']['dma/native_windows_delivery_smoke']
+        with self.assertRaises(ValueError):
+            runner.compare(mac, windows)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -10,9 +10,7 @@ from __future__ import annotations
 import argparse
 import copy
 from datetime import datetime, timezone
-import fcntl
 import importlib.util
-import os
 from pathlib import Path
 import re
 import sys
@@ -425,12 +423,8 @@ def _import_evidence(capture_path, spec, source_root):
 def import_evidence(capture_path, spec, source_root):
     path = F.no_links(capture_path)
     root = F.private_directory(path.parent)
-    fd = os.open(F.no_links(root / '.capture.lock'), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with F.capture_lock(root):
         return _import_evidence(path, spec, source_root)
-    finally:
-        os.close(fd)
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -440,6 +434,7 @@ class NoRedirect(HTTPRedirectHandler):
 
 def default_transport(method, url, headers, body, maximum, timeout):
     """Fixed URLs are checked by Session; no environment proxy or redirects."""
+    F.require_live_capture()
     opener = build_opener(ProxyHandler({}), NoRedirect())
     request = Request(url, data=body, headers=headers, method=method)
     started = time.monotonic()
@@ -577,13 +572,12 @@ def capture(request, directory, *, authority=None, transport=None, resume=True, 
 No credential may be placed in request/envelope. Render URLs are bearer-like
 capabilities: retained only in private original response bytes, never stdout.
 """
+    F.require_live_capture()
     need(callable(authority), 'periscope.host_authority_unconfigured')
     r = validate_request(request, require_service=True)
     need(resume is True, 'periscope.import_snapshot_before_connected_capture')
     root = F.private_directory(directory)
-    fd = os.open(F.no_links(root / '.capture.lock'), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with F.capture_lock(root):
         value, output = load_latest(root, r)
         if value['status'] == 'blocked':
             return {'status': 'blocked', 'output': str(output), 'capture': F.decode(F.read_file(output, F.MAX_JSON))}
@@ -662,8 +656,6 @@ capabilities: retained only in private original response bytes, never stdout.
             output = advance(root, value)
         output = sorted(root.glob('capture-*.json'))[-1]
         return {'status': value['status'], 'output': str(output), 'capture': F.decode(F.read_file(output, F.MAX_JSON))}
-    finally:
-        os.close(fd)
 
 
 def main(argv=None):

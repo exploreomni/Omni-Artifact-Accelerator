@@ -390,9 +390,8 @@ def verify_delivery(root, spec):
     spec = {**spec, "baseline_path": baseline_path, "requirements_path": requirements_path}
     _, requirements = workflow.requirements(root, requirements_path)
     target = native.TargetConfig(**baseline["target"])
-    adapter = native.NativeAdapter(root, target)
-    # Local candidate checks perform no remote access or token read.
-    ap.need(adapter._candidate(candidate.get("candidate_sha256")) == candidate and
+    evidence = native.DashboardEvidence(root, target)
+    ap.need(evidence._candidate(candidate.get("candidate_sha256")) == candidate and
             spec["candidate_path"] == f'.omni-native/candidates/{candidate["candidate_sha256"]}.json',
             "standalone.candidate_changed")
     ap.need(candidate.get("standalone_baseline", {}).get("sha256") == baseline["sha256"] and
@@ -408,7 +407,7 @@ def verify_delivery(root, spec):
     recorded = root / ".omni-native/executions" / candidate["candidate_sha256"]
     ap.need(ap.relative_file(root, spec["execution_receipt_path"]) in
             [recorded / "receipt.json", recorded / "reconciliation.json"], "standalone.native_receipt_location")
-    intent = workflow.load(root, str((recorded / "intent.json").relative_to(root)))
+    intent = workflow.load(root, (recorded / "intent.json").relative_to(root).as_posix())
     ap.need(intent.get("contract") == native.CONTRACT and intent.get("status") == "intent_persisted" and
             intent.get("candidate_sha256") == candidate["candidate_sha256"] and intent.get("target") == baseline["target"] and
             intent.get("authorization_ref") == receipt["authorization_ref"], "standalone.native_intent_mismatch")
@@ -424,13 +423,13 @@ def verify_delivery(root, spec):
             check.get("semantic_sha256") == baseline["semantic_sha256"] and
             check.get("semantic_snapshot") == baseline["inspection"]["semantic_snapshot"] and cw.text(check.get("checked_at")),
             "standalone.native_baseline_recheck_missing")
-    topics = adapter._current_topics(candidate, readback, readback["state"], check["semantic_snapshot"], readback=True)
+    topics = evidence._current_topics(candidate, readback, readback["state"], check["semantic_snapshot"], readback=True)
     ap.need(receipt.get("dma_topics") == topics.get("dma_topics"), "standalone.receipt_topic_binding_changed")
     coverage = workflow.load(root, spec["coverage_path"])
     ap.need(coverage.get("requirements") == workflow.pin(root, spec["requirements_path"]) and
             coverage.get("candidate") == workflow.pin(root, spec["candidate_path"]), "standalone.coverage_binding_mismatch")
     with tempfile.TemporaryDirectory(dir=root / "evidence") as temporary:
-        temp = str((Path(temporary) / "coverage.json").relative_to(root))
+        temp = (Path(temporary) / "coverage.json").relative_to(root).as_posix()
         workflow.coverage(root, spec["requirements_path"], spec["candidate_path"],
                           [p["path"] for p in coverage["evidence"]], temp)
         ap.need(workflow.load(root, temp) == coverage, "standalone.coverage_changed")
@@ -442,9 +441,9 @@ def verify_delivery(root, spec):
     gaps += [{"code": "source_query_not_bound", "asset_key": key} for key in sorted(query_source_keys(requirements) - bound - controls)]
     gaps += [{"code": "source_control_not_bound", "asset_key": key} for key in sorted(control_source_keys(requirements) - controls)]
     return {"surface": "dashboard", "target": baseline["target"], "candidate_sha256": candidate["candidate_sha256"],
-            "requirements": adapter._pin(requirements_path), "baseline": adapter._pin(baseline_path),
-            "candidate": adapter._pin(spec["candidate_path"]), "execution_receipt": adapter._pin(spec["execution_receipt_path"]),
-            "coverage": adapter._pin(spec["coverage_path"]), "gaps": gaps,
+            "requirements": evidence._pin(requirements_path), "baseline": evidence._pin(baseline_path),
+            "candidate": evidence._pin(spec["candidate_path"]), "execution_receipt": evidence._pin(spec["execution_receipt_path"]),
+            "coverage": evidence._pin(spec["coverage_path"]), "gaps": gaps,
             "native_verification": "recorded_readback_only", "native_verified": False, "migration_accepted": False}
 
 
@@ -548,7 +547,7 @@ def build_return(root, project, scope_relative, spec_path, migration):
     if any(row["gaps"] for row in source_gaps):
         gaps.append({"code": "retained_source_gaps"})
     paths = [spec[k] for k in ("baseline_path", "requirements_path", "candidate_path", "execution_receipt_path", "coverage_path")]
-    paths += [str((recorded / "intent.json").relative_to(root))]
+    paths += [(recorded / "intent.json").relative_to(root).as_posix()]
     files = [cw.file_pin(root, path, project) for path in paths]
     return cw.sealed({"schema_version": 1, "kind": RETURN_KIND, "project_id": project["id"],
         "scope": cw.file_pin(root, scope_relative, project), "scope_sha256": scope["sha256"],

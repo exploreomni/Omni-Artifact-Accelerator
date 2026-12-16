@@ -12,36 +12,15 @@ The agent checks each selected copy. For DMA, run its read-only `guided_workflow
 
 ## Open a workspace and start a chat
 
-1. Create an empty local folder and open it in your coding assistant. If your Documents or Desktop folder is synchronized or redirected, choose an ordinary local folder for this preview.
-2. Clone the preview revision supplied by your maintainer into a subfolder named `Omni-Artifact-Accelerator`. If you already have that checkout, open the folder containing it. Keep the project beside the checkout.
-3. Paste the same message as on Mac:
-
-   > Read `Omni-Artifact-Accelerator/AGENTS.md` and use the accelerator in that folder. Help me get started.
-
-For example, to create the parent folder in PowerShell:
-
-```powershell
-$workspace = Join-Path $env:LOCALAPPDATA 'OmniWork'
-New-Item -ItemType Directory -Force -Path $workspace | Out-Null
-Set-Location -LiteralPath $workspace
-```
-
-For a published preview revision, let your assistant clone the repository and select the supplied commit in that new checkout. The equivalent PowerShell steps are:
-
-```powershell
-git clone https://github.com/exploreomni/Omni-Artifact-Accelerator.git
-$previewRevision = Read-Host 'Paste the full Windows preview commit supplied by the maintainer'
-git -C Omni-Artifact-Accelerator switch --detach $previewRevision
-git -C Omni-Artifact-Accelerator rev-parse HEAD
-```
-
-Confirm the printed revision matches the one you selected, then open the parent folder in your assistant.
-
-The assistant should confirm the checkout, use your stated migration or net-new goal, and run the workspace check below. A local checkout can be used directly. WSL, copying global skills and installing another CLI are unnecessary for this setup.
+1. Open your workspace in Claude Code, Codex or Cursor. Use the same [quick start](../README.md#quick-start) as on Mac. An approved local copy works without a global install.
+2. Say **Start Omni** or state your goal. The assistant checks the selected copies together for migrations and refactors. A sample tour needs no connection.
+3. Continue from the next decision. The assistant checks the requested operations up front. It can select an approved local work folder if Desktop is synced. Existing projects keep their original location, decisions and copies.
 
 For a new 1:1 Sigma analysis use the [same starter request](../README.md#try-a-small-sigma-migration) and [migration assessment](../skills/omni-artifact-accelerator/references/migration-routing.md) in Claude Code, Cursor or Codex. A local workbook candidate can be prepared without a native write. Verify live transport capability independently. A discovered importer does not replace the selected workflow.
 
 ## What the assistant checks
+
+Follow [Start Omni](../skills/omni-artifact-accelerator/references/start-omni.md) first. The commands below are for assistant diagnostics. Use the approved local parent for `$workspace` and adjust the checkout location if it differs.
 
 Run the helper from the checkout. In PowerShell, use `Get-Command py,python -ErrorAction SilentlyContinue` to locate installed interpreters. Use the approved local Python for this workspace. For a Windows Python launcher the equivalent PowerShell command is:
 
@@ -57,6 +36,9 @@ The result reports the interpreter platform, the local workflow and the connecti
 | Local onboarding, project creation, journal, and resume | Implemented for private single-user projects on local NTFS. The assistant uses the existing `init`, `run-start`, `stage-status` and other stage commands in the selected checkout. Native behavior is pending verification. |
 | Migration and net-new design | Preserve migrations use one source-matched specification. Redesign and net-new work retain three choices. Local controls, assembly and review use the same contracts as Mac. Domo Pro Code planning accepts supplied original files. Live source connectors and individual importers have separate qualification. |
 | Reviewed Looker files and DMA handoffs | The preview supports checking retained Looker evidence, offline SQL planning and packaging, and local DMA continuation with the matched accelerator versions. Keep the source and packet digests. Live Looker capture, other importers and restricted-user verification have separate requirements. |
+| Saved BI inputs | Use the local translator for retained evidence and supported attachments. A source requiring an optional parser still needs the approved runtime. Live capture is a separate operation. |
+| App and Report preparation | Freeze and review local App requests and prepare Reports Beta evidence. Native writes remain separate. |
+| Dashboard proof | Check saved evidence locally for standalone projects and DMA returns. The offline check does not execute queries or publish. |
 | Existing Omni MCP or CLI | Discover an operation-specific host MCP tool or existing Windows CLI. A declared route still needs identity and access checks. Host-managed read access can support authorized discovery. |
 | Windows CLI release | Existing executable inspection and release planning are available. For a separately approved, pinned binary, a scoped version preview prepares the exact host action. Packaged installation and tenant transport require further Windows qualification. [CLI setup](../skills/omni-artifact-accelerator/references/omni-cli-setup.md) |
 | Native create, update, publication, installed-skill activation and local visual MCP server | Outside this Windows preview. Record the missing operation and retain the candidate for authorized continuation. The host's Omni connector and the optional local visual MCP server are separate tools. |
@@ -74,5 +56,7 @@ Windows `init` prepares project files in a private `.oaa-init-*` directory, move
 Switching machines, changing a checkout in place, or downgrading an upgraded journal requires separate review. [Project continuity](HOW_TO.md#resume-a-project-on-its-original-version)
 
 ## Preview qualification
+
+For a paired rehearsal and the Windows 11 test with both repositories, follow the [offline parity checks](windows-parity-tests.md).
 
 On a Windows 11 x64 test machine with a local NTFS temporary directory, a maintainer can run `py -3 -I -S -B tests/test_windows_files.py -v` from the preview checkout. This exercises real ACLs, simultaneous processes, file replacement, junction handling and resume in a new interpreter. Record the test results and investigate any skipped checks before promoting Windows support. The platform routing and interrupted setup checks run separately with `py -3 -I -S -B scripts/validate_source.py --case workspace-setup`.

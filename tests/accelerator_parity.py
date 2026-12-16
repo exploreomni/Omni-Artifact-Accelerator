@@ -1,0 +1,286 @@
+"""Run offline checks against two trusted local accelerator checkouts.
+
+No cloning, install, credential discovery or external service is needed.
+A portable rehearsal never qualifies Windows. A native run requires clean commits.
+"""
+import argparse
+from datetime import datetime, timezone
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+
+OAA = Path(__file__).resolve().parents[1]
+DMA = OAA.parent / 'Data-Model-Accelerator'
+PY = [sys.executable, '-I', '-S', '-B']
+# Pinned counts catch accidental test loss or discovery changes. The first seven
+# suites cover the original 82 governance checks, including 9 NTFS cases.
+GOVERNANCE = (
+    ('oaa', 'test_windows_files', 10),
+    ('dma', 'test_windows_handoff_files', 4),
+    ('oaa', 'looker_workbook_journey', 2),
+    ('oaa', 'test_looker_workbook_audit', 26),
+    ('dma', 'test_looker_workbook_plan', 14),
+    ('oaa', 'test_looker_row_limits', 14),
+    ('dma', 'test_looker_promotion', 12),
+)
+LOCAL = (
+    ('oaa', 'test_accelerator_start', 10),
+    ('dma', 'test_accelerator_start', 10),
+    ('oaa', 'test_accelerator_setup', 11),
+    ('dma', 'test_accelerator_setup', 11),
+    ('dma', 'test_guided_joint_assessment', 6),
+    ('oaa', 'priority_workbook_journey', 1),
+    ('oaa', 'test_parity_runner', 5),
+    ('oaa', 'test_windows_translation', 8),
+    ('oaa', 'test_windows_offline_preparation', 2),
+    ('oaa', 'test_windows_dashboard_replay', 2),
+)
+NATIVE = (
+    ('dma', 'native_windows_guided_smoke', 1),
+    ('dma', 'native_windows_delivery_smoke', 9),
+)
+JOURNEYS = ('looker_workbook_journey', 'priority_workbook_journey')
+
+
+def isolated_environment(work):
+    allowed = {'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'PATHEXT', 'PATH', 'LANG', 'LC_ALL',
+               'SYSTEMDRIVE', 'PROCESSOR_ARCHITECTURE', 'OS'}
+    env = {k: v for k, v in os.environ.items() if k.upper() in allowed}
+    for name in ('TEMP', 'TMP', 'TMPDIR', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA'):
+        env[name] = str(work)
+    env.update(GIT_TERMINAL_PROMPT='0', GIT_OPTIONAL_LOCKS='0', GIT_CONFIG_NOSYSTEM='1')
+    return env
+
+
+def source(root, env):
+    def git(*args):
+        p = subprocess.run(['git', '-c', 'core.fsmonitor=false', *args], cwd=root, env=env,
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=45, check=True)
+        return p.stdout.decode('utf-8').strip()
+    head = git('rev-parse', '--verify', 'HEAD')
+    if not re.fullmatch('[a-f0-9]{40}|[a-f0-9]{64}', head) or Path(git('rev-parse', '--show-toplevel')).resolve() != root:
+        raise ValueError('checkout')
+    return dict(revision=head, clean=not git('status', '--porcelain', '--untracked-files=all'))
+
+
+def summary(name, code, log, expected, native):
+    if name == 'priority_workbook_journey':
+        passed = code == 0 and log.strip() == 'Priority workbook journey passed'
+        return dict(status='PASS' if passed else 'FAIL', tests=int(passed), skipped=0)
+    totals = re.search(r'(?m)^Ran (\d+) tests? in ', log)
+    count = int(totals[1]) if totals else 0
+    match = re.search(r'skipped=(\d+)', log)
+    skips = int(match[1]) if match else 0
+    row = dict(tests=count, skipped=skips)
+    if skips:
+        row['skips'] = re.findall(r'(?m)^(test_\w+).*? \.\.\. skipped', log)
+    if code or not re.search(r'(?m)^OK(?:\s|\(|$)', log):
+        row['status'] = 'FAIL'
+        row['failures'] = re.findall(r'(?m)^(?:ERROR|FAIL): (test_\w+)', log)
+    elif not count or (expected is not None and count != expected) or skips:
+        row['status'] = 'INCOMPLETE'
+    else:
+        row['status'] = 'PASS'
+    if name == 'test_windows_files':
+        checks = dict(re.findall(r'(?m)^(test_\w+) \([^)\n]*NativeWindowsFiles[^)\n]*\) \.\.\. (ok|skipped|FAIL|ERROR)', log))
+        row['ntfs'] = checks
+        if row['status'] != 'FAIL':
+            if len(checks) != 9 or native and set(checks.values()) != {'ok'}:
+                row['status'] = 'INCOMPLETE'
+            elif not native and count == 10 and skips == 9 and set(checks.values()) == {'skipped'}:
+                row['status'] = 'EXPECTED_NATIVE_SKIPS'
+    return row
+
+
+def run_suite(roots, env, repo, name, expected, native):
+    if name in JOURNEYS:
+        args = ['tests/' + name + '.py', '--dma-checkout', str(roots['dma'])]
+    elif name.startswith('native_'):
+        args = ['tests/' + name + '.py', '-v']
+    else:
+        args = ['-m', 'unittest', 'discover', '-s', 'tests', '-p', name + '.py', '-v']
+    try:
+        p = subprocess.run(PY + args, cwd=roots[repo], env=env, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=480)
+    except subprocess.TimeoutExpired:
+        return {'status': 'FAIL', 'reason': 'timeout'}
+    return summary(name, p.returncode, p.stdout.decode('utf-8', 'replace'), expected, native)
+
+
+def entry(roots, env, work):
+    # Check the real selected pair from both directions. No synthetic host
+    # metadata can establish that an assistant has loaded the selected skills.
+    results = {}
+    for key, skill in [('oaa', 'omni-artifact-accelerator'), ('dma', 'data-model-accelerator')]:
+        peer = roots['dma' if key == 'oaa' else 'oaa']
+        script = roots[key] / 'skills' / skill / 'scripts/accelerator_start.py'
+        for intent, action in [('migration', 'assess_together'), ('refactor', 'assess_together'),
+                               ('net-new', 'existing_workflow'), ('resume', 'resume_existing')]:
+            p = subprocess.run(PY + [str(script), '--companion-root', str(peer / 'skills'), '--intent', intent,
+                                     '--work-parent', str(work), '--route', 'offline'],
+                               cwd=roots[key], env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                               timeout=120, check=True)
+            response = json.loads(p.stdout)
+            if (response['next_action'] != action or response['authorizes_write'] or response['created_project']
+                    or response['paired_assessment'] != (action == 'assess_together')
+                    or response['setup']['pair'] != 'compatible_entry' or not response['setup']['task']['work_parent']
+                    or response != results.setdefault(intent, response)):
+                raise ValueError('inconsistent entry')
+    return {k: results['migration']['setup'][k]['identity_sha256'] for k in roots}
+
+
+def run(args, report, work):
+    roots = {'oaa': OAA, 'dma': args.dma_checkout.resolve(strict=True)}
+    native = os.name == 'nt'
+    env = isolated_environment(work)
+    report['sources'] = {k: source(v, env) for k, v in roots.items()}
+    if not args.rehearsal and any(not r['clean'] for r in report['sources'].values()):
+        raise ValueError('use clean versions')
+    report['stage'] = 'paired entry'
+    report['skill_digests'] = entry(roots, env, work)
+    suites = cases(native)
+    for repo, name, expected in suites:
+        key = repo + '/' + name
+        report['stage'] = key
+        print(key, flush=True)
+        started = time.monotonic()
+        row = run_suite(roots, env, repo, name, expected, native)
+        row['seconds'] = round(time.monotonic() - started, 2)
+        report['suites'][key] = row
+        print('  ' + row['status'], flush=True)
+    report['passed'] = sum(row.get('tests', 0) - row.get('skipped', 0)
+                           for row in report['suites'].values() if row['status'] in ('PASS', 'EXPECTED_NATIVE_SKIPS'))
+    report['skipped'] = sum(row.get('skipped', 0) for row in report['suites'].values())
+    report['stage'] = 'source recheck'
+    if (report['sources'] != {k: source(v, env) for k, v in roots.items()}
+            or report['skill_digests'] != entry(roots, env, work)):
+        raise ValueError('source changed')
+    statuses = {r['status'] for r in report['suites'].values()}
+    report['stage'] = 'complete'
+    if 'FAIL' in statuses:
+        return 'FAIL'
+    if 'INCOMPLETE' in statuses or native and 'EXPECTED_NATIVE_SKIPS' in statuses:
+        return 'INCOMPLETE'
+    return 'REHEARSAL' if args.rehearsal else 'PASS'
+
+
+def cases(native):
+    return GOVERNANCE + LOCAL + (NATIVE if native else (('dma', 'test_windows_delivery', 9),))
+
+
+def compare(mac, windows):
+    """Validate completeness of paired receipts, without claiming their authenticity."""
+    for native, result in ((False, mac), (True, windows)):
+        if result['stage'] != 'complete' or result['inputs'] != 'synthetic':
+            raise ValueError('incomplete run')
+        if (result['platform'], result['status']) != (('win32', 'PASS') if native else ('darwin', 'REHEARSAL')):
+            raise ValueError('expected a Mac rehearsal and native Windows pass')
+        if native and (result['windows_build'] < 22000 or
+                       not re.fullmatch(r'(5\.1|7\.\d+)(\.\d+){0,2}', result['powershell'])):
+            raise ValueError('unsupported Windows build')
+        if set(result['sources']) != {'oaa', 'dma'} or set(result['skill_digests']) != {'oaa', 'dma'}:
+            raise ValueError('missing release identity')
+        for key, source_info in result['sources'].items():
+            if (source_info['clean'] is not True or not re.fullmatch('[a-f0-9]{40}|[a-f0-9]{64}', source_info['revision'])
+                    or not re.fullmatch('[a-f0-9]{64}', result['skill_digests'][key])):
+                raise ValueError('unidentified or modified checkout')
+        suites = result['suites']
+        if set(suites) != {repo + '/' + name for repo, name, _ in cases(native)}:
+            raise ValueError('suite coverage differs')
+        for repo, name, count in cases(native):
+            outcome = suites[repo + '/' + name]
+            skip = not native and name == 'test_windows_files'
+            if (outcome['status'] != ('EXPECTED_NATIVE_SKIPS' if skip else 'PASS')
+                    or outcome['tests'] != count or outcome['skipped'] != (9 if skip else 0)):
+                raise ValueError('unexpected skips or case count')
+            if name == 'test_windows_files' and (len(outcome['ntfs']) != 9 or
+                    set(outcome['ntfs'].values()) != ({'skipped'} if skip else {'ok'})):
+                raise ValueError('missing native cases')
+    if (mac['sources'] != windows['sources'] or mac['skill_digests'] != windows['skill_digests']
+            or mac['suites']['oaa/test_windows_files']['ntfs'].keys()
+            != windows['suites']['oaa/test_windows_files']['ntfs'].keys()):
+        raise ValueError('different checkouts, package bytes or NTFS cases')
+
+
+def receipt(path):
+    with path.open('rb') as stream:
+        data = stream.read(1024 * 1024 + 1)
+    if len(data) > 1024 * 1024:
+        raise ValueError('receipt too large')
+    return json.loads(data)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--dma-checkout', type=Path, default=DMA)
+    parser.add_argument('--rehearsal', action='store_true', help='Allow local edits and a portable host. Never certify Windows.')
+    parser.add_argument('--work-root', type=Path, default=Path(tempfile.gettempdir()))
+    parser.add_argument('--shell-version', default='')
+    parser.add_argument('--compare', type=Path, nargs=2, metavar=('MAC_JSON', 'WINDOWS_JSON'),
+                        help='Compare completed offline runs on clean copies without running tests.')
+    args = parser.parse_args()
+    if sys.version_info < (3, 9):
+        parser.error('Python 3.9 or later is required.')
+    if not sys.flags.isolated or not sys.flags.no_site or not sys.dont_write_bytecode:
+        parser.error('Run with approved Python -I -S -B.')
+    if args.compare:
+        try:
+            compare(*map(receipt, args.compare))
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+            print('INCOMPLETE. Check scope, test outcomes and selected versions in both receipts.')
+            return 2
+        print('MATCH. Same revisions and skills, required offline suites passed on both hosts.')
+        return 0
+    if os.name != 'nt' and not args.rehearsal:
+        parser.error('Use native Windows 11 x64, or explicitly request --rehearsal.')
+    start = time.monotonic()
+    report = dict(status='BLOCKED', stage='checkouts', suites={}, platform=sys.platform, python=sys.version.split()[0],
+                  inputs='synthetic', signed_model_smoke='separate_approval_required', live_verification=False)
+    if re.fullmatch(r'\d+(?:\.\d+){1,3}', args.shell_version):
+        report['powershell'] = args.shell_version
+    parent = args.work_root.absolute()
+    if os.name == 'nt':
+        report['windows_build'] = sys.getwindowsversion().build
+        path = OAA / 'skills/omni-artifact-accelerator/scripts/windows_files.py'
+        spec = importlib.util.spec_from_file_location('host_files', path)
+        win = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(win)
+        try:
+            win.check_workspace(parent)
+            args.dma_checkout = win.no_links(args.dma_checkout)
+            win.check_workspace(OAA)
+        except (OSError, ValueError):
+            parser.error('Use direct paths on fixed local NTFS with Windows 11 x64 and native x64 Python 3.9+.')
+
+    if not parent.is_dir():
+        parser.error('Choose an existing local folder for temporary files.')
+    parent = parent.resolve()
+    for checkout in (OAA, args.dma_checkout.resolve()):
+        if checkout == parent or checkout in parent.parents:
+            parser.error('Select a work folder outside both checkouts.')
+    try:
+        with tempfile.TemporaryDirectory(prefix='Omni QA ', dir=parent) as tmp:
+            report['status'] = run(args, report, Path(tmp).resolve())
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        report.update(status='BLOCKED', error=type(error).__name__)
+    report['seconds'] = round(time.monotonic() - start, 1)
+    path = parent / datetime.now(timezone.utc).strftime('Omni-local-%Y%m%d-%H%M%S-%f.json')
+    raw = (json.dumps(report, indent=2) + '\n').encode()
+    if os.name == 'nt':
+        win.private_write(path, raw)
+    else:
+        with path.open('xb') as f:
+            f.write(raw)
+    print(report['status'], path, flush=True)
+    return {'PASS': 0, 'REHEARSAL': 0, 'INCOMPLETE': 2}.get(report['status'], 1)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

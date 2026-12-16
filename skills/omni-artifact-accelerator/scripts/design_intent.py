@@ -27,7 +27,7 @@ def need(condition, message):
 def relative(path):
     need(text(path), 'path_required')
     p = Path(path)
-    need(not p.is_absolute() and '..' not in p.parts and '\\' not in path and p.as_posix() == path
+    need(not p.anchor and '..' not in p.parts and '\\' not in path and p.as_posix() == path
          and path != 'project.json', 'canonical_engagement_path_required')
     return path
 

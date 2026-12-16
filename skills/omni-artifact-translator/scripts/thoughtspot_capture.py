@@ -10,10 +10,8 @@ import argparse
 import copy
 import csv
 from datetime import datetime, timezone
-import fcntl
 import importlib.util
 import io
-import os
 from pathlib import Path
 import re
 import stat
@@ -645,21 +643,10 @@ def validate_attachment(row, request, snapshot):
     F.secret_check(row)
 
 
-def _lock(root):
-    fd = os.open(F.no_links(root / '.capture.lock'), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
-    try:
-        need(stat.S_ISREG(os.fstat(fd).st_mode), 'thoughtspot.lock_type')
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return fd
-    except BaseException:
-        os.close(fd); raise
-
-
 def import_evidence(capture_path, spec, source_root):
     path = F.no_links(capture_path)
     root, source_root = F.private_directory(path.parent), F.no_links(source_root)
-    fd = _lock(root)
-    try:
+    with F.capture_lock(root):
         value, latest = _load(root)
         need(path == latest and type(spec) is dict and set(spec) == {'schema_version', 'attachments'}
              and spec['schema_version'] == 'thoughtspot-supplied-evidence.v1' and type(spec['attachments']) is list
@@ -694,8 +681,6 @@ def import_evidence(capture_path, spec, source_root):
                 archive_file=None if archive is None else F.write_once(root, 'archive-' + row['attachment_id'] + '.zip', archive))
             value['attachments'].append(record)
         return result(advance(root, value))
-    finally:
-        os.close(fd)
 
 
 def inspect_response(raw, op):
@@ -909,6 +894,7 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 def default_transport(method, url, headers, body, maximum, timeout):
+    F.require_live_capture()
     opener = build_opener(ProxyHandler({}), NoRedirect())
     started = time.monotonic()
     try:
@@ -929,12 +915,12 @@ def default_transport(method, url, headers, body, maximum, timeout):
 
 
 def capture(request, directory, *, authority=None, transport=None, resume=True, now=None):
+    F.require_live_capture()
     r = validate_request(request, require_service=True)
     need(callable(authority) and resume is True, 'thoughtspot.import_then_host_capture_required')
     root = F.private_directory(directory)
     transport, now = transport or default_transport, now or utcnow
-    fd = _lock(root)
-    try:
+    with F.capture_lock(root):
         value, latest = _load(root, r)
         count = 0
         for operation in r['operations']:
@@ -1008,8 +994,6 @@ def capture(request, directory, *, authority=None, transport=None, resume=True, 
         else:
             value['status'] = 'partial'
         return result(advance(root, value))
-    finally:
-        os.close(fd)
 
 
 def main(argv=None):

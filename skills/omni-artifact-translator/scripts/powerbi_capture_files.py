@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 import base64
+from contextlib import contextmanager
+from functools import lru_cache
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -10,6 +13,7 @@ from pathlib import Path, PurePosixPath
 import re
 import stat
 import struct
+import sys
 import tempfile
 import unicodedata
 import zipfile
@@ -224,7 +228,45 @@ def fabric_parts(payload):
     return validate_parts(parts)
 
 
+@lru_cache(maxsize=1)
+def windows_files():
+    """Use the same native file boundary as the engagement, without importing a capture engine."""
+    if sys.platform != "win32":
+        return None
+    path = Path(__file__).parents[2] / "omni-artifact-accelerator/scripts/windows_files.py"
+    need(path.is_file(), "windows_open_complete_checkout_or_sibling_accelerator_skill")
+    spec = importlib.util.spec_from_file_location("evidence_windows_files", path)
+    windows = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(windows)
+    return windows
+
+
+def require_live_capture():
+    need(sys.platform != "win32", "windows_live_capture_unqualified_use_saved_evidence")
+
+
+@contextmanager
+def capture_lock(root, name=".capture.lock"):
+    """Serialize revisions of local evidence, including offline attachments."""
+    windows = windows_files()
+    if windows is not None:
+        with windows.pinned_directory(root, private_root=True) as parent, windows.locked(parent, name):
+            yield
+        return
+    import fcntl
+    fd = os.open(no_links(root / name), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        need(stat.S_ISREG(os.fstat(fd).st_mode), "lock_type")
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
+
+
 def no_links(path):
+    windows = windows_files()
+    if windows is not None:
+        return windows.no_links(path)
     path = Path(path).absolute()
     need(".." not in path.parts, "parent_path_rejected")
     for item in (path, *path.parents):
@@ -233,6 +275,9 @@ def no_links(path):
 
 
 def read_file(path, maximum=MAX_FILE):
+    windows = windows_files()
+    if windows is not None:
+        return windows.read_path(path, maximum)
     path = no_links(path)
     # Nonblocking open lets fstat reject FIFOs before waiting for a writer.
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -258,11 +303,34 @@ def read_file(path, maximum=MAX_FILE):
     return raw
 
 
+def supplied_directories(root):
+    windows = windows_files()
+    if windows is None:
+        yield from os.walk(root, followlinks=False)
+        return
+    root = windows.no_links(root)
+    pending = [root]
+    seen = 0
+    while pending:
+        current = pending.pop()
+        with windows.pinned_directory(current) as parent:
+            dirs, names = [], []
+            with os.scandir(parent.path) as entries:
+                for entry in entries:
+                    seen += 1
+                    need(seen <= MAX_FILES * 32, "supplied_inventory_limit")
+                    child = windows.no_links(parent.path / entry.name)
+                    need(len(child.relative_to(root).parts) <= 32, "source_path_rejected")
+                    (dirs if entry.is_dir(follow_symlinks=False) else names).append(entry.name)
+            yield current, dirs, names
+            pending.extend(current / name for name in dirs)
+
+
 def local_parts(root):
     root = no_links(root)
     need(root.is_dir(), "definition_directory_required")
     parts, total = [], 0
-    for directory, dirs, files in os.walk(root, followlinks=False):
+    for directory, dirs, files in supplied_directories(root):
         need(
             all(not (Path(directory) / d).is_symlink() for d in dirs),
             "source_symlink_rejected",
@@ -281,6 +349,22 @@ def local_parts(root):
 
 def private_directory(path):
     path = no_links(path)
+    windows = windows_files()
+    if windows is not None:
+        missing = []
+        for candidate in (path, *path.parents):
+            try:
+                with windows.pinned_directory(candidate):
+                    break
+            except FileNotFoundError:
+                missing.append(candidate)
+        for directory in reversed(missing):
+            try:
+                windows.mkdir_private(directory)
+            except FileExistsError:
+                pass  # A concurrent creator must meet the same ACL requirements.
+            windows.check_private_project(directory)
+        return windows.check_private_project(path)
     if not path.exists():
         path.mkdir(mode=0o700, parents=True)
     need(
@@ -298,6 +382,11 @@ def write_once(root, name, raw):
         "private_filename_rejected",
     )
     need(len(raw) <= MAX_JSON, "private_file_size_limit")
+    windows = windows_files()
+    if windows is not None:
+        with windows.pinned_directory(root, private_root=True) as parent:
+            windows.atomic_write(parent, name, raw, replace=False)
+        return {"path": name, "sha256": raw_sha(raw), "bytes": len(raw)}
     target = no_links(root / name)
     need(not target.exists(), "evidence_already_exists")
     fd, temporary = tempfile.mkstemp(prefix=".pending-", dir=root)

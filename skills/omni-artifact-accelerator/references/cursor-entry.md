@@ -1,5 +1,7 @@
 # Start an artifact engagement in Cursor
 
+Use [Start Omni](start-omni.md) first. With two checkouts open, run the guide once and use both skills for migration and refactor reviews. If the rule is unavailable, explicitly point Agent at the selected checkout’s AGENTS.md.
+
 Follow [migration routing](migration-routing.md) for migration requests. Assess a new one-query Sigma preservation request before choosing the destination. Resume the saved coordinator even if Cursor discovers additional MCP tools.
 
 Open the selected Accelerator checkout with **File → Open Folder** and start a fresh Agent chat. Give Agent the business request and any approved source material. The checkout ships a short **Always Apply** project rule so the first message can be plain English, even with no file open. It directs Agent to the shared orchestrator and source specialist. Cursor reads referenced files on demand. [Project rule](../../../.cursor/rules/omni-artifact-entry.mdc) · [Cursor project rules](https://cursor.com/docs/rules)

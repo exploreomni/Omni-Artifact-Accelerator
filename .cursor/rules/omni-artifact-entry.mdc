@@ -3,6 +3,9 @@ description: Start Omni artifact work from this checkout's shared workflow
 alwaysApply: true
 ---
 
+For "Start Omni" or accelerator work, read `@skills/omni-artifact-accelerator/references/start-omni.md` first.
+Use one guide and both reviews for migrations and refactors. Leave unrelated work alone.
+
 For an Omni artifact engagement using this checkout, read `@AGENTS.md` and
 `@skills/omni-artifact-accelerator/SKILL.md` before proposing a design or writing code.
 Use the user's request or the saved engagement to select the route in

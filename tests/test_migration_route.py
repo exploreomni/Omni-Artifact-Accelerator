@@ -138,6 +138,10 @@ class MigrationRoute(unittest.TestCase):
         self.assertEqual(self.assess()['gap_ids'], ['joins'])
         route = self.init('dashboard')
         self.assertFalse(route['express'])
+        review = P.plan(self.root)['joint_assessment']
+        self.assertEqual(review['observations']['gap_ids'], ['joins'])
+        self.assertIn('assess-migration', review['actions']['dma'])
+        self.assertFalse(review['authorizes_write'])
         summary = R.handoff(self.root)
         self.assertFalse(summary['allow_model_changes'])
         self.assertFalse(summary['authorizes_target_write'])
@@ -148,6 +152,13 @@ class MigrationRoute(unittest.TestCase):
 
     def test_resume_and_tool_identity(self):
         route = self.init('dashboard')
+        before = (self.root / 'project.json').read_bytes()
+        review = P.plan(self.root)['joint_assessment']
+        self.assertEqual(review['observations']['route_id'], route['route_id'])
+        self.assertIn('Reuse the verified binding', review['actions']['dma'])
+        self.assertEqual((self.root / 'project.json').read_bytes(), before)
+        self.assertNotIn('joint_assessment', P.migration_reviews(dict(route, superseded=True)))
+        self.assertNotIn('joint_assessment', P.migration_reviews(dict(route, method='importer')))
         for host in ('Cursor', 'Claude Code', 'Codex'):
             with self.subTest(host=host):
                 self.assertEqual(P.stage_status(self.root)['migration_route']['route_id'], route['route_id'])

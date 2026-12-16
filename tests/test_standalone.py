@@ -107,6 +107,11 @@ class StandaloneTests(unittest.TestCase):
         self.write('requirements.json', req)
         self.capture()
         prepared, receipt = self.execute()
+        self.record_cases(req, prepared)
+        return prepared, receipt
+
+    def record_cases(self, req, prepared):
+        """Bind the same complete test evidence to an executed or retained fixture."""
         v = native.WORKFLOW
         self.write('listing.json', {'kind': 'synthetic-independent-inventory', 'assets': [i['asset_key'] for i in req['items']]})
         units = [{'unit_id': 'dashboard', 'inventory_path': 'inventory.json', 'asset_keys': [i['asset_key'] for i in req['items']],
@@ -152,7 +157,6 @@ class StandaloneTests(unittest.TestCase):
             'execution_receipt_path': f'.omni-native/executions/{prepared["candidate_sha256"]}/receipt.json',
             'coverage_path': 'coverage.json', 'unresolved': []}
         self.write('return-spec.json', self.return_spec)
-        return prepared, receipt
 
     def test_capture_current_native_definitions_and_no_dma(self):
         self.configure()

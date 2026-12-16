@@ -7,9 +7,7 @@ import argparse
 import base64
 import copy
 from datetime import datetime, timedelta, timezone
-import fcntl
 import importlib.util
-import os
 from pathlib import Path
 import re
 import signal
@@ -580,7 +578,7 @@ def import_local(request, source_root, directory, *, allow_source_read=False):
         "hex.source_directory_rejected",
     )
     parts = []
-    for current, dirs, names in os.walk(source_root, followlinks=False):
+    for current, dirs, names in F.supplied_directories(source_root):
         need(
             all(not (Path(current) / d).is_symlink() for d in dirs),
             "hex.source_symlink",
@@ -616,6 +614,7 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 def default_transport(method, url, token, body, maximum, timeout):
+    F.require_live_capture()
     need(
         threading.current_thread() is threading.main_thread()
         and signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0),
@@ -888,6 +887,7 @@ def capture(
     allow_source_read=False,
     now=None,
 ):
+    F.require_live_capture()
     need(allow_source_read, "hex.source_read_grant_required")
     request = validate_request(request, require_service=True)
     need(
@@ -897,9 +897,7 @@ def capture(
         "hex.injected_token_required",
     )
     root = F.private_directory(directory)
-    lock = os.open(root / ".lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with F.capture_lock(root, ".lock"):
         now = now or utcnow()
         if resume:
             value, path = load_latest(root)
@@ -1009,8 +1007,6 @@ def capture(
             value["gaps"].append("source_identity_shape_or_coherence_unresolved")
             path = save(root, value)
         return {"status": value["status"], "output": str(path), "capture": value}
-    finally:
-        os.close(lock)
 
 
 def check_capture(path):
@@ -1041,9 +1037,7 @@ def load_latest(root):
 def import_evidence(capture_path, spec, source_root):
     capture_path = F.no_links(capture_path)
     root = capture_path.parent
-    lock = os.open(root / ".lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with F.capture_lock(root, ".lock"):
         value, latest = load_latest(root)
         need(value["producer"]["runtime"] == runtime(), "hex.runtime_changed")
         need(
@@ -1196,8 +1190,6 @@ def import_evidence(capture_path, spec, source_root):
                 F.write_once(root, name, raw)
         path = save(root, value)
         return {"status": value["status"], "output": str(path), "capture": value}
-    finally:
-        os.close(lock)
 
 
 def main(argv=None):
@@ -1220,6 +1212,9 @@ def main(argv=None):
     sub.add_argument("--spec", required=True)
     sub.add_argument("--source-root", required=True)
     args = parser.parse_args(argv)
+    if args.command == "capture" and sys.platform == "win32":
+        print("Use saved evidence on Windows. This live capture or external operation is unavailable.", file=sys.stderr)
+        return 1
     try:
         if args.command == "check":
             value = check_capture(args.capture)

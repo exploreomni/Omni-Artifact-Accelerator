@@ -156,6 +156,9 @@ class ReleaseExperience(unittest.TestCase):
         self.assertTrue(F.R.fit(self.root, path, self.f.current_spec(), candidate, request, P))
 
     def test_current_policy_reaches_guarded_create_with_reviewed_consumers(self):
+        self.new_app()
+
+    def new_app(self, *, freeze=False):
         flow = self.f.prepare()
         self.adopt()
         with P.trusted_stage_provider(flow.host):
@@ -164,9 +167,12 @@ class ReleaseExperience(unittest.TestCase):
             binding = P.stage_status(self.root)['choice_bindings']['two']
             flow.host.grants[(P.canonical(binding), 'synthetic-choice')] = 'fixture-user'
             P.stage_record(self.root, {'stage': 'choice', 'option_id': 'two', 'receipt_ref': 'synthetic-choice'})
-            self.assert_guarded_create(flow, self.f.handoff())
+            return flow, self.assert_guarded_create(flow, self.f.handoff(), freeze=freeze)
 
     def test_preserve_app_reaches_guarded_create_with_source_workflow_and_no_concepts(self):
+        self.preserved_app()
+
+    def preserved_app(self, *, freeze=False):
         self.root = self.f.root = self.root.parent / 'preserved-app'
         P.init(self.root, 'Migrate record inspector', 'migration', 'app', 'none', migration_treatment='preserve')
         F.G.bootstrap(self.root, P, experience=True, app_release=True)
@@ -225,13 +231,14 @@ class ReleaseExperience(unittest.TestCase):
                         {'id': 'open', 'persona': 'reader', 'state': {'record': None}, 'outputs': {'count': 12}, 'evidence': [evidence]},
                         {'id': 'select', 'persona': 'reader', 'state': {'record': 'r1'}, 'outputs': {'count': 1}, 'evidence': [evidence]}]})
 
-            self.assert_guarded_create(flow, path, observations)
+            result = self.assert_guarded_create(flow, path, observations, freeze=freeze)
             status = P.stage_status(self.root)
             self.assertEqual(status['experience_intent']['status'], 'ready')
             self.assertEqual(status['migration_parity'], 'matched')
             self.assertFalse(any(self.root.rglob('*concept*')))
+            return flow, result
 
-    def assert_guarded_create(self, flow, path, migration_observations=None):
+    def assert_guarded_create(self, flow, path, migration_observations=None, *, freeze=False):
         with patch.object(A, 'project_helper', return_value=P):
             P.stage_record(self.root, {'stage': 'design', 'resolved': True, 'evidence': {'design': path}})
             P.stage_require(self.root, 'build')
@@ -263,8 +270,14 @@ class ReleaseExperience(unittest.TestCase):
                     'expectation': expectation, 'expectation_basis': 'independent_calculation',
                     'sources': [{'query_key': '1', 'tile_sha256': P.digest(P.canonical(presentations['data']['1'])),
                         'fields': ['records.id'], 'script_fragment': 'bind("total-panel","1")'}]}]})
-            P.stage_record(self.root, {'stage': 'candidate', 'iteration_id': 'release', 'builders': ['engineer'],
-                'artifacts': ['deliverables/app.html', 'contracts/create.json', 'contracts/native-data-consumers.json']})
+            artifacts = ['deliverables/app.html', 'contracts/create.json', 'contracts/native-data-consumers.json']
+            if freeze:
+                P.routing_helper('delivery_workflow').freeze(self.root, {'id': 'release', 'builders': ['engineer'],
+                    'artifacts': artifacts, 'supporting_artifacts': artifacts[1:], 'create_spec': artifacts[1],
+                    'context': ['contracts/execution.json']})
+            else:
+                P.stage_record(self.root, {'stage': 'candidate', 'iteration_id': 'release', 'builders': ['engineer'],
+                    'artifacts': artifacts})
             candidate = P.stage_status(self.root)['candidate']
             for scope in flow.S.REVIEW_SCOPES:
                 evidence = (self.f.save('evidence/fit-' + scope + '.json', self.f.fit(candidate, scope))
@@ -279,6 +292,7 @@ class ReleaseExperience(unittest.TestCase):
             self.assertEqual(result['data_consumers']['status'], 'source_bound')
             self.assertFalse(result['publication_authorized'])
             self.assertFalse(result['rendered_quality_verified'])
+            return result
 
 
 class HybridChoice(unittest.TestCase):

@@ -218,7 +218,8 @@ def dma_sha(value):
 
 def validate_canonical(value):
     need(type(value) is dict and value.get("schema_version") == 1 and value.get("kind") == "canonical_dashboard"
-         and value.get("source", {}).get("platform") == "looker", "looker.canonical_contract")
+         and type(value.get("source")) is dict and value["source"].get("platform") == "looker",
+         "looker.canonical_contract")
     payload, source = value.get("source_payload"), value["source"]
     need(type(payload) is dict and source.get("payload_sha256") == dma_sha(payload), "looker.canonical_payload_hash")
     dashboard = payload.get("dashboard") if payload.get("kind") == "looker_dashboard_export" else payload

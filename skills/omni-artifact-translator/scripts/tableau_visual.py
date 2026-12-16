@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import sys
 import unicodedata
 import xml.etree.ElementTree as ET
 
@@ -296,6 +297,10 @@ def validate_capture(value):
 
 def read_confined(root, relative):
     path = safe_path(relative)
+    if sys.platform == "win32":
+        windows = capture_files_module().passive_files().windows_files()
+        with windows.pinned_directory(root) as parent:
+            return windows.read(parent, relative, MAX_FILE_BYTES)
     base = Path(root).absolute()
     need(base.is_dir(), "tableau.capture_directory_required")
     fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
@@ -382,7 +387,7 @@ def parse_capture(payload, raw, helpers):
         helpers["gap"](result, "tableau.expected_object_missing", object_id)
     for object_id in sorted(set(known) - set(expected)):
         helpers["gap"](result, "tableau.object_outside_expected_manifest", object_id)
-    for object_id in set(known) & set(expected):
+    for object_id in sorted(set(known) & set(expected)):
         if known[object_id]["kind"] != expected[object_id]["kind"]:
             helpers["gap"](result, "tableau.expected_object_kind_mismatch", object_id)
     for row in structure["gaps"]:

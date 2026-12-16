@@ -6,7 +6,9 @@ Apply uses a cooperating-installer lock and rollback for caught failures. It is
 not a crash-atomic bundle transaction; do not edit installed skills during apply.
 """
 import argparse
+from functools import lru_cache
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -34,7 +36,22 @@ def need(condition, message):
         raise ValueError(message)
 
 
+@lru_cache(maxsize=1)
+def _windows_reader():
+    if os.name != "nt":
+        return None
+    # Only load the trusted checkout's reader, never the inspected installation.
+    script = ROOT / "skills" / PACKAGE_NAME / "scripts" / "windows_files.py"
+    spec = importlib.util.spec_from_file_location("_oaa_install_windows", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def canonical_path(path):
+    reader = _windows_reader()
+    if reader is not None:
+        return reader.no_links(path)
     path = Path(path).absolute()
     need(".." not in path.parts and not any(p.is_symlink() for p in (path, *path.parents)),
          "use canonical paths without symlinks or parent traversal")
@@ -43,6 +60,9 @@ def canonical_path(path):
 
 def read_regular(path, limit=MAX_FILE):
     path = canonical_path(path)
+    reader = _windows_reader()
+    if reader is not None:
+        return reader.read_path(path, limit)
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
         before = os.fstat(stream.fileno())
         need(stat.S_ISREG(before.st_mode) and before.st_size <= limit, "invalid or oversized regular file")
@@ -81,12 +101,28 @@ def generated(path):
     return "__pycache__" in path.parts or path.name == ".DS_Store" or path.suffix == ".pyc"
 
 
+def _walk(path):
+    reader = _windows_reader()
+    if reader is None:
+        yield from path.rglob("*")
+        return
+    # Check each directory before enumeration. A recursive glob can enter an
+    # NTFS junction before its first result is inspected.
+    with reader.pinned_directory(path):
+        for child in path.iterdir():
+            info = child.lstat()
+            need(not info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT, "reparse point in skill tree")
+            yield child
+            if stat.S_ISDIR(info.st_mode):
+                yield from _walk(child)
+
+
 def tree(path, ignore_generated=True):
     """Hash files and record directories, including empty customization folders."""
     path = canonical_path(path)
     need(path.is_dir(), "skill directory missing")
     result = {}
-    for item in sorted(path.rglob("*")):
+    for item in sorted(_walk(path)):
         if ignore_generated and generated(item.relative_to(path)):
             continue
         need(not item.is_symlink(), "symlink in skill tree")

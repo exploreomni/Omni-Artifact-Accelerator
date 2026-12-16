@@ -5,9 +5,7 @@ from __future__ import annotations
 import argparse
 import copy
 from datetime import datetime, timedelta, timezone
-import fcntl
 import importlib.util
-import os
 from pathlib import Path
 import re
 import signal
@@ -264,6 +262,7 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 def default_transport(method, url, token, body, maximum, timeout):
+    F.require_live_capture()
     need(
         timeout > 0 and threading.current_thread() is threading.main_thread(),
         "deadline_main_thread_required",
@@ -988,15 +987,13 @@ def capture(
     allow_source_query=False,
     now=None,
 ):
+    F.require_live_capture()
     need(allow_source_read, "source_read_grant_required")
     request = validate_request(request, require_service=True)
     need(not request["queries"] or allow_source_query, "source_query_grant_required")
     root = F.private_directory(directory)
     now = now or utcnow()
-    lock_path = F.no_links(root / ".capture.lock")
-    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with F.capture_lock(root):
         if resume:
             state, output = load_latest(root, request)
         else:
@@ -1144,8 +1141,6 @@ def capture(
             state["gaps"].append("source_contract_or_coherence_rejected")
             output = save(root, state)
         return {"status": state["status"], "output": str(output), "capture": state}
-    finally:
-        os.close(fd)
 
 
 def main(argv=None):
@@ -1165,6 +1160,9 @@ def main(argv=None):
         else:
             p.add_argument("--response", required=True, type=Path)
     args = parser.parse_args(argv)
+    if args.command == "capture" and sys.platform == "win32":
+        print("Use saved evidence on Windows. This live capture or external operation is unavailable.", file=sys.stderr)
+        return 1
     try:
         request = F.decode(F.read_file(args.request))
         if args.command == "capture":

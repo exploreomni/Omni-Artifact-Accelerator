@@ -36,6 +36,8 @@ class WorkIntentTests(unittest.TestCase):
         self.cli("init", *fields, "--mode", "migration", "--migration-treatment", "preserve")
         result = self.cli("plan", "--project", self.root)
         self.assertIsNone(result["intake_question"])
+        self.assertEqual(set(result["joint_assessment"]["actions"]), {"dma", "oaa"})
+        self.assertEqual(result["joint_assessment"]["observations"]["model_fit"], "unassessed")
         self.assertEqual(result["migration_treatment"], "preserve")
 
     def test_default_migration_targets_at_cli_and_on_resume(self):
@@ -148,6 +150,7 @@ class WorkIntentTests(unittest.TestCase):
             result = self.cli("init", "--output", root, "--name", "Use existing Topic", "--surface", "app", "--mode", mode)
             self.assertEqual(result["mode"], mode)
             self.assertNotIn("migration_treatment", P.load_project(root)[1])
+            self.assertNotIn("joint_assessment", self.cli("plan", "--project", root))
         self.cli("init", "--mode", "net-new", "--migration-treatment", "redesign", expect_ok=False)
         self.assertFalse(self.root.exists())
 

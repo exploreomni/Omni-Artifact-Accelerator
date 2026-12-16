@@ -1,6 +1,6 @@
 # Start or resume a migration
 
-Read the saved project and stage status first. Keep the initiating accelerator in charge. A Sigma specialist works within OAA. An incoming DMA continuation retains DMA's model scope and approved wave. Workers inherit the saved decision. Do not open a second engagement when the connection changes. For new builds and repairs use [work intent](work-intent.md) as before.
+For new work, follow [Start Omni](start-omni.md) to select the coordinator by outcome and check both packages. Opening a checkout does not assign ownership. Read the saved project and stage status first for existing work. Keep the initiating coordinator in charge. A Sigma specialist works within OAA. An incoming DMA continuation retains DMA's model scope and approved wave. Workers inherit the saved decision. Do not open a second engagement when the connection changes. For new builds and repairs use [work intent](work-intent.md) as before.
 
 ## Choose the operation
 

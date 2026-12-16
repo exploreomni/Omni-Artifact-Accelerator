@@ -33,6 +33,21 @@ def fixture_install(destination, apply=False, source=installer.ROOT, upgrade_fro
 
 
 class InstallTests(unittest.TestCase):
+    def test_windows_verification_uses_checkout_reader_and_stays_read_only(self):
+        reader = mock.Mock()
+        reader.no_links.side_effect = Path
+        reader.read_path.return_value = b'checked'
+        with mock.patch.object(installer, '_windows_reader', return_value=reader):
+            self.assertEqual(installer.read_regular(SCRIPT, 42), b'checked')
+            reader.no_links.assert_called_once_with(SCRIPT)
+            reader.read_path.assert_called_once_with(SCRIPT, 42)
+            reader.no_links.side_effect = ValueError('junction')
+            with self.assertRaisesRegex(ValueError, 'junction'):
+                installer.read_regular(SCRIPT, 42)
+            self.assertEqual(reader.read_path.call_count, 1)
+            with self.assertRaisesRegex(ValueError, 'activation_blocked'):
+                installer.install(self.destination, apply=True)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name).resolve()

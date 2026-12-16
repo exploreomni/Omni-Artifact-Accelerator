@@ -25,7 +25,7 @@ Share URLs and IDs, not credentials. Configure secrets through your organization
 
 ## Select the work
 
-Start with migration or net-new. For an existing artifact, tell the agent whether to preserve it or redesign it. An explicit request answers the question. Existing work resumes from its saved choice. [Workflow and examples](../../skills/omni-artifact-accelerator/references/work-intent.md)
+Say **Start Omni** to use the [shared guide](../../skills/omni-artifact-accelerator/references/start-omni.md). For migrations and refactors use both reviews. For an existing artifact, tell the agent whether to preserve it or redesign it. An explicit request answers the question. Existing work resumes from its saved choice. [Workflow and examples](../../skills/omni-artifact-accelerator/references/work-intent.md)
 
 ## Connect to Omni
 

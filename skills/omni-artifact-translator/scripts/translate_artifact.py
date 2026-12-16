@@ -6,6 +6,7 @@ Exit 1: rejected input/output. Only counts and error codes go to the console.
 """
 import argparse
 import copy
+from functools import lru_cache
 import hashlib
 import json
 import math
@@ -15,6 +16,16 @@ import re
 import stat
 import sys
 
+FORMATS = (
+    "rdl-report", "rdl-report-capture", "crystal-report", "looker-api",
+    "looker-capture", "looker-canonical", "looker-adapter", "hex-capture",
+    "hex-adapter", "normalized-inventory", "dma-inventory", "domo-agent",
+    "sigma-agent", "tableau-capture", "powerbi-capture", "powerbi-adapter",
+    "periscope-adapter", "periscope-capture", "metabase-api", "metabase-capture",
+    "webfocus-adapter", "webfocus-capture", "thoughtspot-api", "thoughtspot-capture",
+    "qlik-api", "qlik-capture", "microstrategy-api", "microstrategy-capture",
+    "cognos-report", "businessobjects-api", "businessobjects-capture",
+)
 VERSION = "1.1.0"
 DMA_REVISION = "c513474e87af9c2c31deebd2ae675c8602955203"
 MAX_BYTES = 8 * 1024 * 1024
@@ -546,7 +557,19 @@ def directory_fd(path):
         raise
 
 
+@lru_cache(maxsize=1)
+def windows_files():
+    import importlib.util
+    path = Path(__file__).with_name("powerbi_capture_files.py")
+    spec = importlib.util.spec_from_file_location("translator_passive_files", path)
+    files = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(files)
+    return files.windows_files()
+
+
 def read_input(path):
+    if sys.platform == "win32":
+        return windows_files().read_path(path, MAX_BYTES)
     path = Path(path).absolute()
     fd = directory_fd(path.parent)
     try:
@@ -565,6 +588,8 @@ def read_input(path):
 def write_new(path, value, *, windows=None):
     data = encoded(value) + b"\n"
     require(len(data) <= MAX_BYTES * 6, "output.byte_limit")
+    if windows is None and sys.platform == "win32":
+        windows = windows_files()
     if windows is not None:
         windows.private_write(path, data)
         return
@@ -589,23 +614,35 @@ def write_new(path, value, *, windows=None):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path)
-    parser.add_argument("--format", required=True, choices=("rdl-report", "rdl-report-capture", "crystal-report", "looker-api", "looker-capture", "looker-canonical", "looker-adapter", "hex-capture", "hex-adapter", "normalized-inventory", "dma-inventory", "domo-agent", "sigma-agent", "tableau-capture", "powerbi-capture", "powerbi-adapter", "periscope-adapter", "periscope-capture", "metabase-api", "metabase-capture", "webfocus-adapter", "webfocus-capture", "thoughtspot-api", "thoughtspot-capture", "qlik-api", "qlik-capture", "microstrategy-api", "microstrategy-capture", "cognos-report", "businessobjects-api", "businessobjects-capture"))
+    parser.add_argument("--format", required=True, choices=FORMATS)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--producer-revision")
     args = parser.parse_args(argv)
     try:
-        windows = None
-        if sys.platform == "win32" and args.format.startswith("looker-"):
-            windows = looker_module().module("looker_capture").WINDOWS_FILES
-        raw = windows.read_path(args.input, MAX_BYTES) if windows else read_input(args.input)
+        raw = read_input(args.input)
         result = translate(raw, args.format, args.producer_revision)
         result["source"]["input_filename"] = args.input.name
-        write_new(args.output, result, windows=windows)
+        write_new(args.output, result)
         print(json.dumps({"status": "projected_with_review_gaps", "assets": len(result["assets"]),
                           "gaps": len(result["gaps"]), "native_validation": "not_run"}))
         return 0
-    except (ValueError, OSError, TypeError, RecursionError, OverflowError, KeyError):
-        print("Projection rejected: unsupported or malformed input, unsafe path, limit, or existing output. No source content printed.", file=sys.stderr)
+    except FileExistsError:
+        print("Projection rejected. Choose a new output filename. Existing evidence was preserved.", file=sys.stderr)
+        return 1
+    except FileNotFoundError:
+        print("Projection rejected. Check the saved export and the output directory both exist.", file=sys.stderr)
+        return 1
+    except (ValueError, OSError, TypeError, RecursionError, OverflowError, KeyError, IndexError, ImportError) as exc:
+        if str(exc) in ("hex.approved_pyyaml_required", "looker.optional_pyyaml_required_for_dashboard_yaml"):
+            print("Projection rejected. Replay saved YAML in a Python environment with approved PyYAML.",
+                  file=sys.stderr)
+            return 1
+        if str(exc) == "windows_open_complete_checkout_or_sibling_accelerator_skill":
+            print("Projection rejected. Keep the translator and accelerator skills together in a complete checkout.",
+                  file=sys.stderr)
+            return 1
+        print("Projection rejected. Check the saved export format, size and required producer revision. "
+              "Use a complete checkout, local paths without links and a new output filename.", file=sys.stderr)
         return 1
 
 

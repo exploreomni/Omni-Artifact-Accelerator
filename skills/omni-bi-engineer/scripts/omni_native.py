@@ -12,6 +12,7 @@ import argparse
 import copy
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
+from functools import lru_cache
 import hashlib
 import importlib.util
 import json
@@ -71,9 +72,21 @@ def _workflow_module():
 
 WORKFLOW = _workflow_module()
 
-_process_spec = importlib.util.spec_from_file_location("oaa_cli_process", Path(__file__).with_name("cli_process.py"))
-CLI_PROCESS = importlib.util.module_from_spec(_process_spec)
-_process_spec.loader.exec_module(CLI_PROCESS)
+
+@lru_cache(maxsize=1)
+def _cli_process():
+    """Load process support only on the live adapter path."""
+    spec = importlib.util.spec_from_file_location("oaa_cli_process", Path(__file__).with_name("cli_process.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def __getattr__(name):
+    # Preserve callers that inspect the first-party transport directly.
+    if name == "CLI_PROCESS":
+        return _cli_process()
+    raise AttributeError(name)
 
 
 def _visual_tools():
@@ -111,9 +124,11 @@ class NativeError(ValueError):
 
 
 def require_native_adapter():
+    transport = _cli_process()
     try:
-        CLI_PROCESS.require_bounded_transport()
-    except CLI_PROCESS.ProcessError as exc:
+        transport.require_bounded_transport()
+        return transport
+    except transport.ProcessError as exc:
         raise NativeError(str(exc)) from None
 
 
@@ -551,46 +566,40 @@ def _store_visual(root, output, payload, receipt):
             "native_verified":False}
 
 
-class NativeAdapter:
+class DashboardEvidence:
+    """Recompute saved evidence without live tools, credentials or store creation."""
     surface = "dashboard"
 
-    def __init__(self, workdir, target: TargetConfig, runner=None, http=None):
-        require_native_adapter()
+    def __init__(self, workdir, target: TargetConfig):
         self.root = Path(workdir).resolve(strict=True)
         if not self.root.is_dir():
             raise NativeError("Workspace must be a directory")
         self.target = target
-        # Injection is a trusted in-process test/host hook, never artifact data.
-        self.runner = runner
-        self.http = http or default_http
-        self.store = self.root / ".omni-native"
-        if self.store.is_symlink():
-            raise NativeError("Symlinked evidence store refused")
-        self.store.mkdir(mode=0o700, exist_ok=True)
-        os.chmod(self.store, 0o700)
 
     def _path(self, relative, exists=True):
-        if not isinstance(relative, str) or not relative or Path(relative).is_absolute() or ".." in Path(relative).parts:
+        if not isinstance(relative, str) or not relative or Path(relative).anchor or ".." in Path(relative).parts:
             raise NativeError("Evidence paths must be workspace-relative without traversal")
         path = self.root / relative
-        cursor = path
-        while cursor != self.root:
-            if cursor.is_symlink():
-                raise NativeError("Symlinked evidence paths refused")
-            cursor = cursor.parent
+        try:
+            path = WORKFLOW.ap.no_links(path)
+        except (ValueError, OSError) as exc:
+            raise NativeError("Symlinked or unsafe evidence paths refused") from exc
         if exists and not path.is_file():
             raise NativeError("Required evidence file is missing")
         return path
 
     def _read(self, relative):
-        with self._path(relative).open("rb") as stream:
-            return decode(stream.read(MAX_JSON + 1))
+        path = self._path(relative)
+        # Legacy semantic inputs can be larger than JSON and are pinned as files.
+        if path.stat().st_size > MAX_JSON:
+            raise NativeError("JSON exceeds bounded size")
+        return decode(WORKFLOW.ap.read_bytes(path, MAX_JSON))
 
     def _pin(self, relative):
         path = self._path(relative)
         if path.stat().st_size > MAX_FILE:
             raise NativeError("Evidence file exceeds bounded size")
-        raw = path.read_bytes()
+        raw = WORKFLOW.ap.read_bytes(path, MAX_FILE)
         return {"path": relative, "sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw)}
 
     def _topics(self, inspection, state, snapshot=None, *, readback=False, controls=None, app_html=None):
@@ -625,6 +634,155 @@ class NativeAdapter:
         if topics != candidate.get("dma_topics"):
             raise NativeError("DMA Topic evidence changed; prepare a new candidate")
         return {"dma_topics": topics} if topics is not None else {}
+
+    def _requirements(self, source_files):
+        paths = []
+        for path in source_files:
+            if path.endswith(".json"):
+                value = self._read(path)
+                if isinstance(value, dict) and value.get("kind") == "analyst_visual_requirements":
+                    paths.append(path)
+        if len(paths) != 1:
+            raise NativeError("Exactly one source-pinned visual requirements file must be included in source_files")
+        try:
+            _, requirements = WORKFLOW.requirements(self.root, paths[0])
+        except (ValueError, KeyError, TypeError, OSError) as exc:
+            raise NativeError("Visual requirements or original source evidence failed validation") from exc
+        if requirements.get("route") in (None, "unselected") or not requirements.get("route_reference"):
+            raise NativeError("Target preparation requires an explicit source route and decision reference")
+        if "dashboard" not in requirements.get("surface", []):
+            raise NativeError("Native dashboard execution requires the selected dashboard surface")
+        return {"file": self._pin(paths[0]), "route": requirements["route"],
+                "route_reference": requirements["route_reference"], "source_files": requirements["source_files"]}
+
+    def _baseline_check(self, semantic_file, requirements, payload_pin, ownership_pin, inspection, live=True):
+        standalone = _standalone_module()
+        try:
+            value = self._read(semantic_file)
+        except NativeError:
+            # Legacy Sigma/DMA semantic inputs were arbitrary pinned files (for
+            # example reviewed YAML). Only the new typed branch requires JSON.
+            value = None
+        if not isinstance(value, dict) or value.get("kind") != standalone.BASELINE_KIND:
+            req = WORKFLOW.load(self.root, requirements["file"]["path"])
+            inventory = WORKFLOW.load(self.root, req["source_files"][1]["path"])
+            platform = inventory.get("source", {}).get("platform")
+            if platform in {"looker", "hex", "periscope", "metabase", "webfocus", "thoughtspot", "qlik", "microstrategy", "cognos", "businessobjects"} or (platform in {"tableau", "powerbi"} and req["route"] == "reuse_existing"):
+                raise NativeError("Tableau/Power BI reuse_existing and Looker/Hex/Periscope/Metabase/WebFOCUS require a typed current existing-Omni baseline")
+            return None
+        baseline = standalone.load_baseline(self.root, semantic_file, WORKFLOW)
+        if (baseline["target"] != asdict(self.target) or baseline["requirements"] != requirements["file"]
+                or baseline["payload"] != payload_pin or baseline["ownership"] != ownership_pin):
+            raise NativeError("Existing-Omni baseline target, requirements, payload or ownership changed")
+        result = {"sha256": baseline["sha256"], "semantic_sha256": baseline["semantic_sha256"]}
+        if live:
+            snapshot = self._semantic_snapshot(baseline["bindings"], inspection, baseline.get("control_bindings", []))
+            if snapshot != baseline["inspection"]["semantic_snapshot"] or digest(snapshot) != baseline["semantic_sha256"]:
+                raise NativeError("Existing-Omni Topic, field, model or effective context drift; capture and review again")
+            result["check"] = {"baseline_sha256": baseline["sha256"], "semantic_sha256": digest(snapshot),
+                               "semantic_snapshot": snapshot, "checked_at": now()}
+        return result
+
+    def _raw_chart_guard(self, payload, state, live=False, chart_bindings=None, requirements=None):
+        tools = _rebuild_tools()
+        looker_preserve = False
+        looker_dates = False
+        if requirements or chart_bindings:
+            _, project = WORKFLOW.ap.load_project(self.root)
+            source = None
+            if (requirements and project['mode'] == 'migration' and 'dashboard' in project['surfaces']
+                    and (project.get('migration_treatment') == 'preserve' or chart_bindings)):
+                inventory = WORKFLOW.load(self.root, requirements['source_files'][1]['path'])
+                source = inventory.get('source', {})
+                looker_preserve = (project.get('migration_treatment') == 'preserve'
+                                   and source.get('platform') == 'looker')
+            looker_dates = tools.CHARTS.looker_migration(project,source)
+        for previous in tools.registry(self.root).values():
+            target = previous['target']
+            if target['origin'] == self.target.base_url and target['document_id'] == self.target.document_id:
+                report = _check_uncompiled_chart_patch(payload,state,previous,chart_bindings,
+                                                       looker_preserve=looker_preserve,looker_dates=looker_dates)
+                if live and previous.get('tiles'):
+                    self._visual_destination(previous)
+                return report
+        return _check_uncompiled_chart_patch(payload,state,chart_bindings=chart_bindings,
+                                            looker_preserve=looker_preserve,looker_dates=looker_dates)
+
+    def _visual_check(self, path, inspection, payload_path, ownership_path, live=False):
+        record = self._read(path)
+        pins = record["pins"]
+        if (record.get("schema_version") != "dashboard-native-build.v1" or pins["payload"] != self._pin(payload_path)
+                or pins["ownership"] != self._pin(ownership_path)):
+            raise NativeError("Visual build payload or ownership binding changed")
+        payload, current = _compile_visual(self.root, self.target, inspection, pins["fidelity"]["path"], pins["bindings"]["path"], ownership_path)
+        current["pins"]["payload"] = self._pin(payload_path)
+        if current != record or encoded(payload) != encoded(self._read(payload_path)):
+            raise NativeError("Visual translation, inputs or destination snapshot changed")
+        if live:
+            self._visual_destination(record)
+        return self._pin(path)
+
+    def _candidate(self, candidate_hash, check_evidence=True):
+        if not isinstance(candidate_hash, str) or not HASH.fullmatch(candidate_hash):
+            raise NativeError("Invalid candidate digest")
+        candidate = self._read(f".omni-native/candidates/{candidate_hash}.json")
+        content = {k: v for k, v in candidate.items() if k != "candidate_sha256"}
+        if digest(content) != candidate_hash or candidate.get("candidate_sha256") != candidate_hash:
+            raise NativeError("Candidate contents changed")
+        if candidate.get("contract") != CONTRACT:
+            raise NativeError("Unsupported native candidate contract")
+        if candidate["target"] != asdict(self.target):
+            raise NativeError("Candidate target does not match configured target")
+        if check_evidence:
+            pins = candidate["pins"]
+            chart_pin = pins.get('chart_bindings')
+            if chart_pin and self._pin(chart_pin['path']) != chart_pin:
+                raise NativeError('Reviewed chart bindings changed; prepare again')
+            if any(self._pin(p['path']) != p for p in pins.get('chart_model_sources',[])):
+                raise NativeError('The model field source for a custom chart changed; prepare again')
+            if not candidate.get("visual_build"):
+                checked = self._raw_chart_guard(candidate["payload"], candidate["before"]["state"],
+                                                requirements=candidate["visual_requirements"],
+                                                chart_bindings=self._read(chart_pin['path']) if chart_pin else None)
+                if checked != candidate.get('chart_validation'):
+                    raise NativeError('Chart checks differ from the prepared candidate')
+            for pin in [*pins["source_files"], pins["semantic_file"], pins["payload_file"], pins["ownership_file"]]:
+                if self._pin(pin["path"]) != pin:
+                    raise NativeError("Source, semantic, payload, or ownership evidence changed; prepare again")
+            if encoded(self._read(pins["payload_file"]["path"])) != encoded(candidate["payload"]):
+                raise NativeError("Candidate payload differs from its pinned evidence")
+            if (self._read(pins["ownership_file"]["path"]) != candidate["ownership"] or
+                    expected_state(candidate["before"]["state"], candidate["payload"], candidate["ownership"])
+                    != candidate["expected_state"]):
+                raise NativeError("Candidate effective document differs from its pinned payload/ownership")
+            if self._requirements([p["path"] for p in pins["source_files"]]) != candidate["visual_requirements"]:
+                raise NativeError("Visual source route or requirements changed; prepare again")
+            baseline = self._baseline_check(pins["semantic_file"]["path"], candidate["visual_requirements"],
+                pins["payload_file"], pins["ownership_file"], None, live=False)
+            if baseline != candidate.get("standalone_baseline"):
+                raise NativeError("Existing-Omni baseline binding changed")
+            if candidate.get("visual_build"):
+                visual_pin = candidate["visual_build"]
+                if self._visual_check(visual_pin["path"], candidate["before"], pins["payload_file"]["path"],
+                                      pins["ownership_file"]["path"]) != visual_pin:
+                    raise NativeError("Visual build receipt changed")
+            self._current_topics(candidate, candidate["before"], candidate["expected_state"],
+                                 candidate.get("standalone_baseline_check", {}).get("semantic_snapshot"))
+        return candidate
+
+
+class NativeAdapter(DashboardEvidence):
+    def __init__(self, workdir, target: TargetConfig, runner=None, http=None):
+        self._transport = require_native_adapter()
+        super().__init__(workdir, target)
+        # Injection is a trusted in-process test/host hook, never artifact data.
+        self.runner = runner
+        self.http = http or default_http
+        self.store = self.root / ".omni-native"
+        if self.store.is_symlink():
+            raise NativeError("Symlinked evidence store refused")
+        self.store.mkdir(mode=0o700, exist_ok=True)
+        os.chmod(self.store, 0o700)
 
     def _migration_writer(self):
         from contextlib import nullcontext
@@ -675,26 +833,6 @@ class NativeAdapter:
             raise NativeError("Prepared candidate stage binding changed; prepare again")
         return binding
 
-    def _requirements(self, source_files):
-        paths = []
-        for path in source_files:
-            if path.endswith(".json"):
-                value = self._read(path)
-                if isinstance(value, dict) and value.get("kind") == "analyst_visual_requirements":
-                    paths.append(path)
-        if len(paths) != 1:
-            raise NativeError("Exactly one source-pinned visual requirements file must be included in source_files")
-        try:
-            _, requirements = WORKFLOW.requirements(self.root, paths[0])
-        except (ValueError, KeyError, TypeError, OSError) as exc:
-            raise NativeError("Visual requirements or original source evidence failed validation") from exc
-        if requirements.get("route") in (None, "unselected") or not requirements.get("route_reference"):
-            raise NativeError("Target preparation requires an explicit source route and decision reference")
-        if "dashboard" not in requirements.get("surface", []):
-            raise NativeError("Native dashboard execution requires the selected dashboard surface")
-        return {"file": self._pin(paths[0]), "route": requirements["route"],
-                "route_reference": requirements["route_reference"], "source_files": requirements["source_files"]}
-
     def _write(self, relative, data, exclusive=False):
         path = self._path(relative, exists=False)
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -734,10 +872,11 @@ class NativeAdapter:
         return token
 
     def _cli(self, args, body=None, auth=True, text=False):
+        transport = self._transport
         try:
             # Test doubles do not discover or execute a local CLI. Real calls
             # require host-selected exact bytes, not inherited PATH discovery.
-            argv = (["omni"] if self.runner is not None else CLI_PROCESS.command(os.environ)) + list(args)
+            argv = (["omni"] if self.runner is not None else transport.command(os.environ)) + list(args)
             if auth:
                 argv += ["--base-url", self.target.base_url, "--profile", self.target.profile, "--format", "json"]
             if body is not None:
@@ -746,13 +885,13 @@ class NativeAdapter:
             if payload is not None and len(payload) > MAX_JSON:
                 raise NativeError("CLI request exceeds bounded size")
             with tempfile.TemporaryDirectory(prefix="oaa-cli-") as folder:
-                env = CLI_PROCESS.environment(folder, self._token() if auth else None)
+                env = transport.environment(folder, self._token() if auth else None)
                 if self.runner is not None:
                     result = self.runner(argv, input=payload, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                          shell=False, timeout=60, env=env, cwd=folder)
                 else:
-                    result = CLI_PROCESS.run(argv, input=payload, env=env, cwd=folder, max_stdout=MAX_JSON)
-        except CLI_PROCESS.ProcessError as exc:
+                    result = transport.run(argv, input=payload, env=env, cwd=folder, max_stdout=MAX_JSON)
+        except transport.ProcessError as exc:
             raise NativeError(str(exc)) from None
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise NativeError("CLI failed or timed out; reconcile any write intent") from exc
@@ -929,59 +1068,6 @@ class NativeAdapter:
                 "file": self._pin(output_relative), "topics": len(snapshot["topics"]),
                 "bindings": len(spec["bindings"]), "native_verified": False}
 
-    def _baseline_check(self, semantic_file, requirements, payload_pin, ownership_pin, inspection, live=True):
-        standalone = _standalone_module()
-        try:
-            value = self._read(semantic_file)
-        except NativeError:
-            # Legacy Sigma/DMA semantic inputs were arbitrary pinned files (for
-            # example reviewed YAML). Only the new typed branch requires JSON.
-            value = None
-        if not isinstance(value, dict) or value.get("kind") != standalone.BASELINE_KIND:
-            req = WORKFLOW.load(self.root, requirements["file"]["path"])
-            inventory = WORKFLOW.load(self.root, req["source_files"][1]["path"])
-            platform = inventory.get("source", {}).get("platform")
-            if platform in {"looker", "hex", "periscope", "metabase", "webfocus", "thoughtspot", "qlik", "microstrategy", "cognos", "businessobjects"} or (platform in {"tableau", "powerbi"} and req["route"] == "reuse_existing"):
-                raise NativeError("Tableau/Power BI reuse_existing and Looker/Hex/Periscope/Metabase/WebFOCUS require a typed current existing-Omni baseline")
-            return None
-        baseline = standalone.load_baseline(self.root, semantic_file, WORKFLOW)
-        if (baseline["target"] != asdict(self.target) or baseline["requirements"] != requirements["file"]
-                or baseline["payload"] != payload_pin or baseline["ownership"] != ownership_pin):
-            raise NativeError("Existing-Omni baseline target, requirements, payload or ownership changed")
-        result = {"sha256": baseline["sha256"], "semantic_sha256": baseline["semantic_sha256"]}
-        if live:
-            snapshot = self._semantic_snapshot(baseline["bindings"], inspection, baseline.get("control_bindings", []))
-            if snapshot != baseline["inspection"]["semantic_snapshot"] or digest(snapshot) != baseline["semantic_sha256"]:
-                raise NativeError("Existing-Omni Topic, field, model or effective context drift; capture and review again")
-            result["check"] = {"baseline_sha256": baseline["sha256"], "semantic_sha256": digest(snapshot),
-                               "semantic_snapshot": snapshot, "checked_at": now()}
-        return result
-
-    def _raw_chart_guard(self, payload, state, live=False, chart_bindings=None, requirements=None):
-        tools = _rebuild_tools()
-        looker_preserve = False
-        looker_dates = False
-        if requirements or chart_bindings:
-            _, project = WORKFLOW.ap.load_project(self.root)
-            source = None
-            if (requirements and project['mode'] == 'migration' and 'dashboard' in project['surfaces']
-                    and (project.get('migration_treatment') == 'preserve' or chart_bindings)):
-                inventory = WORKFLOW.load(self.root, requirements['source_files'][1]['path'])
-                source = inventory.get('source', {})
-                looker_preserve = (project.get('migration_treatment') == 'preserve'
-                                   and source.get('platform') == 'looker')
-            looker_dates = tools.CHARTS.looker_migration(project,source)
-        for previous in tools.registry(self.root).values():
-            target = previous['target']
-            if target['origin'] == self.target.base_url and target['document_id'] == self.target.document_id:
-                report = _check_uncompiled_chart_patch(payload,state,previous,chart_bindings,
-                                                       looker_preserve=looker_preserve,looker_dates=looker_dates)
-                if live and previous.get('tiles'):
-                    self._visual_destination(previous)
-                return report
-        return _check_uncompiled_chart_patch(payload,state,chart_bindings=chart_bindings,
-                                            looker_preserve=looker_preserve,looker_dates=looker_dates)
-
     def chart_inventory(self, folders, output, types_path=None):
         """Read the chosen published folders using this profile. Persist a private inventory locally."""
         tools = _rebuild_tools()
@@ -1067,20 +1153,6 @@ class NativeAdapter:
         self._visual_destination(record)
         return _store_visual(self.root, output, payload, record)
 
-    def _visual_check(self, path, inspection, payload_path, ownership_path, live=False):
-        record = self._read(path)
-        pins = record["pins"]
-        if (record.get("schema_version") != "dashboard-native-build.v1" or pins["payload"] != self._pin(payload_path)
-                or pins["ownership"] != self._pin(ownership_path)):
-            raise NativeError("Visual build payload or ownership binding changed")
-        payload, current = _compile_visual(self.root, self.target, inspection, pins["fidelity"]["path"], pins["bindings"]["path"], ownership_path)
-        current["pins"]["payload"] = self._pin(payload_path)
-        if current != record or encoded(payload) != encoded(self._read(payload_path)):
-            raise NativeError("Visual translation, inputs or destination snapshot changed")
-        if live:
-            self._visual_destination(record)
-        return self._pin(path)
-
     def prepare(self, payload_path, source_files, semantic_file, ownership_path, review_ref, visual_build=None, chart_bindings=None):
         if not visual_build and self._path(payload_path + ".build.json", exists=False).is_file():
             visual_build = payload_path + ".build.json"
@@ -1150,54 +1222,6 @@ class NativeAdapter:
         self._write(f".omni-native/candidates/{candidate_hash}.json", candidate, exclusive=True)
         return {"candidate_sha256": candidate_hash, "path": f".omni-native/candidates/{candidate_hash}.json",
                 "status": "prepared", "native_verified": False}
-
-    def _candidate(self, candidate_hash, check_evidence=True):
-        if not isinstance(candidate_hash, str) or not HASH.fullmatch(candidate_hash):
-            raise NativeError("Invalid candidate digest")
-        candidate = self._read(f".omni-native/candidates/{candidate_hash}.json")
-        content = {k: v for k, v in candidate.items() if k != "candidate_sha256"}
-        if digest(content) != candidate_hash or candidate.get("candidate_sha256") != candidate_hash:
-            raise NativeError("Candidate contents changed")
-        if candidate.get("contract") != CONTRACT:
-            raise NativeError("Unsupported native candidate contract")
-        if candidate["target"] != asdict(self.target):
-            raise NativeError("Candidate target does not match configured target")
-        if check_evidence:
-            pins = candidate["pins"]
-            chart_pin = pins.get('chart_bindings')
-            if chart_pin and self._pin(chart_pin['path']) != chart_pin:
-                raise NativeError('Reviewed chart bindings changed; prepare again')
-            if any(self._pin(p['path']) != p for p in pins.get('chart_model_sources',[])):
-                raise NativeError('The model field source for a custom chart changed; prepare again')
-            if not candidate.get("visual_build"):
-                checked = self._raw_chart_guard(candidate["payload"], candidate["before"]["state"],
-                                                requirements=candidate["visual_requirements"],
-                                                chart_bindings=self._read(chart_pin['path']) if chart_pin else None)
-                if checked != candidate.get('chart_validation'):
-                    raise NativeError('Chart checks differ from the prepared candidate')
-            for pin in [*pins["source_files"], pins["semantic_file"], pins["payload_file"], pins["ownership_file"]]:
-                if self._pin(pin["path"]) != pin:
-                    raise NativeError("Source, semantic, payload, or ownership evidence changed; prepare again")
-            if encoded(self._read(pins["payload_file"]["path"])) != encoded(candidate["payload"]):
-                raise NativeError("Candidate payload differs from its pinned evidence")
-            if (self._read(pins["ownership_file"]["path"]) != candidate["ownership"] or
-                    expected_state(candidate["before"]["state"], candidate["payload"], candidate["ownership"])
-                    != candidate["expected_state"]):
-                raise NativeError("Candidate effective document differs from its pinned payload/ownership")
-            if self._requirements([p["path"] for p in pins["source_files"]]) != candidate["visual_requirements"]:
-                raise NativeError("Visual source route or requirements changed; prepare again")
-            baseline = self._baseline_check(pins["semantic_file"]["path"], candidate["visual_requirements"],
-                pins["payload_file"], pins["ownership_file"], None, live=False)
-            if baseline != candidate.get("standalone_baseline"):
-                raise NativeError("Existing-Omni baseline binding changed")
-            if candidate.get("visual_build"):
-                visual_pin = candidate["visual_build"]
-                if self._visual_check(visual_pin["path"], candidate["before"], pins["payload_file"]["path"],
-                                      pins["ownership_file"]["path"]) != visual_pin:
-                    raise NativeError("Visual build receipt changed")
-            self._current_topics(candidate, candidate["before"], candidate["expected_state"],
-                                 candidate.get("standalone_baseline_check", {}).get("semantic_snapshot"))
-        return candidate
 
     def _lock(self):
         import fcntl
@@ -1611,16 +1635,13 @@ def main(argv=None):
         sub.add_parser(name).add_argument("--export-id", required=True)
     args = parser.parse_args(argv)
     try:
+        if args.command != "compile-charts" and not (args.command == "compile-visual" and args.snapshot):
+            require_native_adapter()
         root = Path(args.workspace).resolve(strict=True)
         target_path = root / args.target
-        if Path(args.target).is_absolute() or ".." in Path(args.target).parts:
+        if Path(args.target).anchor or ".." in Path(args.target).parts:
             raise NativeError("Target config must be an ordinary workspace-relative file")
-        cursor = target_path
-        while cursor != root:
-            if cursor.is_symlink():
-                raise NativeError("Symlinked target config paths refused")
-            cursor = cursor.parent
-        target = TargetConfig(**decode(target_path.read_bytes()))
+        target = TargetConfig(**decode(WORKFLOW.ap.read_bytes(WORKFLOW.ap.no_links(target_path), MAX_JSON)))
         if args.command == "compile-charts":
             result = _compile_chart_payload(root,args.payload,args.bindings,args.output)
             print(json.dumps(result,indent=2))

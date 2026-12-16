@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import csv
+from functools import lru_cache
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -10,6 +12,7 @@ from pathlib import Path, PurePosixPath
 import re
 import stat
 import struct
+import sys
 import tempfile
 import unicodedata
 import xml.etree.ElementTree as ET
@@ -191,7 +194,18 @@ def png_info(raw):
     return {"width": width, "height": height}
 
 
+@lru_cache(maxsize=1)
+def passive_files():
+    path = Path(__file__).with_name("powerbi_capture_files.py")
+    spec = importlib.util.spec_from_file_location("tableau_passive_files", path)
+    files = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(files)
+    return files
+
+
 def no_links(path):
+    if sys.platform == "win32":
+        return passive_files().no_links(path)
     path = Path(path).absolute()
     for item in (path, *path.parents):
         need(not item.is_symlink(), "symlink_path_rejected")
@@ -199,6 +213,8 @@ def no_links(path):
 
 
 def private_directory(path):
+    if sys.platform == "win32":
+        return passive_files().private_directory(path)
     path = no_links(path)
     if not path.exists():
         path.mkdir(mode=0o700, parents=True)
@@ -210,6 +226,8 @@ def private_directory(path):
 def write_once(root, name, raw):
     need(type(name) is str and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,150}", name), "private_filename_rejected")
     need(len(raw) <= MAX_JSON, "private_file_size_limit")
+    if sys.platform == "win32":
+        return passive_files().write_once(root, name, raw)
     path = no_links(root / name)
     need(not path.exists(), "evidence_already_exists")
     fd, temporary = tempfile.mkstemp(prefix=".pending-", dir=root)
@@ -233,8 +251,11 @@ def write_once(root, name, raw):
 def read_pin(root, pin):
     name = pin["path"]
     need(type(name) is str and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,150}", name), "private_filename_rejected")
-    path = no_links(root / name)
-    need(path.is_file() and path.stat().st_size <= MAX_JSON, "pinned_file_missing_or_large")
-    raw = path.read_bytes()
+    if sys.platform == "win32":
+        raw = passive_files().read_file(root / name, MAX_JSON)
+    else:
+        path = no_links(root / name)
+        need(path.is_file() and path.stat().st_size <= MAX_JSON, "pinned_file_missing_or_large")
+        raw = path.read_bytes()
     need(len(raw) == pin["bytes"] and raw_sha(raw) == pin["sha256"], "pinned_file_changed")
     return raw

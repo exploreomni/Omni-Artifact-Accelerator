@@ -4,7 +4,7 @@ Start with a business question, a migration source or an existing model. The orc
 
 ## Installation and updates
 
-For first use, follow the [three-step local quick start](../README.md#quick-start). Your assistant reads the cloned repository directly and sets up your project in a sibling folder.
+For first use, follow the [three-step local quick start](../README.md#quick-start). Say **Start Omni**. The guide uses both local packages for migrations and refactors. Artifact projects stay in a separate folder.
 
 The complete skills bundle carries its [license](../skills/omni-artifact-accelerator/LICENSE) and [notice](../skills/omni-artifact-accelerator/NOTICE.md) inside the orchestrator directory. When packaging a permitted standalone skill or subset, include those two files with the material you distribute. Keep applicable component notices with their files, including the [DMA attribution and license](../skills/omni-bi-engineer/references/semantic-modeler/LICENSE-DMA.txt) when including the adapted semantic modeler.
 

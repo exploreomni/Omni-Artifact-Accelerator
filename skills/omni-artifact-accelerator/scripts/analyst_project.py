@@ -185,7 +185,7 @@ def write_json(path, value, replace=False):
 def relative_file(root, relative):
     need(isinstance(relative, str) and relative, "relative path required")
     path = Path(relative)
-    need(not path.is_absolute() and ".." not in path.parts and "\\" not in relative and
+    need(not path.anchor and ".." not in path.parts and "\\" not in relative and
          path.as_posix() == relative,
          "use a canonical relative path inside the engagement")
     p = no_links(root / path)
@@ -324,7 +324,8 @@ def init(output, name, mode, surface=None, branding=None, website=None, selectio
         if not prepared_route:
             records = helper.read_capture(assessment)
             if not surface:
-                return dict(helper.assess(records, migration_treatment, method), initialized=False)
+                observed = helper.assess(records, migration_treatment, method)
+                return dict(observed, initialized=False, **migration_reviews(observed))
             prepared_route = (helper.decision(records, migration_treatment, method, surface, source_platform,
                                               source_kind, requires_app), records)
         route = prepared_route[0]
@@ -750,6 +751,31 @@ def domo_scope(root, obj):
     return domo_modules(root, obj) is not None
 
 
+def migration_reviews(route):
+    """Describe the next pair of reads without mutating the saved route or expanding scope."""
+    if route.get('superseded') or route['method'] != 'accelerator':
+        return {}
+    review = routing_helper('accelerator_start').assessment(
+        'migration', route['coordinator'], scope=route.get('destination'))
+    fit = route.get('model_fit')
+    gaps = route.get('gap_ids', [])
+    review['observations'] = {'model_fit': fit or 'unassessed', 'gap_ids': gaps,
+                              'route_id': route.get('route_id')}
+    if fit == 'verified':
+        review['actions']['dma'] = 'Reuse the verified binding and its evidence. No new modeling intake.'
+        review['actions']['oaa'] += ' Check the retained query and control cases against that binding.'
+    elif fit == 'mismatch' and gaps:
+        review['actions']['dma'] = ('Review only the scoped migration-gap request with assess-migration. '
+                                    'Return findings to the same project. Changes require a separate decision.')
+        review['actions']['oaa'] += ' Recheck the returned binding against the original scope before use.'
+    elif route['coordinator'] == 'dma':
+        review['actions']['dma'] = 'Keep the original design and scope. Reconcile only requested binding gaps.'
+        review['actions']['oaa'] += ' Reuse the linked continuation. Respect its recorded delivery choice.'
+    else:
+        review['actions']['dma'] += ' Resolve missing evidence without assuming a model change.'
+    return {'joint_assessment': review}
+
+
 def plan(root, scope_ids=None):
     root, obj = load_project(root)
     product = routing_helper('product_intent').check(root)
@@ -864,9 +890,10 @@ def plan(root, scope_ids=None):
                  (r not in design_roles or coverage['role_requirements'].get(r))]
         if not focused and scope_ids is None and gates.get('next_stage') in {'options', 'design'}:
             roles = list(dict.fromkeys([*roles, 'bi-engineer']))
+    route = routing_helper('migration_route').summary(root, obj) if obj['mode'] == 'migration' else None
     return {"kind": "suggested_role_plan", "agents_dispatched": False, "mode": obj["mode"],
-            **({"migration_route": routing_helper('migration_route').summary(root, obj)}
-               if obj['mode'] == 'migration' else {}),
+            **({'migration_route': route} if route else {}),
+            **(migration_reviews(route) if route and not focused and scope_ids is None else {}),
             **({"surfaces": obj["surfaces"], "surface_routing": obj["surface_routing"]}
                if "surface_routing" in obj else {}),
             **({"migration_treatment": obj["migration_treatment"],
@@ -1156,7 +1183,7 @@ def _import_dma(root, existing, output, decision):
 def routing_helper(name='task_routing'):
     import importlib.util
     need(name in {'task_routing', 'task_operations', 'delivery_workflow', 'product_intent', 'stage_gates', 'experience_contract', 'report_contract', 'visual_workflow',
-                  'migration_route', 'analytical_workbook', 'bi_import_handoff', 'sigma_express', 'migration_progress', 'migration_work_log',
+                  'accelerator_start', 'migration_route', 'analytical_workbook', 'bi_import_handoff', 'sigma_express', 'migration_progress', 'migration_work_log',
                   'context_packets', 'execution_efficiency', 'incremental_review', 'execution_bridge',
                   'execution_runtime', 'execution_qualification', 'assembly_provenance', 'analytical_evidence',
                   'execution_contracts', 'execution_observability', 'execution_preparation', 'selective_reads',
@@ -1662,6 +1689,7 @@ def main():
         elif args.command == 'migration-assess':
             helper = routing_helper('migration_route')
             result = helper.assess(helper.read_capture(args.assessment), args.migration_treatment, args.method)
+            result.update(migration_reviews(result))
         elif args.command == 'migration-gap':
             result = routing_helper('migration_route').handoff(args.project,
                 read_json(args.model_scope_decision)[0] if args.model_scope_decision else None)

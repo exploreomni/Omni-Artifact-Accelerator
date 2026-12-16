@@ -38,10 +38,14 @@ encoded=F.encoded
 def sha(value): return hashlib.sha256(value if type(value) is bytes else encoded(value)).hexdigest()
 def text(value): return type(value) is str and 0<len(value)<=2048 and all(ord(c)>=32 for c in value)
 def identifier(value): return text(value) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.:-]{0,150}',value) is not None
-def local_file(root,path):
-    need(type(path) is str and path and '\\' not in path,'relative_path')
+def relative_path(path):
+    need(type(path) is str and path and '\\' not in path and not Path(path).anchor,'relative_path')
     parts=PurePosixPath(path)
-    need(not parts.is_absolute() and parts.as_posix()==path and all(p not in ('.','..') for p in parts.parts),'relative_path')
+    need(parts.parts and not parts.is_absolute() and parts.as_posix()==path and '..' not in parts.parts,'relative_path')
+
+
+def local_file(root,path):
+    relative_path(path)
     result=F.no_links(Path(root)/path)
     need(result.is_relative_to(F.no_links(root)),'path_escape')
     return result
@@ -82,7 +86,8 @@ def validate_request(value):
          and text(value['authorization_ref']) and value['target_surface']=='report','request_identity')
     need(value['route'] in ('unselected','reuse_existing','omni_semantic_reconstruction','warehouse_first_refactor')
          and (value['route_reference'] is None if value['route']=='unselected' else text(value['route_reference'])),'route')
-    for k in ('snapshot_path','definition_path','inventory_path'): local_file(Path('/'),value[k])
+    # Offline projection validates names only. Actual file reads have a supplied root.
+    for k in ('snapshot_path','definition_path','inventory_path'): relative_path(value[k])
     state(value['state']); F.secret_check(value); module('rdl_report').screen(encoded(value)); return value
 
 

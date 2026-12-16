@@ -9,13 +9,10 @@ import argparse
 import base64
 import copy
 from decimal import Decimal
-import fcntl
 import importlib.util
 import json
-import os
 from pathlib import Path
 import re
-import stat
 import time
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
@@ -463,16 +460,6 @@ def verify_capture_files(value, root=None):
     return validate_envelope(value)
 
 
-def _lock(directory):
-    root = F.private_directory(directory)
-    fd = os.open(F.no_links(root / '.capture.lock'), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
-    try:
-        need(stat.S_ISREG(os.fstat(fd).st_mode), 'lock_type'); fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BaseException:
-        os.close(fd); raise
-    return root, fd
-
-
 def save(root, value, previous=None):
     value = copy.deepcopy(value)
     value['previous_capture'] = previous
@@ -528,11 +515,10 @@ def import_local(request, source_root, directory, *, allow_source_read=False):
         'source': {'snapshot': snapshot, 'definition_fingerprint': sha(snapshot), 'originals': originals},
         'attachments': [], 'events': [], 'created_at': time.time(), 'journal_revision': 1,
         'previous_capture': None, 'status': 'ready', 'gaps': list(BASE_GAPS), 'content_hash': ''}
-    root, fd = _lock(directory)
-    try:
+    root = F.private_directory(directory)
+    with F.capture_lock(root):
         need(not list(root.glob('capture-*.json')), 'capture_exists')
         return summary(*save(root, value))
-    finally: os.close(fd)
 
 
 def check_capture(path):
@@ -545,8 +531,8 @@ def check_capture(path):
 
 def import_evidence(capture_path, spec, source_root):
     path, source_root = F.no_links(capture_path), F.no_links(source_root)
-    root, fd = _lock(path.parent)
-    try:
+    root = F.private_directory(path.parent)
+    with F.capture_lock(root):
         value, latest = load_latest(root); need(path == latest, 'latest_capture_required')
         need(type(spec) is dict and set(spec) == {'schema_version', 'attachments'} and
              spec['schema_version'] == 'businessobjects-supplied-evidence.v1' and type(spec['attachments']) is list
@@ -558,7 +544,6 @@ def import_evidence(capture_path, spec, source_root):
             need(not {'content_base64', 'sha256', 'bytes'} & set(attachment), 'attachment_derived_fields')
             value['attachments'].append({**attachment, **blob(raw)})
         return summary(*advance(root, value, latest))
-    finally: os.close(fd)
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -567,6 +552,7 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 def transport(method, url, headers, body, maximum, timeout):
+    F.require_live_capture()
     opener = build_opener(ProxyHandler({}), NoRedirect())
     request = Request(url, headers=headers, method=method, data=body)
     try:
@@ -585,10 +571,11 @@ def pending_operation_spec(config, envelope):
 
 
 def capture(request, directory, *, authority=None, transport=None, resume=True):
+    F.require_live_capture()
     config = validate_request(request, require_service=True)
     need(resume is True and callable(authority), 'external_runtime_authority_required')
-    root, fd = _lock(directory)
-    try:
+    root = F.private_directory(directory)
+    with F.capture_lock(root):
         value, latest = load_latest(root, config)
         need(value['status'] != 'blocked' and time.time() - value['created_at'] <= config['max_elapsed_seconds'], 'capture_blocked_or_expired')
         for op in config['operations']:
@@ -621,7 +608,6 @@ def capture(request, directory, *, authority=None, transport=None, resume=True):
             value, latest = advance(root, value, latest)
             if value['status'] == 'blocked': break
         return summary(value, latest)
-    finally: os.close(fd)
 
 
 run_capture = capture

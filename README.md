@@ -4,13 +4,22 @@ Use your AI coding assistant to build native Omni Apps and dashboards, prepare n
 
 ## Quick start
 
-Choose **[Mac setup](#mac-setup)** or **[Windows setup (preview)](docs/windows-setup.md)**. Both use the same accelerator and starter prompt.
+1. **Open a workspace** in Claude Code, Codex or Cursor. If you already have a project, reopen its original workspace and copies.
+2. **Say “Start Omni”** if the accelerators are already available. For a first visit in an empty folder with Git, paste this once instead.
+
+   > Clone `https://github.com/exploreomni/Omni-Artifact-Accelerator.git` and `https://github.com/exploreomni/Data-Model-Accelerator.git` side by side here. Leave existing copies alone. Read either checkout’s AGENTS.md and follow the shared guide once. Start Omni.
+
+3. **Pick a sample tour or describe your goal.** Try “Migrate this report 1:1” or “Simplify these metrics and show which reports might change.” The guide checks model reuse and report behavior together. New builds keep their normal workflow. Resume keeps your prior decisions.
+
+If the assistant misses the guide, say “Read AGENTS.md inside either accelerator checkout. Start Omni.” The tour uses fictional data. For real work the assistant checks the selected copies, explains any missing pieces and asks only for what it needs next. No global installation is required for the checkout route.
+
+[How the shared guide works](skills/omni-artifact-accelerator/references/start-omni.md) · [Mac setup](#mac-setup) · [Windows setup (preview)](docs/windows-setup.md)
 
 Already have saved answers or source files on a locked-down Windows machine? Open your existing workspace and use the [no-install recovery prompt](docs/windows-setup.md#retry-an-interrupted-migration-without-installing-software).
 
 ### Mac setup
 
-Linux users can use these terminal steps too. To continue an existing project, reopen its original workspace and checkout. Use a separate workspace to try a new release while the project is active. [Resuming and upgrading](docs/HOW_TO.md#resume-a-project-on-its-original-version)
+These optional terminal steps also work on Linux. The shared quick start above works without manual shell commands. To continue an existing project, reopen its original workspace and checkout. Use a separate workspace to try a new release while the project is active. [Resuming and upgrading](docs/HOW_TO.md#resume-a-project-on-its-original-version)
 
 **1. Create a workspace and clone the accelerator.** Run these commands once in a terminal with Git installed. If you already have a clone, use its containing folder in step 2.
 
@@ -18,21 +27,18 @@ Linux users can use these terminal steps too. To continue an existing project, r
 mkdir -p ~/omni-workspace
 cd ~/omni-workspace
 git clone https://github.com/exploreomni/Omni-Artifact-Accelerator.git
+git clone https://github.com/exploreomni/Data-Model-Accelerator.git
 ```
 
-**2. Open `omni-workspace` in your local AI coding assistant.** For example, open that folder in Cursor or Codex, or start Claude Code from the terminal you just used. Select the **parent folder** so the assistant can read the accelerator and save your project beside it. The clone is all the accelerator setup you need.
+**2. Open `omni-workspace` in your local AI coding assistant.** For example, open that folder in Cursor or Codex, or start Claude Code from the terminal you just used. Select the **parent folder** so the assistant can read the accelerator and save your project beside it. Use the two checkouts together for migrations and refactors. The artifact checkout alone supports standalone work.
 
 **3. Paste this into a new chat.**
 
-> Read `Omni-Artifact-Accelerator/AGENTS.md` and use the accelerator in that folder. Help me get started.
+> Read `Omni-Artifact-Accelerator/AGENTS.md` and use both local checkouts. Start Omni.
 
 You can add your goal in the same message, such as “Migrate my existing dashboard 1:1, including its filters” or “Build an Omni App that helps store managers investigate margin changes.”
 
-The assistant asks whether you’re migrating or building something new if you haven’t already said. It handles the project files and checks for an existing Omni MCP connection or Omni CLI when it needs live data. If neither is available, it offers connection setup or offline planning and asks before installing anything. Keep API keys in your approved connection settings, outside chat.
-
-**Prefer to skip the terminal?** Create an empty folder, open it in your local coding assistant and send this message.
-
-> Clone `https://github.com/exploreomni/Omni-Artifact-Accelerator.git` into a subfolder named `Omni-Artifact-Accelerator`. Read `Omni-Artifact-Accelerator/AGENTS.md` and help me get started.
+The assistant uses your goal or offers the guided choices. It handles the project files and checks for an existing Omni MCP connection or Omni CLI when it needs live data. If neither is available, it offers connection setup or offline planning and asks before installing anything. Keep API keys in your approved connection settings, outside chat.
 
 For sign-off driven migrations, the [batch migration guide](skills/omni-artifact-accelerator/references/migration-batches.md) covers preflight, scoped parity and verified tracker updates.
 
@@ -64,7 +70,7 @@ When DMA has already built the Topic, [start the artifact from that Topic](skill
 
 For migrations, keep the selected coordinator and destination on resume. Follow [migration routing](skills/omni-artifact-accelerator/references/migration-routing.md) before initialization. An available connector never selects the BI Importer. Use it only on explicit request with separate operation approval. For a new 1:1 Sigma analysis, assess the source and Topic first, then offer an editable workbook or dashboard when qualified. Honor a viable explicit choice. Otherwise keep the App default and the existing dashboard default for a one-for-one Looker dashboard whose controls, visuals and interactions fit. For a build from scratch, choose the surface from the user’s task and design brief. On a preserved Looker dashboard, ordinary KPIs and charts use editable native visuals. A source plugin keeps a custom visualization and its behavior.
 
-**First decision: migrate or build new?** For an existing artifact, choose **preserve** to review one source-matched specification, or **redesign** to compare three concepts that retain its required behavior. Net-new work also gets three concepts after data discovery. A clear opening request supplies the answer, and a returning engagement resumes its recorded choice. [Start or resume the right workflow](skills/omni-artifact-accelerator/references/work-intent.md)
+**For an artifact migration** For an existing artifact, choose **preserve** to review one source-matched specification, or **redesign** to compare three concepts that retain its required behavior. Net-new work also gets three concepts after data discovery. A clear opening request supplies the answer, and a returning engagement resumes its recorded choice. [Start or resume the right workflow](skills/omni-artifact-accelerator/references/work-intent.md)
 
 **New to the tool? [Take the self-guided introduction](docs/training/README.md)** — six short lessons covering setup, the agent workflow, design choices, delivery review and migrations. Each lesson ends with an observable checkpoint; you can start learning without installing anything.
 

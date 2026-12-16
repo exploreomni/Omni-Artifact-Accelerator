@@ -1,0 +1,14 @@
+# Check out reviewed skill and test bytes exactly, even with core.autocrlf enabled.
+skills/** -text
+scripts/** -text
+tests/** -text
+package.json -text
+# The release snapshot also binds the entry guides, harness and integrations.
+README.md -text
+AGENTS.md -text
+CLAUDE.md -text
+.cursor/rules/** -text
+docs/** -text
+integrations/** -text
+harness/** -text
+.github/** -text

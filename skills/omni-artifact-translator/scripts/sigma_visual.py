@@ -12,6 +12,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import stat
+import sys
 import unicodedata
 from urllib.parse import urlsplit
 
@@ -119,10 +120,16 @@ def _paths(values):
 def _read(root, relative, maximum=MAX_BYTES):
     """Open each directory without following links; reject FIFO/device before read."""
     _path(relative)
-    root = Path(root).absolute()
-    need('..' not in root.parts, 'root_path')
     fd = None
     try:
+        if sys.platform == "win32":
+            windows = module("powerbi_capture_files").windows_files()
+            with windows.pinned_directory(root) as parent:
+                raw = windows.read(parent, relative, maximum)
+            need(raw, 'file_type_or_size')
+            return raw
+        root = Path(root).absolute()
+        need('..' not in root.parts, 'root_path')
         fd = os.open(root.anchor, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         for component in (*root.parts[1:], *PurePosixPath(relative).parts[:-1]):
             child = os.open(component, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
@@ -787,11 +794,11 @@ def validate_package(value):
 
 def verify_package_files(value, root):
     validate_package(value)
-    root = Path(root).absolute()
+    root = module("powerbi_capture_files").no_links(root)
     manifest_raw = _read(root, 'manifest.json')
     need(decode(manifest_raw) == value, 'package_manifest_changed')
     actual = set()
-    for directory, dirs, files in os.walk(root, followlinks=False):
+    for directory, dirs, files in module("powerbi_capture_files").supplied_directories(root):
         need(not any((Path(directory) / d).is_symlink() for d in dirs), 'package_directory_symlink')
         for name in files:
             actual.add((Path(directory) / name).relative_to(root).as_posix())

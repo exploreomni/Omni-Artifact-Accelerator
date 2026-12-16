@@ -10,10 +10,8 @@ import copy
 import hashlib
 import importlib.util
 import json
-import os
 from pathlib import Path
 import re
-import stat
 from urllib.parse import urlsplit
 
 MAX_JSON = 16 * 1024 * 1024
@@ -80,13 +78,10 @@ def decode(raw, shape=None):
 
 
 def read_bytes(path, limit):
-    path = Path(path).absolute()
-    need(not any(p.is_symlink() for p in (path, *path.parents)) and path.is_file(), 'Canonical regular input required')
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, 'rb') as stream:
-        meta = os.fstat(stream.fileno())
-        need(stat.S_ISREG(meta.st_mode) and 0 < meta.st_size <= limit, 'Invalid or oversized input file')
-        raw = stream.read(limit + 1)
+    P = project_helper()
+    path = P.no_links(path)
+    need(path.is_file(), 'Canonical regular input required')
+    raw = P.read_bytes(path, limit)
     need(0 < len(raw) <= limit, 'Invalid or oversized input bytes')
     return raw
 
@@ -290,7 +285,7 @@ def prepare_app(target, baseline, current, html, *, project=None, artifact=None,
     root, metadata = P.load_project(project)
     gate = P.stage_require(root, 'build')
     candidate = P.relative_file(root, artifact)
-    need(candidate.stat().st_size <= MAX_HTML and candidate.read_bytes() == html.encode('utf-8'),
+    need(P.read_bytes(candidate, MAX_HTML) == html.encode('utf-8'),
          'Candidate bytes differ from the selected engagement artifact')
     html_sha = hashlib.sha256(html.encode()).hexdigest()
     if gate['required']:
@@ -610,7 +605,7 @@ def candidate_bindings(root, project_id, gate, expected, P):
         need(artifacts.get(original) == sha and type(mapping.get(original)) is str,
              'Candidate original bytes differ from the reviewed freeze mapping')
         saved = mapping[original]
-        need((saved, sha) in reviewed and P.digest(P.relative_file(root, saved).read_bytes()) == sha,
+        need((saved, sha) in reviewed and P.digest(P.read_bytes(P.relative_file(root, saved))) == sha,
              'Retained snapshot is not pinned to the current candidate')
         result[original] = {'path': saved, 'sha256': sha}
     return result
@@ -926,9 +921,9 @@ def main():
     parser.add_argument('--project', help='Required engagement root for App preparation and create verification')
     parser.add_argument('--shape', choices=['object', 'list'], default='object')
     args = parser.parse_args()
-    output = Path(args.output).absolute()
-    need(not output.exists() and output.parent.is_dir()
-         and not any(p.is_symlink() for p in (output, *output.parents)), 'Output must be new and canonical')
+    P = project_helper()
+    output = P.no_links(args.output)
+    need(not output.exists() and output.parent.is_dir(), 'Output must be new and canonical')
     base = Path(args.input).absolute().parent
     def local(path):
         need(type(path) is str, 'Input path required')
@@ -959,7 +954,6 @@ def main():
                 semantic_snapshot=read(local(record['semantic_snapshot'])) if 'semantic_snapshot' in record else None)
         elif args.operation == 'app-prepare':
             need(args.project is not None, 'Engagement required for App preparation')
-            P = project_helper()
             root, _ = P.load_project(args.project)
             raw = read_bytes(P.relative_file(root, record['html']), MAX_HTML)
             result = prepare_app(record['target'], read(local(record['baseline'])),
@@ -1000,9 +994,7 @@ def main():
                                   spec_artifact=record['spec'], **captures)
                 result['capture_file_sha256'] = file_hashes
     data = encoded(result) + b'\n'
-    fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, 'wb') as stream:
-        stream.write(data)
+    P.private_write(output, data)
     status = result.get('status', 'prepared')
     print(json.dumps({'status': status, 'output': str(output)}))
     return int(status in {'route_incomplete', 'query_needs_review', 'readback_mismatch'})

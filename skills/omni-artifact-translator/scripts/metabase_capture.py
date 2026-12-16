@@ -11,10 +11,8 @@ from __future__ import annotations
 import argparse
 import copy
 import csv
-import fcntl
 import importlib.util
 import io
-import os
 from pathlib import Path
 import re
 import sys
@@ -548,9 +546,7 @@ def _load(directory, request=None):
 def import_evidence(capture_path, spec, source_root):
     path = F.no_links(capture_path)
     root, supplied = F.private_directory(path.parent), F.no_links(source_root)
-    fd = os.open(F.no_links(root / '.capture.lock'), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with F.capture_lock(root):
         value, latest = _load(root)
         need(path == latest and value['source']['snapshot'] is not None, 'metabase.current_snapshot_required')
         need(type(spec) is dict and set(spec) == {'schema_version', 'attachments'}
@@ -582,8 +578,6 @@ def import_evidence(capture_path, spec, source_root):
                           query_id=None, query_fingerprint=None, operation_key=None)
             value['attachments'].append(record)
         return result(_save(root, value), value)
-    finally:
-        os.close(fd)
 
 
 def validate_envelope(value):
@@ -742,6 +736,7 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 def default_transport(method, url, headers, body, maximum, timeout):
+    F.require_live_capture()
     opener = build_opener(ProxyHandler({}), NoRedirect())
     start = time.monotonic()
     try:
@@ -871,12 +866,11 @@ def _snapshot_update(root, value):
 
 
 def capture(request, directory, *, authority=None, transport=None, resume=False, now=None):
+    F.require_live_capture()
     need(callable(authority), 'metabase.host_authority_unconfigured')
     r = validate_request(request, require_service=True)
     root = F.private_directory(directory)
-    fd = os.open(F.no_links(root / '.capture.lock'), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with F.capture_lock(root):
         if resume:
             value, output = _load(root, r)
             need(value['source']['originals_manifest'] is None, 'metabase.connected_run_distinct_from_supplied_snapshot')
@@ -951,8 +945,6 @@ def capture(request, directory, *, authority=None, transport=None, resume=False,
             output = _save(root, value)
         output = sorted(root.glob('capture-*.json'))[-1]
         return result(output, value)
-    finally:
-        os.close(fd)
 
 
 def main(argv=None):

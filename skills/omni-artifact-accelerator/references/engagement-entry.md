@@ -1,5 +1,7 @@
 # Prepare an explicit repository entry
 
+Use [Start Omni](start-omni.md) before project setup. Apply this entry only for a selected artifact engagement. A sample tour or impact assessment never needs a project.
+
 For a new migration, follow [migration routing](migration-routing.md) before choosing a surface. Resume the saved coordinator, scope and method across workers and connection changes. Assess a new 1:1 Sigma analysis before initialization. An available BI Importer never changes the selected workflow.
 
 Use a selected local checkout and an initialized sibling engagement. The package

@@ -33,47 +33,10 @@ CaptureError, need, sha, encoded = F.CaptureError, F.need, F.sha, F.encoded
 
 def configure_windows_files(files, windows):
     """Bind this private instance of the shared reader to native NTFS operations."""
-    def private_directory(value):
-        path = windows.no_links(value)
-        missing = []
-        for candidate in (path, *path.parents):
-            try:
-                with windows.pinned_directory(candidate):
-                    break
-            except FileNotFoundError:
-                missing.append(candidate)
-        for directory in reversed(missing):
-            try:
-                windows.mkdir_private(directory)
-            except FileExistsError:
-                pass  # A concurrent creator must meet the same ACL requirements.
-            windows.check_private_project(directory)
-        return windows.check_private_project(path)
-
-    def write_once(root, name, raw):
-        need(isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,150}", name),
-             "private_filename_rejected")
-        need(len(raw) <= files.MAX_JSON, "private_file_size_limit")
-        with windows.pinned_directory(root, private_root=True) as parent:
-            windows.atomic_write(parent, name, raw, replace=False)
-        return {"path": name, "sha256": files.raw_sha(raw), "bytes": len(raw)}
-
-    files.no_links = windows.no_links
-    files.read_file = lambda path, maximum=files.MAX_FILE: windows.read_path(path, maximum)
-    files.private_directory = private_directory
-    files.write_once = write_once
+    files.windows_files = lambda: windows
 
 
-WINDOWS_FILES = None
-if sys.platform == "win32":
-    # Both the checkout and the package installer keep the two skills as siblings.
-    _win_path = Path(__file__).parents[2] / "omni-artifact-accelerator/scripts/windows_files.py"
-    if not _win_path.is_file():
-        raise CaptureError("windows_preview_open_complete_checkout_or_sibling_accelerator_skill")
-    _win_spec = importlib.util.spec_from_file_location("looker_windows_files", _win_path)
-    WINDOWS_FILES = importlib.util.module_from_spec(_win_spec)
-    _win_spec.loader.exec_module(WINDOWS_FILES)
-    configure_windows_files(F, WINDOWS_FILES)
+WINDOWS_FILES = F.windows_files()
 
 
 def require_live_capture():
@@ -923,7 +886,7 @@ def import_local(request, source_root, directory, *, allow_source_read=False):
         "source_directory_rejected",
     )
     files, prefixes, total, dashboards, embedded_bytes = [], {}, 0, [], 0
-    for current, dirs, names in supplied_directories(source_root):
+    for current, dirs, names in F.supplied_directories(source_root):
         need(
             all(not (Path(current) / d).is_symlink() for d in dirs),
             "source_symlink_rejected",
@@ -1019,27 +982,6 @@ def import_local(request, source_root, directory, *, allow_source_read=False):
     )
     output = save(root, state)
     return {"status": state["status"], "output": str(output), "capture": state}
-
-
-def supplied_directories(root):
-    if WINDOWS_FILES is None:
-        yield from os.walk(root, followlinks=False)
-        return
-    pending = [root]
-    seen = 0
-    while pending:
-        current = pending.pop()
-        with WINDOWS_FILES.pinned_directory(current) as parent:
-            dirs, names = [], []
-            with os.scandir(parent.path) as entries:
-                for entry in entries:
-                    seen += 1
-                    need(seen <= F.MAX_FILES * 32, "supplied_inventory_limit")
-                    child = WINDOWS_FILES.no_links(parent.path / entry.name)
-                    need(len(child.relative_to(root).parts) <= 32, "source_path_rejected")
-                    (dirs if entry.is_dir(follow_symlinks=False) else names).append(entry.name)
-            yield current, dirs, names
-            pending.extend(current / name for name in dirs)
 
 
 class NoRedirect(HTTPRedirectHandler):

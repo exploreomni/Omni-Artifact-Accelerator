@@ -11,7 +11,6 @@ import base64
 import copy
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
-import fcntl
 import importlib.util
 import io
 import os
@@ -128,6 +127,7 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 def default_transport(url, token, maximum, timeout):
+    need(sys.platform != "win32", "windows_use_saved_tableau_evidence")
     need(timeout > 0 and threading.current_thread() is threading.main_thread(), "source_deadline_main_thread_required")
     need(signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0), "existing_deadline_context_unsupported")
     previous = signal.getsignal(signal.SIGALRM)
@@ -186,7 +186,7 @@ def load_latest(root, request):
     previous = None
     for index, path in enumerate(files, 1):
         need(path.name == f"capture-{index:06d}.json", "capture_journal_sequence")
-        value = F.decode(F.no_links(path).read_bytes())
+        value = F.decode(F.passive_files().read_file(path, F.MAX_JSON))
         need(value.get("content_hash") == sha({k: v for k, v in value.items() if k != "content_hash"})
              and value.get("previous_content_hash") == previous and value.get("journal_revision") == index, "capture_journal_changed")
         previous = value["content_hash"]
@@ -300,6 +300,7 @@ class Pending(Exception):
 def capture_rest(value, *, directory, session_token, transport=None, resume=False,
                  allow_source_read=False, allow_source_query=False, now=None):
     """One explicit source invocation. No retries in a request; resume is bounded."""
+    need(sys.platform != "win32", "windows_use_saved_tableau_evidence")
     request = validate_request(value)
     need(allow_source_read is True and allow_source_query is True, "source_authorization_flags_required")
     need(type(session_token) is str and 0 < len(session_token) <= 8192 and session_token.isascii()
@@ -308,8 +309,7 @@ def capture_rest(value, *, directory, session_token, transport=None, resume=Fals
     transport = transport or default_transport
     instant = now() if now else utcnow()
     clock_start, invocation_requests = time.monotonic(), 0
-    with os.fdopen(os.open(root / ".capture.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "a+") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with F.passive_files().capture_lock(root):
         if resume:
             state, path = load_latest(root, request)
             if state["status"] in ("complete", "blocked"):
@@ -664,12 +664,12 @@ def enrich_dma(capture_path, *, checkout, executable, expected_reader_sha256, pr
     inputs. Revision is retained as a declaration; the actual reader bytes are
     rechecked. Only a new private directory containing our pinned TWB is parsed.
     """
+    need(sys.platform != "win32", "windows_use_saved_tableau_evidence")
     path = F.no_links(capture_path)
     root = F.private_directory(path.parent)
     supplied = F.decode(path.read_bytes())
     request = validate_request(supplied["request"])
-    with os.fdopen(os.open(root / ".capture.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "a+") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with F.passive_files().capture_lock(root):
         state, latest = load_latest(root, request)
         need(path == latest, "latest_capture_required_for_enrichment")
         need("definition" in state["source"] and "semantic_inventory" not in state["source"], "one_definition_enrichment_required")
@@ -734,6 +734,9 @@ def main(argv=None):
     enrich.add_argument("--dma-reader-sha256", required=True)
     enrich.add_argument("--dma-revision", required=True)
     args = parser.parse_args(argv)
+    if args.command in ("capture", "enrich-dma") and sys.platform == "win32":
+        print("Use saved evidence on Windows. This live capture or external operation is unavailable.", file=sys.stderr)
+        return 1
     try:
         if args.command == "enrich-dma":
             result = enrich_dma(args.capture, checkout=args.dma_checkout, executable=args.dma_python,
@@ -742,7 +745,7 @@ def main(argv=None):
             return 0
         request_path = F.no_links(args.request)
         need(request_path.stat().st_size <= F.MAX_XML, "request_size_limit")
-        request = F.decode(request_path.read_bytes())
+        request = F.decode(F.passive_files().read_file(request_path, F.MAX_XML))
         if args.command == "capture":
             need(args.session_token_stdin, "session_token_stdin_required")
             token = sys.stdin.buffer.readline(8194)
@@ -753,7 +756,7 @@ def main(argv=None):
         else:
             response_path = F.no_links(args.response)
             need(response_path.stat().st_size <= F.MAX_JSON, "mcp_intake_size")
-            result = import_mcp(request, F.decode(response_path.read_bytes()), directory=args.directory,
+            result = import_mcp(request, F.decode(F.passive_files().read_file(response_path, F.MAX_JSON)), directory=args.directory,
                                 transfer_directory=args.transfer_directory, allow_source_read=args.allow_source_read)
         print(encoded({"status": result["status"], "output": result["output"]}).decode())
         return 0

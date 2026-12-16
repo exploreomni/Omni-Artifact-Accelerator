@@ -9,10 +9,8 @@ import argparse
 import copy
 import importlib.util
 import json
-import os
 from pathlib import Path
 import re
-import stat
 import sys
 
 BASE = Path(__file__).resolve().parents[2]
@@ -58,12 +56,7 @@ def screening(value):
 
 
 def raw_file(root, path):
-    file = P.relative_file(root, path)
-    descriptor = os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(descriptor, 'rb') as stream:
-        meta = os.fstat(stream.fileno())
-        need(stat.S_ISREG(meta.st_mode) and 0 < meta.st_size <= P.MAX_BYTES, 'evidence_file_bound')
-        raw = stream.read(P.MAX_BYTES + 1)
+    raw = P.read_bytes(P.relative_file(root, path), P.MAX_BYTES)
     need(0 < len(raw) <= P.MAX_BYTES, 'evidence_byte_bound')
     return raw
 
@@ -103,6 +96,8 @@ def unseal(value, kind):
 
 def write(root, path, value):
     D.relative(path)
+    # On Windows a rooted name can discard the project prefix without a drive.
+    need(not Path(path).anchor, 'relative_output_required')
     P.write_json(root / path, value)
     return value
 
