@@ -52,7 +52,7 @@ class SigmaOperations:
     Budget reservations survive timeouts/restarts. Unknown export outcomes remain
     in the source journal and must not be restarted in another output directory.
     """
-    def __init__(self, project, configuration, *, allow_read=False, allow_query=False, runner=None):
+    def __init__(self, project, configuration, *, allow_read=False, allow_query=False, runner=None, api_profile=None):
         need(allow_read is True, "source_read_grant_required")
         self.root, _ = ap.load_project(project)
         self.configuration = {"path": configuration,
@@ -61,6 +61,7 @@ class SigmaOperations:
         c = self.config
         need(c.get("schema_version") == "oaa-sigma-host.v1", "configuration_contract")
         self.allow_query = allow_query
+        self.api_profile = api_profile
         self.runner = runner or (process.runner(c['runtime']) if os.name == 'nt' else process.run)
         self.runtime = c.get("runtime", {})
         need(type(self.runtime.get("closure")) is list and 0 < len(self.runtime["closure"]) <= 10000,
@@ -155,6 +156,16 @@ class SigmaOperations:
             state = ap.read_json(ledger)[0] if ledger.exists() else {"invocations": 0, "reserved_requests": 0}
             need(state["invocations"] < self.config["max_invocations"] and
                  state["reserved_requests"] + value["max_requests"] <= self.config["max_total_requests"], "budget_exhausted")
+            # A missing local secret starts no process and spends no invocation.
+            source = (ap.routing_helper("api_setup").credentials("sigma", self.api_profile, value["api_base_url"])
+                      if self.api_profile is not None else os.environ)
+            selected = {}
+            for name in ("SIGMA_CLIENT_ID", "SIGMA_CLIENT_SECRET"):
+                token = source.get(name, "")
+                need(0 < len(token) <= 8192 and not any(c.isspace() for c in token)
+                     and token.casefold() not in ("replace_locally", "changeme", "placeholder", "replace_me", "your_token"),
+                     "source_credentials_required")
+                selected[name] = token
             state["invocations"] += 1
             state["reserved_requests"] += value["max_requests"]
             ap.write_json(ledger, state, replace=ledger.exists())
@@ -169,11 +180,7 @@ class SigmaOperations:
                 need(actual == self.expected_capabilities, "capabilities_changed")
                 self.check_runtime()
                 pin(self.root, entry["request"])
-                env = dict(env)
-                for name in ("SIGMA_CLIENT_ID", "SIGMA_CLIENT_SECRET"):
-                    token = os.environ.get(name, "")
-                    need(0 < len(token) <= 8192 and not any(c.isspace() for c in token), "source_credentials_required")
-                    env[name] = token
+                env = {**env, **selected}
                 command = argv + ["source-operation", "--request", str(request_path),
                                   "--directory", str(destination), "--allow-source-read"]
                 if self.allow_query:

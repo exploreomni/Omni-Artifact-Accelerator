@@ -35,6 +35,33 @@ def example(native):
 
 
 class RunnerTests(unittest.TestCase):
+    def test_paired_setup_counts_and_private_file_platform_gate(self):
+        for repo in ('dma', 'oaa'):
+            for native in (False, True):
+                suites = runner.cases(native)
+                self.assertEqual(suites.count((repo, 'test_accelerator_interview', 8)), 1)
+                self.assertEqual(suites.count((repo, 'test_api_setup', 13)), 1)
+                private = [count for package, name, count in suites
+                           if package == repo and name == 'test_windows_private_credentials']
+                self.assertEqual(private, [6] if native else [])
+
+    def test_partial_setup_evidence_never_matches(self):
+        log = 'Ran 6 tests in 0.01s\n\nOK (skipped=4)\n'
+        row = runner.summary('test_windows_private_credentials', 0, log, 6, True)
+        self.assertEqual(row['status'], 'INCOMPLETE')
+        for repo in ('dma', 'oaa'):
+            for native in (False, True):
+                for name in ('test_api_setup', 'test_accelerator_interview'):
+                    mac, windows = example(False), example(True)
+                    target = windows if native else mac
+                    target['suites'][repo + '/' + name]['tests'] -= 1
+                    with self.assertRaises(ValueError):
+                        runner.compare(mac, windows)
+            windows = example(True)
+            windows['suites'][repo + '/test_windows_private_credentials'] = row
+            with self.assertRaises(ValueError):
+                runner.compare(example(False), windows)
+
     def test_install_plan_verify_and_drift_use_the_real_host_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp).resolve()

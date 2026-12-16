@@ -81,6 +81,7 @@ class DomoOperations:
         capabilities(self.expected)
         for key, maximum in (('max_invocations', 200), ('max_total_requests', 20000), ('timeout_seconds', 300)):
             need(type(c[key]) is int and 1 <= c[key] <= maximum, 'finite_budget_required')
+        self.api_profile = None
         self.credentials = c['credential_environment']
         need(type(self.credentials) is dict and set(self.credentials) <= {
             'client_id', 'client_secret', 'bearer_token', 'product_token', 'dataflow_token'}, 'credential_channels')
@@ -183,6 +184,18 @@ class DomoOperations:
             need(not folder.exists(), 'existing_operation_requires_reconcile')
             need(state['invocations'] < self.config['max_invocations'] and state['reserved_requests'] +
                  value['limits']['max_requests'] <= self.config['max_total_requests'], 'budget_exhausted')
+            source = (ap.routing_helper('api_setup').credentials('domo', self.api_profile, value['source']['origin'])
+                      if self.api_profile is not None else os.environ)
+            selected = {}
+            for field, name in self.credentials.items():
+                if field == 'dataflow_token' and not value['scope']['include_dataflows']:
+                    continue
+                key_name = 'DOMO_' + field.upper() if self.api_profile is not None else name
+                token = source.get(key_name, '')
+                need(0 < len(token) <= 8192 and not any(c.isspace() for c in token)
+                     and token.casefold() not in ('replace_locally', 'changeme', 'placeholder', 'replace_me', 'your_token'),
+                     'source_credentials_missing')
+                selected[field] = (name, token)
             state['invocations'] += 1
             state['reserved_requests'] += value['limits']['max_requests']
             ap.write_json(ledger, state, replace=ledger.exists())
@@ -204,11 +217,7 @@ class DomoOperations:
                 source_env = dict(env)
                 command = argv + ['domo-acquire', '--request', str(bridge), '--output', str(folder / 'acquired.json'),
                                   '--trusted-domo-host', contract.origin(value['source']['origin'])]
-                for field, name in self.credentials.items():
-                    if field == 'dataflow_token' and not value['scope']['include_dataflows']:
-                        continue
-                    token = os.environ.get(name, '')
-                    need(0 < len(token) <= 8192 and not any(c.isspace() for c in token), 'source_credentials_missing')
+                for field, (name, token) in selected.items():
                     source_env[name] = token
                     command.extend(['--' + field.replace('_', '-') + '-env', name])
                 if value['scope']['include_dataflows']:

@@ -40,6 +40,8 @@ class ManagedExecutor:
                         "require": ["approved_executable_and_runtime", "private_cwd", "minimal_environment",
                                     "host_held_credential", "no_shell", "no_redirect", "bounded_streams",
                                     "timeout_and_tree_cleanup", "no_install", "no_retry"]}
+        if "api_profile" in scope:
+            self._policy["require"].append("bind_selected_api_profile")
         self.executable_sha256 = self.qualify()
         self._approval = None
 
@@ -54,6 +56,10 @@ class ManagedExecutor:
                 or not re.fullmatch("[a-f0-9]{64}", result["executable_sha256"])
                 or result["executable_sha256"] != getattr(self, "executable_sha256", result["executable_sha256"])):
             raise ProcessError("Managed execution policy or approved executable changed")
+        # Old hosts may acknowledge the policy digest while using their
+        # default account. Require explicit profile support on every check.
+        if "api_profile" in self._policy["scope"] and result.get("api_profile_verified") is not True:
+            raise ProcessError("Managed host must verify the selected Omni API profile and origin")
         return result["executable_sha256"]
 
     def authorize(self, binding):

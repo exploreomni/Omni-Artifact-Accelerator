@@ -10,7 +10,7 @@ is automatic. Source and target credentials, query authorization and publication
 remain separate.
 
 The [compatibility registry](sigma-compatibility.json) distinguishes the legacy
-Sigma revision, the unreleased source-operation extension and passive OAA evidence.
+Sigma revision, the source-published extension requiring runtime verification and host qualification, and passive OAA evidence.
 The earlier base SHA does not contain that extension. Capture supports page PNG
 and element PNG/JSON with optional associated model under the v2 request. Original
 configuration, independent inventory, behavior, state and results stay separate.

@@ -23,16 +23,18 @@ python3 -I -S -B tests/accelerator_parity.py --rehearsal
 python3 -I -S -B tests/accelerator_parity.py --compare "$MAC_JSON" "$WINDOWS_JSON"
 ```
 
-A match requires a complete Mac rehearsal, a Windows pass from PowerShell, clean matching Git revisions, identical reviewed skill digests, the expected suites and test counts, and all nine native NTFS cases. Both platforms verify the same synthetic expectations. A match checks report consistency. Authenticate the reports separately through the controlled runner. It cannot establish production readiness, performance parity, live permissions or which skills an assistant actually loaded.
+A match requires a complete Mac rehearsal, a Windows pass from PowerShell, clean matching Git revisions, identical reviewed skill digests and the exact suites and counts in `tests/accelerator_parity.py`. Windows must pass the original nine NTFS cases and the private-file suite in both checkouts with no skips. The Mac rehearsal omits the two native private-file suites and expects nine skips in the original NTFS suite. A match checks report consistency. Authenticate the reports separately through the controlled runner. It cannot establish production readiness, performance parity, live permissions or which skills an assistant actually loaded.
 
 ## What to review
 
 | Case | Expected observation |
 | --- | --- |
 | Entry and recovery | Both entry points agree. A tour uses no tenant. A mixed pair stops joint work. Single-package new builds remain independent. Install preview preserves local customizations. |
-| Windows files | Check private ACLs, two-process locking, interrupted writes, identity, links, aliases, separate-process resume and short names. DMA runs native guided recovery and delivery. The Mac rehearsal uses a delivery test double and expects exactly nine Windows-only skips. |
+| Migration interview | Both checkouts run eight cases each. Verify the source, destination and account choices agree. A scope change prompts a fresh confirmation. A missing operation offers an optional API route and leaves working connections intact. |
+| Local API profiles | Both checkouts run 13 cases each using synthetic values and a simulated editor. Two paired CLI checks verify profile reuse and consent when adding API access for one operation. Check first creation, preservation on retry, secure file replacement, origin matching, redacted errors and refusal of remote prompts. No credentials, editor launch or network call are needed. |
+| Windows files | Each checkout runs six private-file checks on Windows. An owner-only editor replacement succeeds. Extra grants, hard links, alternate streams, junctions and an unprotected parent fail. The original suite checks two-process locking, interrupted writes, identity, aliases, separate-process resume and short names. DMA runs native guided recovery and delivery. The Mac rehearsal uses a delivery test double. |
 | Workbook | Of ten synthetic assets, two confirmed Migrate rows enter in priority order. Duplicate source IDs remain distinct by type. Both handoff directions preserve the decision. An edited workbook requires review. Excel desktop itself is outside this test. |
-| Read-only Looker pilot | The original 82 checks cover OAA audit, DMA review, OAA recap, missing captures, changed audience and file protections. All 82 must run on Windows. |
+| Read-only Looker pilot | The 83 checks cover impact-scoped regression, OAA audit, DMA review, OAA recap, missing captures, changed audience and file protections. All 83 must run on Windows. |
 | Saved BI inputs | Each supported translator format runs on synthetic retained inputs. Check projection identity, attachment bounds, explicit parser gaps and blocked live capture. |
 | Local preparation | A new and migrated App match the pinned request. Report preparation remains Beta. Dashboard verification rejects changed queries, absent receipts and stale baselines without starting a CLI. |
 | Delivery | Verify the archive and extracted files. Retry a failed transfer from the local package without re-reading the source. A competing destination must survive unchanged. |

@@ -161,6 +161,26 @@ class NativeTests(unittest.TestCase):
         self.assertEqual(result["status"], "submitted")
         return result["export_id"]
 
+    def test_selected_omni_profile_rechecks_origin_and_never_falls_back(self):
+        home = self.root.parent
+        (home / 'Library/Application Support').mkdir(mode=0o700, parents=True)
+        with patch.dict(os.environ, {'HOME': str(home), 'LOCALAPPDATA': str(home)}):
+            private = native.WORKFLOW.ap.routing_helper('api_setup')
+            with patch.object(private, '_local'):
+                private.prepare('omni', 'retail', self.target.base_url)
+            selected = native.NativeAdapter(self.root, self.target, runner=self.fake.runner, http=self.fake.http,
+                                            api_profile='retail')
+            path = private._directory() / 'omni-retail.env'
+            with self.assertRaises(native.NativeError):
+                selected._token()
+            template = path.read_bytes()
+            path.write_bytes(template.replace(b'TOKEN=', b'TOKEN=test-fixture'))
+            self.assertEqual(selected._token(), 'test-fixture')
+            self.assertEqual(self.adapter._token(), 'test-placeholder-only')
+            path.write_bytes(template.replace(b'tenant.', b'other.').replace(b'TOKEN=', b'TOKEN=test-fixture'))
+            with self.assertRaises(native.NativeError):
+                selected._token()
+
     def test_legacy_sigma_semantic_yaml_pin_stays_supported(self):
         (self.root / "semantic.yaml").write_text("topic: orders\nfields: [orders.revenue]\n")
         result = self.adapter.prepare("payload.json", ["requirements.json"], "semantic.yaml", "ownership.json", "review-1")

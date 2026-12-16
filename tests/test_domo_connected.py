@@ -297,7 +297,10 @@ class ConnectedDomo(unittest.TestCase):
         def fail(*args, **kwargs):
             raise TimeoutError('fixture')
         host.runner = fail
-        with self.assertRaises(TimeoutError):
+        with patch.dict(os.environ, {'DOMO_PRODUCT_TOKEN': ''}), self.assertRaisesRegex(ValueError, 'source_credentials_missing'):
+            host.run(req['request_id'])
+        self.assertFalse(list((self.root / 'evidence/domo-host').glob('*.json')))
+        with patch.dict(os.environ, {'DOMO_PRODUCT_TOKEN': 'fixture'}), self.assertRaises(TimeoutError):
             host.run(req['request_id'])
         again = H.DomoOperations(self.root, 'inputs/host.json', allow_read=True, runner=fail)
         with self.assertRaisesRegex(ValueError, 'existing_operation_requires_reconcile'):

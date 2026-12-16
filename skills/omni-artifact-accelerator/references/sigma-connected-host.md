@@ -2,7 +2,7 @@
 
 The specialist and local tools prepare work without installing or importing the
 Sigma runtime. Actual source operations require a separately reviewed runtime and
-a host that can keep source secrets outside agent-authored files. The new source
+a host that keeps secrets out of agent context and generated artifacts. The source
 extension is versioned separately from SigmaMigrationAgent's base version. See
 [compatibility registry](sigma-compatibility.json); a recognized contract is not a
 released binary or an activation approval.
@@ -84,8 +84,12 @@ host owns those boundaries. Local stdio is not a remote multi-tenant service.
 
 ## 3. Activate only the selected source operations
 
-After runtime approval, the local host supplies `SIGMA_CLIENT_ID` and
-`SIGMA_CLIENT_SECRET` through its secret mechanism and starts:
+After runtime approval, offer [guided API setup](api-setup.md). The user can
+enter `SIGMA_CLIENT_ID` and `SIGMA_CLIENT_SECRET` in a private profile and
+the host adds `--source-api-profile sigma=retail` with the chosen nickname
+to the command below. An approved host secret store can supply those same
+variables directly without the profile flag. Run the configured check once
+after a correction. Preserve the existing operation journal and grants.
 
 ```sh
 python3 -I -S -B scripts/visual_mcp.py --project /private/run \

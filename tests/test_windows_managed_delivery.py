@@ -123,6 +123,22 @@ class NamedDraft(unittest.TestCase):
         os.environ.pop("OAA_TEST_TOKEN", None)
 
     def test_dashboard_rechecks_host_approval_live_edits_and_named_draft_readback(self):
+        # A legacy managed host must never silently substitute its default token.
+        scoped = Host()
+        with self.assertRaisesRegex(n.NativeError, 'verify the selected'):
+            n.NativeAdapter(self.root, self.target, managed_host=scoped, api_profile='retail')
+        qualify = scoped.qualify_execution
+        def selected(policy):
+            self.assertEqual(policy['scope']['api_profile'], {
+                'origin': self.target.base_url, 'profile': 'retail', 'provider': 'omni'})
+            self.assertIn('bind_selected_api_profile', policy['require'])
+            return dict(qualify(policy), api_profile_verified=True)
+        with patch.object(scoped, 'qualify_execution', side_effect=selected):
+            managed = n.NativeAdapter(self.root, self.target, managed_host=scoped, api_profile='retail')
+            managed._managed.run(['--version'])
+        with self.assertRaisesRegex(process.ProcessError, 'verify the selected'):
+            managed._managed.run(['--version'])
+        self.assertEqual(len(scoped.calls), 1)
         self.write("target.json", asdict(self.target))
         with contextlib.redirect_stdout(io.StringIO()) as capture, patch.object(process, "command",
                 side_effect=AssertionError("A managed route cannot probe local credentials or tools")):

@@ -1188,7 +1188,7 @@ def routing_helper(name='task_routing'):
                   'execution_runtime', 'execution_qualification', 'assembly_provenance', 'analytical_evidence',
                   'execution_contracts', 'execution_observability', 'execution_preparation', 'selective_reads',
                   'experience_intent', 'experience_review', 'engagement_bootstrap', 'dma_topics', 'semantic_lane',
-                  'migration_workbook', 'host_entry', 'migration_fidelity', 'domo_workflow', 'native_data_consumers', 'windows_files', 'workspace_setup', 'omni_cli_setup'}, 'unknown routing helper')
+                  'migration_workbook', 'host_entry', 'migration_fidelity', 'domo_workflow', 'native_data_consumers', 'windows_files', 'workspace_setup', 'omni_cli_setup', 'api_setup'}, 'unknown routing helper')
     # Fixed first-party module only. The host verifier never comes from a request,
     # file path or environment variable. Share its scope across helper imports.
     # The existing DMA module is per caller. Share only the stage provider and

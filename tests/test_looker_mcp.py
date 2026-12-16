@@ -118,6 +118,36 @@ raise SystemExit(p.C.main(sys.argv[2:]))
             command.capture(False)
         self.assertFalse(self.calls)
 
+    def test_private_profile_tracks_the_pinned_origin_and_only_one_batch(self):
+        origin = 'https://retail.example.invalid'
+        (self.root / 'inputs/request.json').write_text(json.dumps({'capture_id': 'one', 'source_instance': origin}))
+        self.write('inputs/batch.json', {'kind': 'analyst_looker_capture_batch', 'schema_version': 1,
+            'max_total_requests': 40, 'max_invocations': 1, 'captures': [
+                {'capture_id': 'one', 'request': 'inputs/request.json', 'directory': 'inputs/capture'}]})
+        batch = m.LookerBatch(self.root, sys.executable, 'inputs/batch.json', self.runner, token_env='LOOKER_RETAIL')
+        with self.assertRaisesRegex(ValueError, 'select_one_configured_source_profile'):
+            m._select_profile('sigma=retail', {'looker': batch})
+        m._select_profile('looker=retail', {'looker': batch})
+        base = self.root.parent
+        (base / 'Library/Application Support').mkdir(mode=0o700, parents=True)
+        with patch.dict(os.environ, {'HOME': str(base), 'LOCALAPPDATA': str(base), 'LOOKER_RETAIL': 'ambient'}):
+            helper = m.workflow.ap.routing_helper('api_setup')
+            with patch.object(helper, '_local'):
+                helper.prepare('looker', 'retail', origin)
+            path = helper._directory() / 'looker-retail.env'
+            saved = path.read_bytes().replace(b'TOKEN=', b'TOKEN=private-fixture')
+            path.write_bytes(saved.replace(b'retail.', b'wrong.'))
+            with self.assertRaisesRegex(ValueError, 'origin_mismatch'):
+                batch.capture(False, 'one')
+            self.assertFalse(self.calls)
+            self.assertFalse(list((self.root / 'evidence').glob('looker-batch-*.json')))
+            path.write_bytes(saved)
+            batch.capture(False, 'one')
+            self.assertEqual(self.calls[0][1]['input'], b'private-fixture')
+            self.assertNotIn('private-fixture', repr(self.calls[0][1]['env']))
+            self.assertEqual(os.environ['LOOKER_RETAIL'], 'ambient')
+            self.assertFalse(hasattr(self.command(), 'api_profile'))
+
     def test_batch_reserves_budget_before_interrupted_execution(self):
         (self.root / 'inputs/request.json').write_text(json.dumps({'capture_id': 'one'}))
         self.write('inputs/batch.json', {'kind': 'analyst_looker_capture_batch', 'schema_version': 1,

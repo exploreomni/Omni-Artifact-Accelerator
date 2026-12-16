@@ -472,8 +472,8 @@ class AppEvidence(n.DashboardEvidence):
                 observed["identity"] == candidate["before"]["identity"])
 
 class AppNativeAdapter(AppEvidence, n.NativeAdapter):
-    def __init__(self, workspace, target, runner=None, http=None, *, managed_host=None):
-        super().__init__(workspace, target, runner=runner, http=http, managed_host=managed_host)
+    def __init__(self, workspace, target, runner=None, http=None, *, managed_host=None, api_profile=None):
+        super().__init__(workspace, target, runner=runner, http=http, managed_host=managed_host, api_profile=api_profile)
 
     def capabilities(self):
         base = super().capabilities()
@@ -855,6 +855,7 @@ def build_return(root, project, scope_relative, spec_path, migration):
 def main(argv=None, *, managed_host=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workspace", required=True)
+    parser.add_argument("--omni-api-profile", help="Explicit private Omni profile")
     parser.add_argument("--target", required=True)
     sub = parser.add_subparsers(dest="command", required=True)
     for name in ("capabilities", "inspect", "inspect-initial"):
@@ -876,7 +877,7 @@ def main(argv=None, *, managed_host=None):
         n.require_native_adapter()
     root = w.ap.no_links(args.workspace) if sys.platform == "win32" else Path(args.workspace).resolve(strict=True)
     target = w.load(root, args.target)
-    adapter = AppNativeAdapter(root, n.TargetConfig(**target), managed_host=managed_host)
+    adapter = AppNativeAdapter(root, n.TargetConfig(**target), managed_host=managed_host, api_profile=args.omni_api_profile)
     if args.command in ("baseline-capture", "baseline-capture-initial"):
         method = adapter.capture_initial_baseline if args.command.endswith("-initial") else adapter.capture_baseline
         result = method(args.spec, args.output)

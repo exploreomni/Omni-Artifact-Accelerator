@@ -772,7 +772,8 @@ class DashboardEvidence:
 
 
 class NativeAdapter(DashboardEvidence):
-    def __init__(self, workdir, target: TargetConfig, runner=None, http=None, *, managed_host=None):
+    def __init__(self, workdir, target: TargetConfig, runner=None, http=None, *, managed_host=None, api_profile=None):
+        self._api_profile = api_profile
         self._managed = None
         if managed_host is None:
             self._transport = require_native_adapter()
@@ -781,8 +782,11 @@ class NativeAdapter(DashboardEvidence):
                 raise NativeError("A managed adapter cannot mix transports")
             self._transport = _cli_process()
             try:
-                self._managed = self._transport.ManagedExecutor(managed_host, "omni", {
-                    "operation": "named_draft", "surface": self.surface, "target": asdict(target)})
+                scope = {"operation": "named_draft", "surface": self.surface, "target": asdict(target)}
+                if api_profile is not None:
+                    scope["api_profile"] = WORKFLOW.ap.routing_helper("api_setup").profile_reference(
+                        "omni", api_profile, target.base_url)
+                self._managed = self._transport.ManagedExecutor(managed_host, "omni", scope)
             except self._transport.ProcessError as exc:
                 raise NativeError(str(exc)) from None
         if os.name == "nt":
@@ -917,6 +921,12 @@ class NativeAdapter(DashboardEvidence):
             os.close(dfd)
 
     def _token(self):
+        if self._api_profile is not None:
+            try:
+                return WORKFLOW.ap.routing_helper("api_setup").credentials(
+                    "omni", self._api_profile, self.target.base_url)["OMNI_API_TOKEN"]
+            except ValueError:
+                raise NativeError("Check the selected private Omni profile and target origin") from None
         token = os.environ.get(self.target.token_env)
         if not token or "\n" in token or "\r" in token:
             raise NativeError("Configured token environment variable is missing or invalid")
@@ -1677,6 +1687,7 @@ def _validate_png(raw):
 def main(argv=None, *, managed_host=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workspace", required=True)
+    parser.add_argument("--omni-api-profile", help="Explicit private Omni profile")
     parser.add_argument("--target", required=True, help="Target configuration JSON, workspace-relative")
     sub = parser.add_subparsers(dest="command", required=True)
     for name in ("capabilities", "inspect"):
@@ -1733,7 +1744,7 @@ def main(argv=None, *, managed_host=None):
             result = _store_visual(root,args.output,payload,record)
             print(json.dumps(result,indent=2))
             return 0
-        adapter = NativeAdapter(root, target, managed_host=managed_host)
+        adapter = NativeAdapter(root, target, managed_host=managed_host, api_profile=args.omni_api_profile)
         if args.command == "chart-inventory":
             result = adapter.chart_inventory(args.folder,args.output,args.field_types)
         elif args.command == "baseline-capture":

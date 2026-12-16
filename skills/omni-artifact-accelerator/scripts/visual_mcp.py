@@ -342,6 +342,52 @@ def validate_args(definition, arguments):
                 type(v) is str and 0 < len(v) <= 2048 for v in value), "host.string_list_required")
 
 
+def _select_profile(selection, commands):
+    """Startup only. An MCP caller cannot choose a local credential or another origin."""
+    if selection is None:
+        return
+    provider, sep, profile = selection.partition('=')
+    command = commands.get(provider)
+    workflow.need(sep and re.fullmatch('[a-z][a-z0-9_-]{0,47}', profile) and command is not None,
+                  'host.select_one_configured_source_profile')
+    if isinstance(command, CaptureBatch):
+        for child in command.commands.values():
+            child.api_profile = profile
+    else:
+        command.api_profile = profile
+
+
+def _source_values(command, provider):
+    profile = getattr(command, 'api_profile', None)
+    if profile is None:
+        return os.environ
+    helper = workflow.ap.routing_helper('api_setup')
+    if provider in helper.FIXED:
+        origin = helper.FIXED[provider]
+    elif provider in ('looker', 'tableau', 'hex'):
+        key = {'looker': 'source_instance', 'tableau': 'origin', 'hex': 'source_origin'}[provider]
+        path = workflow.check_pin(command.root, command.request)
+        request, raw = workflow.ap.read_json(path)
+        workflow.need(workflow.ap.digest(raw) == command.request['sha256'], 'host.capture_request_changed')
+        origin = request.get(key)
+    elif provider in ('microstrategy', 'thoughtspot', 'qlik'):
+        origin = command.config['identity']['source_origin']
+    else:
+        origin = command.config['source_origin']
+    values = helper.credentials(provider, profile, origin)
+    # The profile schema stays fixed even if the approved host names a
+    # different connector-specific environment variable at startup.
+    if provider == 'powerbi':
+        names = {'POWERBI_ACCESS_TOKEN': command.powerbi_token_env,
+                 'FABRIC_ACCESS_TOKEN': command.fabric_token_env}
+    elif provider == 'microstrategy':
+        names = {'MICROSTRATEGY_AUTH_TOKEN': command.token_env,
+                 'MICROSTRATEGY_COOKIES': command.cookie_env}
+    else:
+        names = {helper.KEYS[provider][0]: command.token_env}
+    return {names[key]: value for key, value in values.items()}
+
+
 class SigmaCommand:
     """Only the source operation selected by the local operator; never a raw shell."""
     def __init__(self, project, executable, request, directory, runner=None):
@@ -423,7 +469,7 @@ class TableauCommand(SigmaCommand):
         for path, digest in self.runtime_pins.items():
             workflow.ap.no_links(path)
             workflow.need(workflow.ap.digest(path.read_bytes()) == digest, "host.capture_runtime_changed")
-        token = os.environ.get(self.token_env)
+        token = _source_values(self, "tableau").get(self.token_env)
         workflow.need(type(token) is str and 0 < len(token) <= 8192 and not any(c.isspace() for c in token),
                       "host.tableau_session_required")
         args = [self.executable, str(self.script), "capture", "--request", str(request),
@@ -474,8 +520,9 @@ class PowerBICommand(SigmaCommand):
             workflow.ap.no_links(path)
             workflow.need(workflow.ap.digest(path.read_bytes()) == digest, "host.capture_runtime_changed")
         tokens = {}
+        source = _source_values(self, "powerbi")
         for key, variable in (("fabric_token", self.fabric_token_env), ("powerbi_token", self.powerbi_token_env)):
-            value = os.environ.get(variable)
+            value = source.get(variable)
             if value is not None:
                 workflow.need(0 < len(value) <= 16384 and not any(c.isspace() for c in value),
                               "host.powerbi_token_invalid")
@@ -533,7 +580,7 @@ class LookerCommand(SigmaCommand):
         for path, digest in self.runtime_pins.items():
             workflow.ap.no_links(path)
             workflow.need(workflow.ap.digest(path.read_bytes()) == digest, "host.capture_runtime_changed")
-        token = os.environ.get(self.token_env)
+        token = _source_values(self, "looker").get(self.token_env)
         workflow.need(type(token) is str and 0 < len(token) <= 16384 and not any(c.isspace() for c in token),
                       "host.looker_token_required")
         args = [self.executable, str(self.script), "capture", "--request", str(request),
@@ -590,7 +637,7 @@ class HexCommand(SigmaCommand):
         for path, digest in self.runtime_pins.items():
             workflow.ap.no_links(path)
             workflow.need(workflow.ap.digest(path.read_bytes()) == digest, "host.capture_runtime_changed")
-        token = os.environ.get(self.token_env)
+        token = _source_values(self, "hex").get(self.token_env)
         workflow.need(type(token) is str and 0 < len(token) <= 16384 and not any(c.isspace() for c in token),
                       "host.hex_token_required")
         args = [self.executable, str(self.script), "capture", "--request", str(request),
@@ -655,6 +702,9 @@ class CaptureBatch:
     def capture(self, resume, capture_id):
         workflow.check_pin(self.root, self.specification)
         workflow.need(capture_id in self.commands, "host.capture_outside_batch")
+        command = self.commands[capture_id]
+        if getattr(command, 'api_profile', None) is not None:
+            _source_values(command, self.journal_prefix)  # Check before reserving the finite batch budget.
         journal = "evidence/" + self.journal_prefix + "-batch-" + self.specification["sha256"] + ".json"
         lock = workflow.ap.no_links(self.root / (journal + ".lock"))
         with workflow.ap.local_file_lock(lock, single_link=True):
@@ -856,10 +906,11 @@ class MicrostrategyCommand:
         expected = self.module.fingerprint(self.config, spec)
         workflow.need(operation == spec['scope'] and self.grants.get(operation) is True and fingerprint == expected,
                       'host.microstrategy_operation_scope')
-        token = os.environ.get(self.token_env, '')
+        source = _source_values(self, 'microstrategy')
+        token = source.get(self.token_env, '')
         workflow.need(0 < len(token) <= 8192 and all(32 < ord(c) < 127 for c in token),
                       "host.source_credential_unavailable")
-        cookies = os.environ.get(self.cookie_env, '')
+        cookies = source.get(self.cookie_env, '')
         workflow.need(0 < len(cookies) <= 16384 and all(32 <= ord(c) < 127 for c in cookies)
                       and all(re.fullmatch(r'[A-Za-z0-9_.-]+=[^;\r\n]+', part.strip()) for part in cookies.split(';')),
                       'host.source_cookies_unavailable')
@@ -930,7 +981,7 @@ class QlikCommand:
                     'body_sha256': self.module.sha(spec['body'])}
         workflow.need(operation == spec['scope'] == 'render' and fingerprint == expected,
                       'host.qlik_operation_scope')
-        token = os.environ.get(self.token_env, '')
+        token = _source_values(self, 'qlik').get(self.token_env, '')
         workflow.need(0 < len(token) <= 8192 and all(32 < ord(c) < 127 for c in token),
                       "host.source_credential_unavailable")
         return {'Authorization': 'Bearer ' + token}
@@ -999,7 +1050,7 @@ class ThoughtspotCommand:
                       fingerprint['request_sha256'] == self.request_hash, "host.thoughtspot_scope_changed")
         workflow.need((operation, fingerprint['method'], fingerprint['url'], fingerprint['body_sha256'])
                       in self.requests, "host.thoughtspot_operation_scope")
-        token = os.environ.get(self.token_env, '')
+        token = _source_values(self, 'thoughtspot').get(self.token_env, '')
         workflow.need(0 < len(token) <= 8192 and all(32 < ord(c) < 127 for c in token),
                       "host.source_credential_unavailable")
         return {'Authorization': 'Bearer ' + token}
@@ -1056,7 +1107,7 @@ class WebfocusCommand:
         workflow.need(operation in {'get', 'getContent', 'properties'} and
                       fingerprint['method'] == 'GET' and fingerprint['body_sha256'] is None and
                       (operation, fingerprint['url']) in self.read_requests, "host.webfocus_read_scope")
-        token = os.environ.get(self.token_env, '')
+        token = _source_values(self, 'webfocus').get(self.token_env, '')
         workflow.need(0 < len(token) <= 4096 and all(32 <= ord(c) < 127 for c in token),
                       "host.source_credential_unavailable")
         return {self.config['api_contract']['auth_header']: token}
@@ -1116,7 +1167,7 @@ class MetabaseCommand:
                           "host.metabase_query_scope")
         else:
             raise ValueError('host.metabase_operation_rejected')
-        token = os.environ.get(self.token_env, '')
+        token = _source_values(self, 'metabase').get(self.token_env, '')
         workflow.need(0 < len(token) <= 4096 and not any(ord(c) < 32 for c in token), "host.source_credential_unavailable")
         return token
 
@@ -1203,7 +1254,7 @@ class PeriscopeCommand:
             return True
         else:
             raise ValueError("host.periscope_operation_rejected")
-        token = os.environ.get(self.token_env, "")
+        token = _source_values(self, "periscope").get(self.token_env, "")
         workflow.need(0 < len(token) <= 4096 and not any(c in token for c in "\r\n:"), "host.source_credential_unavailable")
         return token
 
@@ -2108,6 +2159,8 @@ def main(argv=None, *, managed_host=None):
                         help='Use execution for a small host-neutral lifecycle surface; legacy preserves existing integrations')
     parser.add_argument('--enable-tool', action='append', help='Exact existing tool name exposed with selected profile; cannot confer native authority')
     parser.add_argument("--target", type=Path)
+    parser.add_argument("--source-api-profile", help="Opt-in private provider=profile for one configured source")
+    parser.add_argument("--omni-api-profile", help="Opt-in private profile for the configured Omni origin")
     parser.add_argument("--allow-candidate")
     parser.add_argument("--authorization-reference")
     parser.add_argument("--app-target", type=Path, help="Separate named App draft target; experimental API contract")
@@ -2192,6 +2245,9 @@ def main(argv=None, *, managed_host=None):
     parser.add_argument("--app-initial-authorization-reference")
     args = parser.parse_args(argv)
     host_args = {}
+    if args.omni_api_profile is not None:
+        workflow.need(args.target or args.app_target, 'host.omni_target_required')
+        host_args['api_profile'] = args.omni_api_profile
     if os.name == 'nt':
         if not (sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode):
             parser.error('Start the local Windows bridge with approved Python -I -S -B.')
@@ -2343,6 +2399,9 @@ def main(argv=None, *, managed_host=None):
     if args.enable_periscope_capture:
         periscope = PeriscopeCommand(args.project, *configured_periscope,
             token_env=args.periscope_token_env, allow_render=args.enable_periscope_render)
+    _select_profile(args.source_api_profile, dict(sigma=sigma_operations, domo=domo_operations,
+        tableau=tableau, looker=looker, powerbi=powerbi, hex=hex_source, metabase=metabase, qlik=qlik,
+        microstrategy=microstrategy, thoughtspot=thoughtspot, webfocus=webfocus, periscope=periscope))
     bridge = Bridge(args.project, native, args.allow_candidate, args.authorization_reference, sigma, tableau,
                     args.allow_export_candidate, args.native_export_request, args.native_export_state,
                     args.export_authorization_reference, powerbi=powerbi, looker=looker, app=app,

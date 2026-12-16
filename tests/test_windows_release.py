@@ -113,12 +113,12 @@ class Release(unittest.TestCase):
         setup = S.inspect_setup(SCRIPTS.parents[1],host='codex')
         setup['release'] = dict(status='match',mismatch=[])
         setup['pair']='compatible_entry'
-        with patch.object(A,'_setup',return_value=setup) as select:
+        with patch.object(A,'_setup',return_value=(setup, None)) as select:
             result = A.start('resume',project_manifest='project-original',release_manifest='rollback')
             self.assertEqual(result['next_action'],'resume_existing')
-            self.assertEqual(select.call_args.args[-1],'project-original')
+            self.assertEqual(select.call_args.kwargs['manifest'],'project-original')
             A.start('migration',release_manifest='rollback')
-            self.assertEqual(select.call_args.args[-1],'rollback')
+            self.assertEqual(select.call_args.kwargs['manifest'],'rollback')
             with self.assertRaises(A.SetupSelectionError):
                 A.start('resume',release_manifest='rollback')
             setup['release']['status']='drift'

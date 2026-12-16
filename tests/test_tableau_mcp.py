@@ -133,8 +133,13 @@ class TableauHostTests(unittest.TestCase):
         bridge = m.Bridge(self.root, tableau=batch)
         definition = next(t for t in bridge.definitions() if t['name'] == 'tableau_capture')
         self.assertEqual(definition['inputSchema']['properties']['capture_id']['enum'], ['one', 'two'])
-        with self.assertRaisesRegex(ValueError, 'outside_batch'):
+        # The MCP schema rejects the ID before dispatch. Direct callers also
+        # need the batch's own scope check, even with no connection configured.
+        with self.assertRaisesRegex(ValueError, 'host[.]enum_rejected'):
             bridge.call('tableau_capture', {'resume': False, 'capture_id': 'unselected'})
+        with self.assertRaisesRegex(ValueError, 'outside_batch'):
+            batch.capture(False, 'unselected')
+        self.assertFalse(self.calls)
         with patch.object(batch.commands['one'], 'capture', side_effect=ValueError('interruption')):
             with self.assertRaises(ValueError):
                 batch.capture(False, 'one')

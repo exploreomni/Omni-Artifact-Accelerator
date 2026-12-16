@@ -176,6 +176,31 @@ class ConnectedSigma(unittest.TestCase):
         self.assertNotIn('PYTHONPATH', env)
         self.assertFalse(Path(env['HOME']).exists())
 
+    def test_private_profile_rechecks_after_save_without_spending_a_request(self):
+        host, _, _, _, calls = self.host()
+        M._select_profile('sigma=retail', {'sigma': host})
+        setup = H.ap.routing_helper('api_setup')
+        injected = {'HOME': str(self.base), 'LOCALAPPDATA': str(self.base),
+                    'SIGMA_CLIENT_ID': 'ignored', 'SIGMA_CLIENT_SECRET': 'ignored',
+                    'OMNI_API_TOKEN': 'ignored'}
+        (self.base / 'Library/Application Support').mkdir(parents=True, mode=0o700)
+        with patch.dict(os.environ, injected), patch.object(setup, '_local'):
+            setup.prepare('sigma', 'retail', self.source['api_base_url'])
+            path = setup._directory() / 'sigma-retail.env'
+            for _ in range(2):
+                with self.assertRaisesRegex(ValueError, 'credentials_incomplete'):
+                    host.run('operation-1')
+            self.assertFalse(calls)
+            evidence = self.root / 'evidence/sigma-host'
+            self.assertFalse(list(evidence.glob('*.json')))
+            path.write_bytes(path.read_bytes().replace(b'ID=', b'ID=test-id').replace(b'SECRET=', b'SECRET=synthetic-secret'))
+            self.assertEqual(host.run('operation-1')['status'], 'source_operation_recorded')
+        self.assertEqual(json.loads(next(evidence.glob('*.json')).read_bytes())['invocations'], 1)
+        self.assertNotIn('SIGMA_CLIENT_SECRET', calls[0][1]['env'])
+        self.assertEqual(calls[1][1]['env']['SIGMA_CLIENT_SECRET'], 'synthetic-secret')
+        self.assertNotIn('OMNI_API_TOKEN', calls[1][1]['env'])
+        self.assertNotIn(b'synthetic-secret', b''.join(p.read_bytes() for p in self.root.rglob('*.json')))
+
     def test_wrong_executable_closure_or_request_pin_rejects(self):
         obj, config, _, _, calls = self.host()
         Path(config['runtime']['closure'][0]['path']).write_text('changed')
@@ -196,9 +221,10 @@ class ConnectedSigma(unittest.TestCase):
         def timeout(*args, **kwargs):
             raise TimeoutError('synthetic timeout')
         obj.runner = timeout
-        for _ in range(2):
-            with self.assertRaises(TimeoutError):
-                obj.run('operation-1', True)
+        with patch.dict(os.environ, {'SIGMA_CLIENT_ID': 'fixture-id', 'SIGMA_CLIENT_SECRET': 'fixture-secret'}):
+            for _ in range(2):
+                with self.assertRaises(TimeoutError):
+                    obj.run('operation-1', True)
         resumed = H.SigmaOperations(self.root, 'inputs/host.json', allow_read=True, runner=timeout)
         with self.assertRaisesRegex(ValueError, 'budget_exhausted'):
             resumed.run('operation-1', True)

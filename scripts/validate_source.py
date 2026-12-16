@@ -26,6 +26,8 @@ CASES = {
     "workspace-setup": "tests/test_workspace_setup.py",
     "accelerator-setup": "tests/test_accelerator_setup.py",
     "accelerator-start": "tests/test_accelerator_start.py",
+    "accelerator-interview": "tests/test_accelerator_interview.py",
+    "api-setup": "tests/test_api_setup.py",
     "omni-cli-setup": "tests/test_omni_cli_setup.py",
     "cursor-entry": "tests/test_cursor_entry.py",
     "work-intent": "tests/test_work_intent.py",

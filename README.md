@@ -15,6 +15,8 @@ If the assistant misses the guide, say “Read AGENTS.md inside either accelerat
 
 [How the shared guide works](skills/omni-artifact-accelerator/references/start-omni.md) · [Mac setup](#mac-setup) · [Windows setup (preview)](docs/windows-setup.md)
 
+For a migration, confirm your source and Omni accounts. If a connection lacks a capability, the assistant can help you [set up API access privately](skills/omni-artifact-accelerator/references/api-setup.md). Keep credentials out of chat.
+
 Already have saved answers or source files on a locked-down Windows machine? Open your existing workspace and use the [no-install recovery prompt](docs/windows-setup.md#retry-an-interrupted-migration-without-installing-software).
 
 ### Mac setup

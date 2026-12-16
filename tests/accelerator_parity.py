@@ -20,24 +20,29 @@ OAA = Path(__file__).resolve().parents[1]
 DMA = OAA.parent / 'Data-Model-Accelerator'
 PY = [sys.executable, '-I', '-S', '-B']
 # Pinned counts catch accidental test loss or discovery changes. The first seven
-# suites cover the original 82 governance checks, including 9 NTFS cases.
+# suites cover the 83 governance checks, including 9 NTFS cases.
 GOVERNANCE = (
     ('oaa', 'test_windows_files', 10),
     ('dma', 'test_windows_handoff_files', 4),
-    ('oaa', 'looker_workbook_journey', 2),
+    ('oaa', 'looker_workbook_journey', 3),
     ('oaa', 'test_looker_workbook_audit', 26),
     ('dma', 'test_looker_workbook_plan', 14),
     ('oaa', 'test_looker_row_limits', 14),
     ('dma', 'test_looker_promotion', 12),
 )
 LOCAL = (
+    ('oaa', 'connection_journey', 2),
     ('oaa', 'test_accelerator_start', 10),
     ('dma', 'test_accelerator_start', 10),
     ('oaa', 'test_accelerator_setup', 11),
     ('dma', 'test_accelerator_setup', 11),
+    ('oaa', 'test_accelerator_interview', 8),
+    ('dma', 'test_accelerator_interview', 8),
+    ('oaa', 'test_api_setup', 13),
+    ('dma', 'test_api_setup', 13),
     ('dma', 'test_guided_joint_assessment', 6),
     ('oaa', 'priority_workbook_journey', 1),
-    ('oaa', 'test_parity_runner', 5),
+    ('oaa', 'test_parity_runner', 7),
     ('oaa', 'test_windows_translation', 8),
     ('oaa', 'test_windows_offline_preparation', 2),
     ('oaa', 'test_windows_dashboard_replay', 2),
@@ -47,11 +52,13 @@ LOCAL = (
     ('dma', 'test_windows_execution', 10),
 )
 NATIVE = (
+    ('oaa', 'test_windows_private_credentials', 6),
+    ('dma', 'test_windows_private_credentials', 6),
     ('oaa', 'native_windows_process', 4),
     ('dma', 'native_windows_guided_smoke', 1),
     ('dma', 'native_windows_delivery_smoke', 9),
 )
-JOURNEYS = ('looker_workbook_journey', 'priority_workbook_journey')
+JOURNEYS = ('looker_workbook_journey', 'priority_workbook_journey', 'connection_journey')
 
 
 def isolated_environment(work):
@@ -133,7 +140,8 @@ def entry(roots, env, work):
         if executor is not None and image != executor:
             raise ValueError('different Windows executors')
         executor = image
-        for intent, action in [('migration', 'assess_together'), ('refactor', 'assess_together'),
+        for intent, action in [('migration', 'assess_together'), ('pre-migration-refactor', 'assess_together'),
+                               ('refactor', 'assess_together'),
                                ('net-new', 'existing_workflow'), ('resume', 'resume_existing')]:
             p = subprocess.run(PY + [str(script), '--companion-root', str(peer / 'skills'), '--intent', intent,
                                      '--work-parent', str(work), '--route', 'offline'],

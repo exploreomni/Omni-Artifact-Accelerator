@@ -22,8 +22,9 @@ another person's access, target-write authority or migration acceptance.
 
 Recover the Sigma API region, organization, actual principal, workbook/page IDs,
 selected tag/version/state and requested Omni destination. Use the local intake
-helper to identify missing facts and generate bounded requests. Request credentials
-through the host's secret channel, never chat, source JSON or a committed example.
+helper to identify missing facts and generate bounded requests. Offer [guided API setup](../omni-artifact-accelerator/references/api-setup.md)
+after runtime and capability checks. Accept a host secret channel or help open the
+private local template on request. Keep credentials out of chat and project files.
 After exact runtime review, use startup-selected check, inventory, snapshot and
 capture operations. Discovery can precede workbook selection; workbook capture
 does not require an unrelated data model. Preserve actual model dependencies when
