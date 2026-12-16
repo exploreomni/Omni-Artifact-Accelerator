@@ -91,9 +91,10 @@ def happy_path(promote=False):
     return run(*inputs), inputs[1]['baseline']
 
 
-def pinned(root, n=1, *, promote=False):
+def pinned(root, n=1, *, promote=False, assessment=None):
     """Prepare the same inventory as an isolated CLI engagement."""
-    P.init(root, 'Portfolio', 'migration', 'dashboard', 'none', migration_treatment='preserve', source_platform='looker')
+    P.init(root, 'Portfolio', 'migration', 'dashboard', 'none', migration_treatment='preserve',
+           source_platform='looker', assessment=assessment)
     _, project = P.load_project(root)
     _, spec, pages, documents = fixture(n, promote=promote)
     spec['project_id'] = project['id']
@@ -196,6 +197,27 @@ class AuditTests(unittest.TestCase):
             self.assertEqual(doc['verdicts'], {'querier': 'pass', 'viewer': 'block'})
             edit, = doc['edits']
             self.assertEqual((edit['destination'], edit['controls'], edit['tiles']), ('tile_format', ['id'], ['1']))
+
+    def test_querier_or_unknown_capture_cannot_weaken_a_viewer_requirement(self):
+        for level in ('saved', 'default', 'group'):
+            with self.subTest(level=level):
+                project, spec, pages, docs = fixture(3)
+                if level == 'saved':
+                    project['audience'] = ['Querier', 'Restricted Querier']
+                elif level == 'default':
+                    spec.update(audience='Viewer', audiences={'default': 'Querier'})
+                else:
+                    spec['audiences'] = {'default': 'Viewer'}
+                    for asset in spec['assets']:
+                        asset['audience'] = 'Querier'
+                spec['assets'][1]['audience'] = None
+                docs['doc-1']['layer']['authored'] = {'orders.view': {'dimensions': {'id': {'label': 'Order'}}}}
+                report = run(project, spec, pages, docs)
+                self.assertTrue(all(d['audience'] == 'viewer' and d['audience_conflict']
+                                    for d in report['documents']))
+                self.assertEqual([d['workbook_verdict'] for d in report['documents']], ['block', 'hold', 'hold'])
+                self.assertEqual(report['questions'], [dict(group='default', documents=list(docs),
+                                                            question=A.CONFLICT_QUESTION)])
 
     def test_security_overrides_relationships_and_unknowns_block_even_queriers(self):
         project, spec, pages, docs = fixture()
@@ -457,6 +479,51 @@ class CaptureTests(unittest.TestCase):
             self.assertEqual(report['status'], 'incomplete')
             self.assertIn(reason, {r['reason'] for r in report['gaps']})
             self.assertFalse(report['authorization_granted'])
+
+    def test_report_paths_reject_rooted_windows_forms_and_traversal_before_writing(self):
+        before = self.snapshot()
+        for path in ('/report.json', 'C:report.json', 'C:/report.json', '//server/share/report.json',
+                     r'\\server\share\report.json', r'\report.json', 'evidence/C:/report.json',
+                     'evidence/file:stream', 'evidence/../report.json', '../report.json', 'evidence//report.json',
+                     'evidence/./report.json', r'evidence\report.json', '.stage-gates-report.json'):
+            with self.subTest(path=path), self.assertRaises(A._PilotError):
+                A._write_report(self.root, path, {})
+        self.assertEqual(before, self.snapshot())
+
+    def test_write_limit_includes_encoded_escapes_and_final_newline(self):
+        exact = 'evidence/exact.json'
+        value = {'label': 'é'}
+        value['label'] += 'x' * (8 * 1024 * 1024 - len(P.json_bytes(value)))
+        A._write_report(self.root, exact, value)
+        self.assertEqual((self.root / exact).stat().st_size, 8 * 1024 * 1024)
+        value['label'] += 'x'
+        with self.assertRaisesRegex(A._PilotError, '--output.*8 MiB'):
+            A._write_report(self.root, 'evidence/large.json', value)
+        self.assertFalse((self.root / 'evidence/large.json').exists())
+
+    def test_raw_baseline_and_returned_review_limits_are_checked_before_handoff(self):
+        pin = self.spec['baseline']
+        path = self.root / pin['path']
+        raw = path.read_bytes().ljust(8 * 1024 * 1024, b' ')
+        for suffix in (b'', b' '):
+            P.private_write(path, raw + suffix, replace=True)
+            pin['sha256'] = P.digest(raw + suffix)
+            P.write_json(self.root / 'evidence/captures.json', self.spec, replace=True)
+            result = self.cli('--output', 'evidence/audit' + str(len(suffix)) + '.json')
+            if not suffix:
+                self.assertEqual(result.returncode, 0, result.stderr)
+            else:
+                self.assertEqual(result.returncode, 2)
+                self.assertIn('baseline exceeds the 8 MiB', result.stderr)
+                self.assertFalse((self.root / 'evidence/audit1.json').exists())
+        P.private_write(self.root / 'evidence/large.json', raw + b' ')
+        P.private_write(path, raw, replace=True)
+        pin['sha256'] = P.digest(raw)
+        P.write_json(self.root / 'evidence/captures.json', self.spec, replace=True)
+        result = self.cli('--review', 'evidence/large.json', '--output', 'evidence/recap.json')
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('--review exceeds the 8 MiB', result.stderr)
+        self.assertFalse((self.root / 'evidence/recap.json').exists())
 
 
 if __name__ == '__main__':

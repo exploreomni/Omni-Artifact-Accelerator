@@ -4,7 +4,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 import importlib.util
 import json
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 
 _spec = importlib.util.spec_from_file_location('governance_rebuild', Path(__file__).with_name('dashboard_rebuild.py'))
@@ -20,6 +20,8 @@ JOINS = {'joins', 'relationships', 'join', 'relationship', 'on_sql'}
 FIELDS = {'dimensions', 'measures', 'filters'}
 TIERS = ('must_promote', 'should_promote', 'local', 'unresolved')
 QUESTION = 'Will anyone using these dashboards have Viewer or Restricted Querier access?'
+CONFLICT_QUESTION = 'Audience settings disagree. Confirm the intended audience and reconcile the saved route and captures.'
+HANDOFF_MAX_BYTES = 8 * 1024 * 1024
 
 
 def hashed(v):
@@ -34,6 +36,24 @@ def audience(value):
     if names and names <= {'querier', 'querier_only'}:
         return 'querier'
     return 'unknown'
+
+
+def _effective_audience(saved, spec, asset):
+    """More specific choices may tighten a default but never remove Viewer protections."""
+    group = asset.get('audience_group', 'default')
+    choices = spec.get('audiences', {})
+    roles = [audience(value) for value in saved if value is not None]
+    conflict = 'viewer' in roles and 'querier' in roles
+    role = 'viewer' if 'viewer' in roles else 'querier' if 'querier' in roles else 'unknown'
+    for source, key in ((spec, 'audience'), (choices, group), (asset, 'audience')):
+        if key not in source:
+            continue
+        selected = audience(source[key])
+        if role == 'viewer' and selected != 'viewer':
+            conflict = True
+        else:
+            role = selected
+    return role, conflict
 
 
 def _merge(base, local):
@@ -326,6 +346,8 @@ def _finish(doc, seen, exceptions, verify_exception):
                        'querier': 'block' if counts['must_promote'] or counts['unresolved']
                        else 'warn' if counts['should_promote'] else 'pass'}
     doc['workbook_verdict'] = doc['verdicts'].get(doc['audience'], 'hold')
+    if doc.get('audience_conflict') and doc['workbook_verdict'] == 'pass':
+        doc['workbook_verdict'] = 'hold'
     doc['capped_helpers'] = sorted(k for k, v in doc['helpers'].items() if v['capped'] is True)
     doc['pending_proofs'] = [kind + ':' + k for kind in ('helpers', 'tiles')
                              for k, check in doc[kind].items() if check['status'] != 'verified']
@@ -348,7 +370,7 @@ def _exception(doc, edit, decision, verify):
 _ERRORS = (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, IndexError)
 
 
-def audit(project, spec, page, read, records, *, yaml_parser=None, verify_exception=None):
+def audit(project, spec, page, read, records, *, yaml_parser=None, verify_exception=None, saved_audience=None):
     """Use the rebuild reader callbacks and a separate, approved denominator and shared model snapshot."""
     if not _in_scope(project):
         return {'status': 'out_of_scope', 'authorization_granted': False}
@@ -370,6 +392,8 @@ def audit(project, spec, page, read, records, *, yaml_parser=None, verify_except
     need(all(a['source']['platform'] == 'looker' and a['target']['origin'] == tenant
              for a in roster.values()), 'looker_lineage_required')
     route = project.get('migration_route')
+    saved = (saved_audience, project.get('audience'), (route or {}).get('audience'))
+    need(isinstance(spec.get('audiences', {}), dict), 'invalid_audience_groups')
     if route:
         need(route['target']['tenant'] == tenant and route['target']['model'] == model
              and route['destination'] in ('both', 'dashboard')
@@ -401,11 +425,11 @@ def audit(project, spec, page, read, records, *, yaml_parser=None, verify_except
                     need(bound.get((tenant, key), token) == token, 'conflicting_registered_source')
                     need(not prior or (prior['source'] == asset['source'] and prior['target'] == asset['target']
                          and prior['capture_sha256'] == asset['capture_sha256']), 'register_mismatch')
-                    choices = spec.get('audiences', {})
-                    role = asset.get('audience', choices.get(asset.get('audience_group', 'default'),
-                                                             spec.get('audience')))
+                    role, conflict = _effective_audience(saved, spec, asset)
                     scanned[key] = _document(dict(asset, audience=role), listing[key], read(tenant, folder, key),
                                              shared, base_hash, model, prior)
+                    if conflict:
+                        scanned[key]['audience_conflict'] = True
                 except _ERRORS as exc:
                     code = str(exc) if type(exc) is ValueError and str(exc) in {
                         'register_mismatch', 'source_revision_changed', 'conflicting_registered_source',
@@ -422,20 +446,23 @@ def audit(project, spec, page, read, records, *, yaml_parser=None, verify_except
             docs.extend(v for k, v in scanned.items() if k not in stale)
         except _ERRORS:
             gaps.append({'folder_id': folder, 'reason': 'incomplete_listing', 'documents': sorted(expected)})
-    seen, questions = defaultdict(set), defaultdict(list)
+    seen, questions, conflicts = defaultdict(set), defaultdict(list), set()
     for doc in docs:
         for edit in doc['edits']:
             seen[_reuse(edit)].add(doc['target']['document_id'])
     for doc in docs:
         _finish(doc, seen, spec.get('exceptions', {}), verify_exception)
-        if doc['audience'] == 'unknown':
+        if doc.get('audience_conflict'):
+            conflicts.add(doc['audience_group'])
+        if doc['audience'] == 'unknown' or doc.get('audience_conflict'):
             questions[doc['audience_group']].append(doc['target']['document_id'])
     report = {'schema_version': VERSION, 'project_id': project['id'], 'mode': 'migration',
               'platform': 'looker', 'surface': 'dashboard', 'target': {'instance_url': tenant, 'model_id': model},
               'baseline_sha256': base_hash, 'shared_revision': baseline['revision'],
               'roster_sha256': digest(spec['assets']), 'expected_documents': len(roster),
               'documents': docs, 'gaps': gaps, 'status': 'incomplete' if gaps else 'complete',
-              'questions': [{'group': g, 'documents': ids, 'question': QUESTION} for g, ids in questions.items()],
+              'questions': [{'group': g, 'documents': ids, 'question': CONFLICT_QUESTION if g in conflicts else QUESTION}
+                            for g, ids in questions.items()],
               'pilot_only': True, 'authorization_granted': False}
     return dict(report, audit_sha256=digest(report))
 
@@ -451,10 +478,10 @@ def audit_captures(root, spec, *, yaml_parser=None):
     if not _in_scope(project):
         return {'status': 'out_of_scope', 'authorization_granted': False}
     records = R.registry(root)
+    saved_audience = None
     if project.get('migration_route'):
         source, _ = P.read_json(P.relative_file(root, 'inputs/route-source.json'))
-        if 'audience' not in spec:
-            spec = dict(spec, audience=source.get('audience'))
+        saved_audience = source.get('audience')
     pages, documents = {}, {}
     for kind, index, key in (('pages', pages, 'cursor'), ('documents', documents, 'document_id')):
         for row in spec[kind]:
@@ -466,9 +493,14 @@ def audit_captures(root, spec, *, yaml_parser=None):
         if R.identity(asset) not in records:
             R.source_matches(root, asset)
             need(asset['capture']['sha256'] == asset['capture_sha256'], 'capture_pin_changed')
-    return audit(project, dict(spec, baseline=R.pinned_doc(root, spec['baseline'])),
+    pin = spec['baseline']
+    need(isinstance(pin, dict) and set(pin) == {'path', 'sha256'}, 'private_dashboard_pin_required')
+    baseline, raw = _handoff_input(root, pin['path'], 'Pinned baseline')
+    need(P.digest(raw) == pin['sha256'], 'dashboard_evidence_changed')
+    return audit(project, dict(spec, baseline=baseline),
                  lambda t, f, c: R.pinned_doc(root, pages[f, c]),
-                 lambda t, f, d: R.pinned_doc(root, documents[f, d]), records, yaml_parser=yaml_parser)
+                 lambda t, f, d: R.pinned_doc(root, documents[f, d]), records, yaml_parser=yaml_parser,
+                 saved_audience=saved_audience)
 
 
 def review_proposal(audit, review):
@@ -508,12 +540,75 @@ def review_proposal(audit, review):
                              'tiles': [k for k in edit['tiles'] if k not in protected],
                              'owner_review_only': [k for k in edit['tiles'] if k in protected],
                              'controls': edit['controls'], 'depends_on': edit['depends_on']})
+        holds = list(asset['holds'])
+        if doc.get('audience_conflict') and 'reconcile_audience' not in holds:
+            holds.append('reconcile_audience')
+        if doc['audience'] == 'unknown' and 'confirm_audience' not in holds:
+            holds.append('confirm_audience')
         output.append({'document_id': key, 'owner': doc['target']['owner_id'], 'bindings': bindings,
-                       'sequence': asset['sequence'], 'holds': asset['holds'],
+                       'audience': doc['audience'], 'sequence': asset['sequence'], 'holds': holds,
                        'workbook_verdict': doc['workbook_verdict']})
-    return {'status': 'review_only', 'pilot_only': True, 'authorization_granted': False,
+    incomplete = audit['gaps'] or len(output) != audit['expected_documents'] or audit['status'] != 'complete'
+    return {'status': 'incomplete' if incomplete else 'review_only', 'pilot_only': True,
+            'expected_documents': audit['expected_documents'], 'inspected_documents': len(output),
+            'authorization_granted': False,
             'production_ready': False, 'documents': output, 'gaps': audit['gaps'],
             'questions': audit['questions'], 'review_sha256': review['review_sha256']}
+
+
+class _PilotError(ValueError):
+    """Only fixed, non-sensitive diagnostics may be shown on the command line."""
+
+
+def _size_check(label, size):
+    if size > HANDOFF_MAX_BYTES:
+        raise _PilotError(label + ' exceeds the 8 MiB per-file limit. Use a smaller complete '
+                          'capture and regenerate its pins. The baseline must fit on its own.')
+
+
+def _handoff_input(root, relative, label):
+    try:
+        path = P.relative_file(root, relative)
+    except ValueError as exc:
+        if str(exc) == 'engagement file exceeds 10 MiB':
+            raise _PilotError(label + ' exceeds the 8 MiB per-file limit. Supply a smaller complete capture.') from None
+        raise
+    _size_check(label, path.stat().st_size)
+    value, raw = P.read_json(path)
+    _size_check(label, len(raw))
+    return value, raw
+
+
+def _write_report(root, relative, report):
+    # A drive-less Windows root such as /report.json resets the project directory.
+    if PureWindowsPath(relative).anchor or ':' in relative:
+        raise _PilotError('--output must be a project-relative path with forward slashes.')
+    try:
+        P.routing_helper('stage_gates')._relative(relative)
+        target = P.no_links(root / relative)
+        need(target.parent.resolve().is_relative_to(root.resolve()), 'output_outside_project')
+    except (OSError, ValueError, RuntimeError):
+        raise _PilotError('--output must be a safe project-relative path with forward slashes.') from None
+    raw = P.json_bytes(report)
+    _size_check('--output', len(raw))
+    try:
+        P.private_write(target, raw)
+    except FileExistsError:
+        raise _PilotError('--output already exists. Choose a new private report name.') from None
+
+
+def _summary(report, review):
+    docs = report['documents']
+    summary = {key: report[key] for key in ('status', 'expected_documents', 'questions', 'gaps')}
+    summary.update(inspected_documents=len(docs), pilot_only=True, authorization_granted=False, production_ready=False)
+    if review:
+        summary.update(documents=len(docs), holds=len(report['gaps']) + sum(len(d['holds']) for d in docs))
+    else:
+        summary['documents'] = [
+            {'id': d['target']['document_id'], 'owner': d['target']['owner_id'],
+             **{k: d[k] for k in ('audience', 'counts', 'verdicts', 'workbook_verdict',
+                                   'capped_helpers', 'pending_proofs')}} for d in docs]
+    return summary
 
 
 def main():
@@ -530,21 +625,12 @@ def main():
             return
         report = audit_captures(root, P.read_json(P.relative_file(root, args.captures))[0])
         if args.review:
-            report = review_proposal(report, P.read_json(P.relative_file(root, args.review))[0])
+            report = review_proposal(report, _handoff_input(root, args.review, '--review')[0])
         if args.output and report.get('pilot_only'):
-            P.routing_helper('stage_gates')._relative(args.output)
-            P.write_json(root / args.output, report)
-        if args.review:
-            print(json.dumps({'status': report['status'], 'documents': len(report['documents']),
-                              'holds': sum(len(d['holds']) for d in report['documents']),
-                              'authorization_granted': False}))
-            return
-        print(json.dumps({'status': report['status'], 'authorization_granted': False,
-                          'questions': report.get('questions', []), 'gaps': report.get('gaps', []),
-                          'documents': [{'id': d['target']['document_id'], 'owner': d['target']['owner_id'],
-                                         **{k: d[k] for k in ('counts', 'verdicts', 'workbook_verdict',
-                                                               'capped_helpers', 'pending_proofs')}}
-                                        for d in report.get('documents', [])]}))
+            _write_report(root, args.output, report)
+        print(json.dumps(_summary(report, args.review)))
+    except _PilotError as exc:
+        parser.error(str(exc))
     except _ERRORS as exc:
         parser.error('Unable to bind private Looker inventory (' + type(exc).__name__ + ')')
 

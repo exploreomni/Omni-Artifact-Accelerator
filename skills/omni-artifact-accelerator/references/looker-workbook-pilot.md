@@ -10,12 +10,33 @@ This is read-only assessment. Continue the current migration interview and exist
 2. From this checkout run the audit below. Omit `--output` for a summary. With it, create a new private report. Give DMA the report and exact captured main snapshot for the same project. DMA runs `skills/data-model-accelerator/scripts/looker_workbook_plan.py` with `--audit`, `--baseline` and a new private `--output` path.
 3. Recheck the inventory, then pass DMA's private response to the second command. Review each field, its original and proposed destination, affected queries and controls, protected tiles and evidence gaps in one conversation. If any inputs changed, refresh the proposal. A matching digest establishes consistency only.
 
+Set the project variable to your existing private project. Use the same absolute path in both checkouts. Run from the OAA checkout with the selected isolated Python launcher. Keep OAA evidence paths relative to the project with forward slashes. Use a new report name each time.
+
+On macOS or Linux use the shell.
+
 ```sh
-python3 -I -S -B skills/omni-artifact-accelerator/scripts/looker_workbook_audit.py --project ../pilot --captures evidence/captures.json --output evidence/audit.json
-python3 -I -S -B skills/omni-artifact-accelerator/scripts/looker_workbook_audit.py --project ../pilot --captures evidence/captures.json --review evidence/review.json --output evidence/recap.json
+project="$HOME/Omni/pilot"
+audit="$PWD/skills/omni-artifact-accelerator/scripts/looker_workbook_audit.py"
+python3 -I -S -B "$audit" --project "$project" --captures evidence/captures.json --output evidence/audit.json
+# Run the DMA review in its checkout before continuing here.
+python3 -I -S -B "$audit" --project "$project" --captures evidence/captures.json --review evidence/review.json --output evidence/recap.json
 ```
 
-Use the selected isolated Python launcher on Windows. The [synthetic fixture](../../../tests/test_looker_workbook_audit.py) shows the capture format. The [two-checkout test](../../../tests/looker_workbook_journey.py) runs both real CLIs with temporary inputs via `--dma-checkout PATH` pointing at a trusted local DMA checkout.
+On Windows use PowerShell on a fixed local NTFS drive.
+
+```powershell
+$project = Join-Path -Path $HOME -ChildPath 'Omni\pilot'
+$audit = Join-Path -Path $PWD -ChildPath 'skills\omni-artifact-accelerator\scripts\looker_workbook_audit.py'
+py -3 -I -S -B "$audit" --project "$project" --captures evidence/captures.json --output evidence/audit.json
+# Run the DMA review in its checkout before continuing here.
+py -3 -I -S -B "$audit" --project "$project" --captures evidence/captures.json --review evidence/review.json --output evidence/recap.json
+```
+
+Check `expected_documents` and `inspected_documents` at each step. A successful command can produce an `incomplete` inventory. Missing evidence counts toward the final holds, including when no documents could be inspected. Resolve gaps and audience questions before proceeding beyond review. A saved Viewer or Restricted Querier requirement remains in force across capture defaults, groups and assets. A conflicting downgrade holds the affected documents until the inputs agree.
+
+The baseline, audit, review and recap each have an **8 MiB** limit including encoding, whitespace and the final newline. For an oversized report, recapture a smaller complete dependency group and refresh all pins. If the baseline itself is too large, obtain a smaller complete model snapshot first. Never truncate evidence.
+
+The [synthetic fixture](../../../tests/test_looker_workbook_audit.py) shows the capture format. The [two-checkout test](../../../tests/looker_workbook_journey.py) runs both real CLIs with temporary inputs via `--dma-checkout PATH` pointing at a trusted local DMA checkout.
 
 ## Inputs for the agent
 
