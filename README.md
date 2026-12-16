@@ -36,6 +36,16 @@ The assistant asks whether you’re migrating or building something new if you h
 
 For sign-off driven migrations, the [batch migration guide](skills/omni-artifact-accelerator/references/migration-batches.md) covers preflight, scoped parity and verified tracker updates.
 
+### Try a small Sigma migration
+
+In Claude Code, Cursor or Codex, start from the same parent folder.
+
+> Read `Omni-Artifact-Accelerator/AGENTS.md`. Migrate this Sigma page 1:1. Check my existing Topic and recommend where to put the analysis before building. Here's the page link and the date range I use.
+
+A link starts discovery. If the agent cannot read the definition, it will identify the missing input. An editable **Omni workbook** holds the analysis. The optional **Excel tracker** records priorities and sign-off. A shared date control may favor a dashboard. Live workbook writes require a qualified host and separate authorization.
+
+To resume, name the saved engagement in the same workspace. To evaluate an import instead, ask explicitly for “BI Importer preflight only.” [Routing, checks and recovery](skills/omni-artifact-accelerator/references/migration-routing.md)
+
 ## What to expect
 
 Start with an existing Omni model, bring an exported BI experience, or continue from the companion [Data Model Accelerator](https://github.com/exploreomni/Data-Model-Accelerator). Use only the specialists the task needs.
@@ -52,7 +62,7 @@ local helpers.
 
 When DMA has already built the Topic, [start the artifact from that Topic](skills/omni-backend-handoff/references/topic-first.md). The accelerator verifies the user and destination, maps supported panels to saved workbook queries and returns missing measures to the model owner.
 
-For migrations, default to an Omni App. Use the dashboard default only for a one-for-one Looker dashboard when the source evidence shows its controls, visuals, and interactions fit. Honor an explicit destination or a saved selection. For a build from scratch, choose the surface from the user’s task and design brief. On a preserved Looker dashboard, ordinary KPIs and charts use editable native visuals. A source plugin keeps a custom visualization and its behavior.
+For migrations, keep the selected coordinator and destination on resume. Follow [migration routing](skills/omni-artifact-accelerator/references/migration-routing.md) before initialization. An available connector never selects the BI Importer. Use it only on explicit request with separate operation approval. For a new 1:1 Sigma analysis, assess the source and Topic first, then offer an editable workbook or dashboard when qualified. Honor a viable explicit choice. Otherwise keep the App default and the existing dashboard default for a one-for-one Looker dashboard whose controls, visuals and interactions fit. For a build from scratch, choose the surface from the user’s task and design brief. On a preserved Looker dashboard, ordinary KPIs and charts use editable native visuals. A source plugin keeps a custom visualization and its behavior.
 
 **First decision: migrate or build new?** For an existing artifact, choose **preserve** to review one source-matched specification, or **redesign** to compare three concepts that retain its required behavior. Net-new work also gets three concepts after data discovery. A clear opening request supplies the answer, and a returning engagement resumes its recorded choice. [Start or resume the right workflow](skills/omni-artifact-accelerator/references/work-intent.md)
 

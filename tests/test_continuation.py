@@ -101,6 +101,26 @@ class ContinuationTests(unittest.TestCase):
         self.packet['files'].append(dict(pin, purpose=purpose))
         self.save()
 
+    def test_migration_owner_and_treatment_survive_scoped_context(self):
+        route = dict(schema_version=1, method='accelerator', coordinator='dma', coordinator_id='run',
+                     authorizes_target_write=False, treatment='preserve', source_platform='sigma',
+                     decision_sha256='d' * 64, destination='app', model_id='model-1',
+                     target_origin='https://example.invalid', assets=[dict(asset_id='app-source', asset_type='workbook')])
+        self.snapshot['migration_route'] = route
+        self.v2(['app'], task_mode='migration')
+        self.packet['dashboard_ids'] = []
+        self.save()
+        self.initiate()
+        self.assertTrue(self.initiate()['reused'])
+        obj = json.loads((self.project / 'project.json').read_bytes())
+        self.assertEqual(obj['coordinator_handoff'], route)
+        self.assertEqual(obj['migration_treatment'], 'preserve')
+        c.project_selection(self.project)
+        self.packet['app_ids'] = ['wrong']
+        self.save()
+        with self.assertRaisesRegex(ValueError, 'source selection'):
+            c.validate_packet(self.packet_path)
+
     def test_app_selection_is_project_relative_and_resume_rechecks_all_inputs(self):
         self.v2(['app'])
         self.evidence('topic_readback', {'fixture': 'supplied readback'})

@@ -626,6 +626,12 @@ class NativeAdapter:
             raise NativeError("DMA Topic evidence changed; prepare a new candidate")
         return {"dma_topics": topics} if topics is not None else {}
 
+    def _migration_writer(self):
+        from contextlib import nullcontext
+        if (self.root / 'project.json').is_file() and WORKFLOW.ap.load_project(self.root)[1]['mode'] == 'migration':
+            return WORKFLOW.ap.routing_helper('migration_route').writer(self.root, 'accelerator')
+        return nullcontext()
+
     def _stage_gate(self, action, content=None, *, expected=None, execution=False):
         """Bind native authoring to the cooperating project's current iteration.
 
@@ -636,6 +642,14 @@ class NativeAdapter:
         """
         try:
             _, project = WORKFLOW.ap.load_project(self.root)
+            if project.get('mode') == 'migration':
+                route = WORKFLOW.ap.routing_helper('migration_route')
+                route.active(self.root, project, 'accelerator')
+                route.check_scope(self.root, project)
+                if project.get('migration_route'):
+                    target = project['migration_route']['target']
+                    WORKFLOW.ap.need(self.surface in project['surfaces'] and self.target.base_url == target['tenant']
+                                     and self.target.model_id == target['model'], 'migration.surface_or_target_changed')
             gate = WORKFLOW.ap.stage_require(self.root, action)
         except (ValueError, OSError, KeyError, TypeError) as exc:
             raise NativeError("Native authoring stage gate rejected: " + str(exc)) from exc
@@ -1212,7 +1226,7 @@ class NativeAdapter:
         self._stage_gate(action)
         if not preview_authorize and (not isinstance(authorization_ref, str) or not authorization_ref.strip()):
             raise NativeError("Explicit authorization for this candidate and target is required")
-        with self._lock():
+        with self._migration_writer(), self._lock():
             candidate = self._candidate(candidate_sha256)
             payload_bytes = self._path(candidate["pins"]["payload_file"]["path"]).read_bytes()
             self._stage_gate(action, payload_bytes, expected=candidate.get("engagement"), execution=True)

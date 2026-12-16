@@ -119,7 +119,7 @@ def validate(spec):
         need(path.startswith(('inputs/', 'evidence/')), 'private_notes_required')
     surfaces = spec.get('surfaces')
     strings(surfaces, 'surfaces', limit=3)
-    need(set(surfaces) <= {'app', 'dashboard', 'report'}, 'surface_invalid')
+    need(set(surfaces) <= {'app', 'dashboard', 'report', 'workbook'}, 'surface_invalid')
     for ident in ids:
         req = rows[ident]
         attribution(req, notes)

@@ -5,6 +5,8 @@ description: Coordinate versioned requirements and candidate responses between t
 
 # Frontend and backend cowork
 
+Follow [migration routing](../omni-artifact-accelerator/references/migration-routing.md) for assessed migrations. Keep the initiating coordinator, route digest, confirmed wave and scope restrictions at every handoff. Use `migration-gap` for a named mismatch. Verified reuse needs no additional modeling intake. Recheck returned bindings before proceeding. Never switch methods or take ownership of a pending write.
+
 For existing tables and a standalone owner, route bounded Omni-only work through the [standalone modeling lane](../omni-artifact-accelerator/references/standalone-modeling.md). Preserve any supplied DMA candidate and the exact continuation/exchange selection. Return physical and DMA-owned gaps to their owner.
 
 For [spatial analytics](../omni-app-engineer/references/native-scene-framework.md#optional-governed-data), reuse this same versioned exchange for missing entity keys, fields, grain, scope and numerical expectations. Return only the semantic gap; scene-only illustrations need no backend handoff. Keep shape/material/provenance with the modeler and exact approved query/mapping pins with the frontend. A semantic change invalidates affected data/access evidence without silently replacing the selected geometry or brand direction.

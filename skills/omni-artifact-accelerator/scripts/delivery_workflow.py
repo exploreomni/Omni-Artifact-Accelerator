@@ -578,7 +578,7 @@ def phase_check(root, action, _snapshot=None, *, _recorded_context=None):
              'invalid responsibility inventory')
         phase = PHASES.index(action)
         prefix = 'skills/' if 'skills/omni-artifact-accelerator/SKILL.md' in run['package_files'] else ''
-        preserve_dashboard = P.is_preserve_dashboard(project)
+        preserve_dashboard = P.is_preserve_dashboard(project) or project.get('surfaces') == ['workbook']
         if preserve_dashboard and action == 'brief' and _recorded_context is not None:
             # D may have been completed before the user chose how to migrate.
             # Revalidate its original requirements against today's pins and owners.
@@ -798,7 +798,7 @@ def inspect_run(root, request):
     if source_manifest(source_root()) != run['package_files'] or str(source_root()) != run['package_root']:
         findings.append('package_changed_since_start')
     responsibilities = execution['responsibilities']
-    preserve_dashboard = P.is_preserve_dashboard(project)
+    preserve_dashboard = P.is_preserve_dashboard(project) or project.get('surfaces') == ['workbook']
     base_required = RESPONSIBILITIES - {'brand', 'design_systems'} if preserve_dashboard else RESPONSIBILITIES
     need(type(responsibilities) is dict and base_required <= set(responsibilities)
          and set(responsibilities) <= RESPONSIBILITIES | PRODUCT_RESPONSIBILITIES, 'named responsibilities required')

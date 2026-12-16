@@ -26,7 +26,7 @@ OPTIONAL = {'max_packet_bytes', 'budget_reason', 'delta', 'layout'}
 STABLE_LAYOUT = 'stable-prefix-v1'
 STABLE_FIELDS = ('external_mutations_authorized', 'coverage_owner', 'classification', 'disclosure',
                  'constraints', 'stop_conditions', 'shared_constraint_ids', 'product_constraints', 'migration_brief',
-                 'selected_intent', 'requirements', 'role')
+                 'selected_intent', 'requirements', 'role', 'migration_route')
 INSTRUCTIONS = '''# Bounded specialist task
 
 Use this briefing and selected evidence only. The orchestrator retains complete
@@ -326,6 +326,8 @@ def prepare(root, request):
             'coverage_owner': 'orchestrator', 'total_requirement_count': len(requirements),
             'disclosure': request['disclosure'], 'classification': request['classification'],
             'external_mutations_authorized': False}
+    if 'migration_route' in packet:
+        data['migration_route'] = packet['migration_route']
     if 'migration_brief' in packet:
         data['migration_brief'] = packet['migration_brief']
     if 'migration_wave' in packet:

@@ -39,6 +39,8 @@ Confirm the printed revision matches the one you selected, then open the parent 
 
 The assistant should confirm the checkout, use your stated migration or net-new goal, and run the workspace check below. A local checkout can be used directly. WSL, copying global skills and installing another CLI are unnecessary for this setup.
 
+For a new 1:1 Sigma analysis use the [same starter request](../README.md#try-a-small-sigma-migration) and [migration assessment](../skills/omni-artifact-accelerator/references/migration-routing.md) in Claude Code, Cursor or Codex. A local workbook candidate can be prepared without a native write. Verify live transport capability independently. A discovered importer does not replace the selected workflow.
+
 ## What the assistant checks
 
 Run the helper from the checkout. In PowerShell, use `Get-Command py,python -ErrorAction SilentlyContinue` to locate installed interpreters. Use the approved local Python for this workspace. For a Windows Python launcher the equivalent PowerShell command is:

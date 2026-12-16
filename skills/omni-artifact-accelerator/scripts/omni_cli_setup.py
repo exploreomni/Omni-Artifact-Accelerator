@@ -52,7 +52,22 @@ def inspect_cli():
     return dict(details, status="prepare_install_offer", release_metadata_url=RELEASE_API)
 
 
-def local_setup(route="auto", *, mcp_tool=None, mcp_checked=False):
+def local_setup(route="auto", *, mcp_tool=None, mcp_checked=False, project=None, purpose=None,
+                provider=None, operation=None):
+    if project or purpose or provider or operation or mcp_tool:
+        spec = importlib.util.spec_from_file_location("setup_route", Path(__file__).with_name("migration_route.py"))
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+    if project or purpose or provider or operation:
+        if not (project and purpose and provider and (operation or mcp_tool)):
+            raise ValueError("Supply engagement, purpose, provider and exact operation together")
+        if mcp_tool and (route not in ('mcp', 'auto') or operation and operation != mcp_tool):
+            raise ValueError("Conflicting operation selected")
+        eligibility = guard.require_operation(project, purpose, provider, mcp_tool or operation)
+        if purpose.startswith('import'):
+            return dict(eligibility, status="use_import_handoff", route=route)
+    elif mcp_tool and (guard.classify('omni', mcp_tool) or '').startswith('import'):
+        return {"status": "requires_explicit_import_handoff", "route": route, "authorizes_write": False}
     if route in ("api", "offline"):
         return {"status": "cli_not_needed", "route": route}
     if route == "cli":
@@ -206,6 +221,10 @@ def stage_archive(plan, expected_plan, archive, directory):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--route", choices=("auto", "cli", "mcp", "api", "offline"), default="auto")
+    parser.add_argument('--project', type=Path)
+    parser.add_argument('--purpose')
+    parser.add_argument('--provider')
+    parser.add_argument('--operation')
     inventory = parser.add_mutually_exclusive_group()
     inventory.add_argument("--omni-mcp-tool", metavar="NAME",
                            help="Actual tool the host found on its Omni connection for the next operation")
@@ -228,7 +247,8 @@ def main():
         parser.error("Use the Windows version preview with --route cli and no installation or MCP options")
     try:
         result = local_setup(args.route, mcp_tool=args.omni_mcp_tool,
-                             mcp_checked=args.no_matching_omni_mcp_tool)
+                             mcp_checked=args.no_matching_omni_mcp_tool, project=args.project,
+                             purpose=args.purpose, provider=args.provider, operation=args.operation)
         if args.preview_windows_version:
             result = windows_version_preview(result)
         if args.release_metadata:

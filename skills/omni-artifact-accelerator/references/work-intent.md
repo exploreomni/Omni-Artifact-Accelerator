@@ -25,6 +25,8 @@ Use `execution_lifecycle` with operation `migration_workbook`, or `analyst_proje
 
 ### Choose the migration target
 
+For a new Sigma preservation request first follow [migration routing](migration-routing.md). Offer an editable analytical workbook for a qualified query, or a dashboard for shared controls when supported. Pass the assessment and confirmed surface together. Resolve unknowns before recommending a new destination. Use the following defaults for unassessed engagements and other sources.
+
 Use a destination the user requested or selected in a handoff. On resume, read the saved surfaces. For a new migration without a selected destination, the host supplies the identified source product and artifact kind to `init`. Check the captured filters, cross-tile actions, custom visual behavior and navigation. When those fit a native Looker-to-Omni dashboard, supply the observed basis using `--dashboard-fit`. An unknown fit keeps the App default. The agent can make this assessment from existing evidence. The helper returns the selected surface and the reason in `surface_routing`.
 
 | Source and intent | Default Omni target |

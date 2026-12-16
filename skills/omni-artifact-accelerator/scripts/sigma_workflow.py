@@ -47,6 +47,18 @@ def plan(root, specification, destination):
                'include_contents_beta', 'evidence_mode', 'max_requests', 'capture_requests'}
     ap.need(not set(spec) - allowed, 'sigma.unknown_intake_fields')
     source, scope, target = spec.get('source', {}), spec.get('scope', {}), spec.get('target', {})
+    decision = project.get('migration_route')
+    if decision:
+        ap.need(decision['source_platform'] == 'sigma', 'sigma.route_source_changed')
+        ap.need(scope.get('workbook_ids', decision['source_ids']) == decision['source_ids'],
+                'sigma.retain_selected_ids')
+        scope = {**scope, 'workbook_ids': decision['source_ids']}
+        ap.need(target.get('surface', decision['destination']) == decision['destination']
+                and target.get('origin', decision['target']['tenant']) == decision['target']['tenant'],
+                'sigma.retain_destination')
+        target = {'surface': decision['destination'], 'origin': decision['target']['tenant'], **target}
+        if decision['model_fit'] == 'verified' and 'route' not in spec:
+            spec = {**spec, 'route': 'reuse_existing', 'route_reference': decision['route_id']}
     questions = []
     prompts = {'api_base_url': 'Which Sigma API region/origin should be used?',
                'approved_api_host': 'What exact API host is approved for source credentials?',
@@ -63,7 +75,30 @@ def plan(root, specification, destination):
     if spec.get('route') not in ROUTES or not spec.get('route_reference'):
         questions.append({'field': 'route', 'question': 'Reuse verified Omni Topics, reconstruct Omni semantics, or refactor the warehouse first?', 'stage': 'B'})
     if not all(target.get(k) for k in ('origin', 'surface', 'destination_reference')):
-        questions.append({'field': 'target', 'question': 'Which Omni instance and development destination should receive the selected dashboard or App?', 'stage': 'D'})
+        questions.append({'field': 'target', 'question': 'Which development destination is approved for the selected Omni surface?', 'stage': 'D'})
+    if decision:
+        guard = ap.routing_helper('migration_route')
+        guard.active(root, project, decision['method'])
+        saved = guard.summary(root, project)
+        common = {'schema_version': 'oaa-sigma-plan.v1', 'engagement_id': project['id'],
+                  'intake': wf.pin(root, specification), 'migration_route': saved, 'requests': [],
+                  'status': 'local_preparation', 'runtime_loaded': False, 'target_write_authority': False}
+        if decision['method'] == 'importer':
+            action = ('bi_import_handoff_preflight' if saved['import']['status'] == 'not_started'
+                      else 'review_saved_import_status')
+            return wf.output(root, destination, dict(common, next_action=action, questions=[]))
+        if decision['express']:
+            ap.need(spec.get('route') == 'reuse_existing', 'sigma.reassess_changed_architecture')
+            if not spec.get('capture_requests') and not spec.get('include_contents_beta'):
+                # Keep the existing definition instead of restarting region/credential discovery.
+                retained = wf.load(root, 'inputs/route-source.json')
+                missing = []
+                if not all(retained.get(key) for key in ('original_sha256', 'cases', 'persona')):
+                    missing.append({'field': 'source.observations', 'stage': 'A',
+                                    'question': 'Supply the original definition pin and complete source states for this persona.'})
+                return wf.output(root, destination, dict(common, route='reuse_existing',
+                    questions=missing, source_access_verified=False, retained_source=wf.pin(root, 'inputs/route-source.json'),
+                    next_action='reassess_source_observations' if missing else 'sigma_express_prefill'))
     requests = []
     if all(source.get(k) for k in prompts):
         common = {'schema_version': 'sigma-source-operation-request.v1', **source,

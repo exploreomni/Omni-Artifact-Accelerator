@@ -5,6 +5,8 @@ description: Guide connected Sigma workbook discovery, original visual and resul
 
 # Omni Sigma Migrator
 
+Keep the invoking coordinator. For new preservation work use [migration routing](../omni-artifact-accelerator/references/migration-routing.md) before selecting a destination. Reuse evidence and ask once for missing inputs. A qualified one-query analysis can use the editable workbook path. Retain the stages and converter review below. Never start a BI import because an MCP lists it.
+
 Own Sigma source expertise inside the [Artifact Accelerator](../omni-artifact-accelerator/SKILL.md).
 Resume its existing engagement and source run. Direct invocation enters the same
 workflow; do not start a second coordinator or replace independent QA.

@@ -1,5 +1,7 @@
 # Sigma visual migration
 
+For a new 1:1 migration, first follow [migration routing](migration-routing.md). Reuse the selected source observations, run the qualified query after access and keep one source specification. For an editable analysis use the [workbook adapter](analytical-workbook.md) alongside the visual requirements and numeric comparison below. Keep the installation, access and approval boundaries intact.
+
 Use the [Sigma specialist](../../omni-sigma-migrator/SKILL.md) inside the existing
 Artifact Accelerator engagement. Start with the [connected host guide](sigma-connected-host.md)
 for guided intake, capability/version recognition, fixed source requests and

@@ -1,0 +1,40 @@
+# Start or resume a migration
+
+Read the saved project and stage status first. Keep the initiating accelerator in charge. A Sigma specialist works within OAA. An incoming DMA continuation retains DMA's model scope and approved wave. Workers inherit the saved decision. Do not open a second engagement when the connection changes. For new builds and repairs use [work intent](work-intent.md) as before.
+
+## Choose the operation
+
+MCP, CLI and API are transports. Use only the authorized operation for this step. For normal work, use approved source discovery, Omni model reads, query execution and scoped document operations. Do not check for an alternative importer or send an export. If the user explicitly selects import, use the [BI Importer handoff](bi-import-handoff.md) with `--method importer` at assessment and initialization. A separate approval covers transfer and the specific write. Never interpret a tool listing, a name match or a 1:1 request as import consent.
+
+For a saved migration, call `migration_route.require_operation(project, purpose, provider, operation)` before dispatch. Use provider `omni` with the observed MCP identifier, canonical CLI action or HTTP method and route. The ordinary purposes are `model_read`, `query`, `document_read` and `document_write`. Attach actual parameters and check the actor, exact scope and authority in the host. Configure host filtering where available. The repository cannot intercept a tool invoked outside its workflow. On an unknown import, uncertain write, ambiguous owner or unexpected target, pause that action, reconcile by ID and retain the evidence. Resume the same project.
+
+## Assess a Sigma preservation request before design
+
+Use this path for a new migration with a selected Sigma page. Reuse a known treatment and audience. A link identifies where to look. Ask together for missing access, definition or behavior evidence. Use the [Sigma source workflow](sigma-visual-run.md) and request the selected scope and dependencies only. Retain the original and independent inventory. Offer the optional Excel migration tracker once after authorized inventory. Keep confirmed Migrate rows and prior decisions. The tracker is independent of the editable Omni workbook.
+
+A trusted host can call `migration_route.capture(private_directory, host, selection)`. Bind the source platform, selected IDs, tenant and model. The host implements `authorize_discovery`, `read_definition` and `read_binding`. Return normalized observations from the actual authorized reads. Alternatively supply pinned private files. The assessment index has `schema_version` 1 and `source` and `target` objects each containing a relative `path` and the exact file's `sha256`. See the [synthetic observation shape](../../../tests/migration_route_fixture.py). Never include tokens, raw responses or credentials.
+
+- Source evidence includes definition provenance, revision, typed identities, original file digest, user role, audience, lineage, query and placement counts, controls and known behavior flags. Preserve the actual field and formula bindings, joins, grain, null handling, dates, filters and effective access on both sides. Use consistent normalized representations. For a Sigma evidence bundle retain the selected version as the source revision and the original bundle's exact byte digest as `original_sha256`. An unknown is a question.
+- Capture complete source results for each default, changed and reset state and material combinations with population, timezone and data watermark. Retain evidence of no controls where applicable. Confirm target tenant, connection, model revision, Topic, host transport and supported controls independently.
+- For one understood query in a single placement on a verified Topic, offer an editable query tab when its behavior fits. Recommend a supported native dashboard for shared controls or required layout. Explain any custom workflow that requires an App. Keep explicit viable choices. Retain full review for uncertain access, actions, hidden dependencies, unresolved calculations or additional placements. For other sources and redesigns keep their existing rules.
+
+Run with an approved Python interpreter from the checkout. On Windows use the configured Python launcher. Replace paths with the actual private paths. Run the second command only after the user selects the workbook.
+
+```sh
+python3 -I -S -B skills/omni-artifact-accelerator/scripts/analyst_project.py migration-assess --migration-treatment preserve --assessment ../capture/assessment.json
+python3 -I -S -B skills/omni-artifact-accelerator/scripts/analyst_project.py init --output ../analysis --name "Selected analysis" --mode migration --migration-treatment preserve --surface workbook --assessment ../capture/assessment.json
+```
+
+When an existing assessment is complete, `sigma_workflow.plan` directs the agent to the retained source and skips repeated connection setup. If cases are missing, collect the requested observations and reassess. A mismatch can be assessed with an explicit retained destination and `analyst_project.py migration-gap --project ../analysis`. Pass its bounded JSON to DMA's `guided_workflow.py assess-migration --document PATH`. Only an actual user decision naming this route and its exact gaps may enable `--model-scope-decision`. Recheck the returned binding against the selected scope before building. Reassess changed evidence through a reviewed successor. Verified reuse needs no new DMA intake.
+
+## Show an early result and retain review
+
+Use `sigma_express.py --project ../analysis --prefill contracts/source-baseline.json` for eligible projects. Carry evidence into access, analysis, narrative, brief and options. Ask for missing details once. After access, use the authorized host's `sigma_express.check_query(project, host)`. The host verifies each read via `authorize_read` and returns complete, independently observed rows, state, context, execution reference, request digest and target revision via `read_query`. Show differences and the intended destination before further design work. Without this capability use `--query-plan` and explain the blocker. A local plan has no live result.
+
+Confirm the exact source specification including deviations at choice. Retain design, converter review where required, frozen candidate and all four independent reviews. Use [editable workbook delivery](analytical-workbook.md) or the selected surface's existing build path. Recompute [Sigma coverage and comparison](sigma-visual-run.md) on the candidate, inspect the rendered result and rerun the exact saved query and control cases before claiming verification. Use `sigma_express.py --project ../analysis --update PATH` with a work log update for a confirmed wave.
+
+Record redacted pilot events with `migration_progress.py ../analysis --event requested --step discovery --at ISO_INSTANT`, then `qualified` at access. Record user and tool waits, blockers, retries, saved verification and completion. The host should check progress and report a useful result or blocker within five minutes. Pass the project directories to the helper for a cohort summary. Compare ten comparable connected runs before evaluating the five-minute median target. Report blocked and failed attempts too. Never log source rows in diagnostics. Stop repeated unchanged failures and describe one corrective action. Poll a known job by ID.
+
+## Correct a saved decision
+
+Preview with `analyst_project.py migration-successor --project ../analysis --assessment ../capture/assessment.json --surface dashboard --method accelerator`. Inspect outstanding operations and affected approvals. After reconciliation and user confirmation add `--output ../revised --confirmation PATH`. Supply JSON with `preview_sha256`, `decision_ref`, `remote_reconciliation_ref` and `pending_writes` set to false. Retain the original engagement. Resume the linked sibling with fresh destination, specification, design, candidate and write decisions. Never edit either approval journal.

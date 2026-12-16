@@ -1,5 +1,7 @@
 # Start an artifact engagement in Cursor
 
+Follow [migration routing](migration-routing.md) for migration requests. Assess a new one-query Sigma preservation request before choosing the destination. Resume the saved coordinator even if Cursor discovers additional MCP tools.
+
 Open the selected Accelerator checkout with **File → Open Folder** and start a fresh Agent chat. Give Agent the business request and any approved source material. The checkout ships a short **Always Apply** project rule so the first message can be plain English, even with no file open. It directs Agent to the shared orchestrator and source specialist. Cursor reads referenced files on demand. [Project rule](../../../.cursor/rules/omni-artifact-entry.mdc) · [Cursor project rules](https://cursor.com/docs/rules)
 
 If the user opened the parent workspace in the [local quick start](../../../README.md#quick-start), the starter message explicitly names the child checkout’s `AGENTS.md`. Read its linked orchestrator and run the helpers from that checkout. This path does not depend on automatic discovery of the child's project rule.

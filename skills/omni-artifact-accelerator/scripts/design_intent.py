@@ -80,7 +80,7 @@ def validate_report_target(value):
 
 
 def starter(surfaces, branding='unknown', website=None):
-    validate_surfaces(surfaces, {'app', 'dashboard', 'report'})
+    validate_surfaces(surfaces, {'app', 'dashboard', 'report', 'workbook'})
     need(branding in BRANDING, 'branding_invalid')
     if website is not None:
         url(website)

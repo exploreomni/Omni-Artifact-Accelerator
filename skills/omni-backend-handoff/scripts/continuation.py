@@ -137,6 +137,11 @@ def _checked_evidence(packet, captured, catalog):
                  "inconsistent native validation evidence")
 
 
+def _route(packet, captured):
+    entry = next(f for f in packet['files'] if f['purpose'] == 'domain_context')
+    return json.loads(captured[entry['path']], object_pairs_hook=dma._pairs).get('migration_route')
+
+
 def validate_packet(packet_path, *, retained_files=None):
     """Validate all retained bytes before creating a project; return captured bytes."""
     packet_path = dma.path(packet_path)
@@ -207,6 +212,21 @@ def validate_packet(packet_path, *, retained_files=None):
     context = json.loads(captured[contexts[0]], object_pairs_hook=dma._pairs)
     dma.need(type(context) is dict and {"domain", "entity_ids", "design", "inputs", "source_coverage", "naming"} <= set(context)
              and dma.digest(dma.canonical(context)) == packet["scope_sha256"], "copied domain context does not match scope")
+    if 'migration_route' in context:
+        route = context['migration_route']
+        selected = packet.get('target_surfaces', [])
+        dma.need(type(route) is dict and version == 2 and packet['task_mode'] == 'migration'
+                 and route.get('schema_version') == 1 and route.get('method') == 'accelerator'
+                 and route.get('authorizes_target_write') is False and route.get('coordinator') in ('oaa', 'dma')
+                 and route.get('treatment') in ('preserve', 'redesign')
+                 and route.get('destination') == ('multiple' if len(selected) > 1 else selected[0])
+                 and packet['destination'] and route.get('target_origin') == packet['destination']['base_url'].rstrip('/')
+                 and route.get('model_id') == packet['destination']['model_id']
+                 and dma.SHA.fullmatch(route.get('decision_sha256', '')), 'migration route or target changed')
+        source_ids = packet['dashboard_ids'] + packet['app_ids']
+        dma.need(len(source_ids) == len(set(source_ids)) == len(route['assets'])
+                 and set(source_ids) == {item['asset_id'] for item in route['assets']},
+                 'migration source selection changed')
     domain = context.get("domain")
     dma.need(domain is None if packet["domain_id"] is None else
              type(domain) is dict and domain.get("id") == packet["domain_id"], "copied context belongs to another domain")
@@ -326,7 +346,8 @@ def project_selection(root):
         return None
     dma.need(type(identity) is dict and set(identity) == {'id', 'packet_sha256'}, 'invalid continuation identity')
     prefix = 'inputs/continuations/' + _id(identity['id'])
-    packet, raw, _, _ = validate_packet(ap.relative_file(root, prefix + '/packet.json'), retained_files=root / prefix / 'files')
+    packet, raw, captured, _ = validate_packet(ap.relative_file(root, prefix + '/packet.json'), retained_files=root / prefix / 'files')
+    dma.need(project.get('coordinator_handoff') == _route(packet, captured), 'migration handoff changed')
     dma.need(identity == {'id': packet['continuation_id'], 'packet_sha256': packet['sha256']}, 'retained continuation changed')
     selection = _selection(packet, raw)
     dma.need(project['surfaces'] == selection['target_surfaces'] and project['mode'] == selection['task_mode'],
@@ -385,6 +406,10 @@ def _packet_files(project, obj, packet, raw, captured, catalog, run_dir, dma_scr
     dma.need(all(r['id'] not in ids and r['path'] not in paths for r in registrations), 'existing source registration conflicts with packet')
     obj['sources'].extend(registrations)
     obj['dma_continuation'] = {'id': packet['continuation_id'], 'packet_sha256': packet['sha256']}
+    route = _route(packet, captured)
+    if route:
+        dma.need(obj.get('migration_treatment') == route['treatment'], 'migration treatment changed')
+        obj['coordinator_handoff'] = route
     obj['dma_topic_policy'] = 'selected-topic-v1'
     if packet['schema_version'] == 2:
         obj['dma_continuation_selection'] = _selection(packet, raw)
@@ -476,8 +501,17 @@ def initiate(packet_path, project, *, run_dir=None, dma_scripts=None, decision=N
         roots.ensure_output(state, project)
     ap = _analyst()
     prefix = "inputs/continuations/" + packet["continuation_id"]
+    route = _route(packet, captured)
+    if route and route['coordinator'] == 'oaa':
+        dma.need(project.exists(), 'return this model evidence to the existing OAA project')
     if project.exists():
         _, existing = ap.load_project(project)
+        if route and route['coordinator'] == 'oaa':
+            dma.need(route['coordinator_id'] == existing['id']
+                     and existing.get('migration_route', {}).get('route_id') == route['decision_sha256'],
+                     'migration coordinator changed')
+        if route and route['coordinator'] == 'dma':
+            dma.need('migration_route' not in existing, 'resume the existing coordinator')
         if 'dma_continuation' not in existing:
             return _adopt_existing(project, existing, decision, packet_path, packet, raw, captured,
                                    catalog, run_dir, dma_scripts, ap)
@@ -521,7 +555,9 @@ def initiate(packet_path, project, *, run_dir=None, dma_scripts=None, decision=N
     win = dma.windows_backend()
     def prepare(staged):
         ap.init(staged, "DMA continuation " + packet["continuation_id"], packet.get('task_mode', 'migration'),
-                'both' if len(surfaces) == 2 else surfaces[0])
+                'both' if len(surfaces) == 2 else surfaces[0],
+                migration_treatment=route['treatment'] if route else None,
+                source_platform=route['source_platform'] if route else None)
         _, obj = ap.load_project(staged)
         receipt, files = _packet_files(project, obj, packet, raw, captured, catalog, run_dir, dma_scripts, ap)
         _write_files(staged, files, ap, win)

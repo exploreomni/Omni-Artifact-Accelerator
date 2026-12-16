@@ -665,7 +665,7 @@ class AppNativeAdapter(n.NativeAdapter):
     def _execute(self, candidate_sha256, authorization_ref, initial):
         self._stage_gate("release")
         need(s.cw.text(authorization_ref), "app.exact_authorization_required")
-        with self._lock():
+        with self._migration_writer(), self._lock():
             candidate = self._candidate(candidate_sha256)
             content = candidate["expected_app"]["html"].encode("utf-8")
             self._stage_gate("release", content, expected=candidate.get("engagement"), execution=True)

@@ -1,5 +1,7 @@
 # Prepare an explicit repository entry
 
+For a new migration, follow [migration routing](migration-routing.md) before choosing a surface. Resume the saved coordinator, scope and method across workers and connection changes. Assess a new 1:1 Sigma analysis before initialization. An available BI Importer never changes the selected workflow.
+
 Use a selected local checkout and an initialized sibling engagement. The package
 stays in its repository; private briefs, contracts, entry records and delivery
 evidence stay in the engagement. This route does not install a skill, configure a

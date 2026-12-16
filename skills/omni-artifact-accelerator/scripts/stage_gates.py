@@ -264,6 +264,8 @@ def _context(root, fd, P, *, changed_candidates=None):
         pass
     else:
         P.apply_migration_treatment(project, _json(decision, P))
+    if 'migration_route' in project or 'workbook' in project.get('surfaces', []) or os.path.lexists(root / 'contracts/migration-route.json'):
+        P.routing_helper('migration_route').validate(root, project)
     policy = project.get('stage_gate_policy')
     _need('stage_gate_policy' not in project or policy == POLICY, 'stage_gate_unknown_policy')
     _need('workflow_quality_policy' not in project or project['workflow_quality_policy'] == QUALITY_POLICY,
@@ -493,11 +495,17 @@ def review_requests(root, P=None):
     P = _helpers(P)
     report = P.stage_require(root, 'review')
     candidate = report['candidate']
+    project = P.load_project(root)[1]
+    additional = {}
+    if project.get('migration_route', {}).get('express'):
+        additional['sigma_coverage'] = None
+        if project['surfaces'] == ['workbook']:
+            additional['workbook_observations'] = None
     _need(candidate is not None, 'stage_gate_candidate_required')
     return {'candidate_sha256': report['candidate_sha256'], 'requests': [
         {'stage': 'review', 'scope': scope, 'iteration_sha256': candidate['event_sha256'],
          'candidate_sha256': report['candidate_sha256'], 'reviewer': None, 'outcome': None,
-         'basis': None, 'evidence': ({'review': None, 'migration_observations': None}
+         'basis': None, 'evidence': ({'review': None, 'migration_observations': None, **additional}
               if scope == 'qa' and report.get('migration_treatment') else {'review': None})}
         for scope in REVIEW_SCOPES if scope not in report['reviews']]}
 
@@ -825,6 +833,7 @@ def _payload_shape(stage, payload, saved=True):
             expected_evidence = {'source_baseline', 'comparison'}
         elif qa and type(evidence) is dict and 'migration_observations' in evidence:
             expected_evidence = {'review', 'migration_observations'}
+            expected_evidence.update({'sigma_coverage', 'workbook_observations'} & evidence.keys())
         _need(type(evidence) is dict and set(evidence) == expected_evidence, 'stage_gate_' + stage + '_evidence_required')
         for value in evidence.values():
             _pin_shape(value) if saved else _relative(value)
@@ -1498,6 +1507,10 @@ def _require(report, action, provider):
 def require_action(root, action, *, P=None, provider=None):
     """Cooperating host guard. It does not execute or authorize the action."""
     P = _helpers(P)
+    if action in ('build', 'candidate', 'release') and (os.path.lexists(Path(root) / 'contracts/migration-route.json')
+                                                     or os.path.lexists(Path(root) / 'evidence/migration-successor.json')):
+        directory, project = P.load_project(root)
+        _check_owner(directory, project, P)
     if action not in {'selection_policy', 'workflow_requalification', 'incremental_policy'}:
         P.routing_helper('delivery_workflow').require_phase(root, 'review' if action == 'review_carry_forward' else action)
     report = inspect(root, P=P, provider=provider)
@@ -1548,6 +1561,15 @@ def _atomic(fd, value, P):
             pass
 
 
+def _check_owner(root, project, P):
+    route = project.get('migration_route', {})
+    guard = P.routing_helper('migration_route')
+    guard.active(root, project, route.get('method', 'accelerator'))
+    guard.check_scope(root, project)
+    if route.get('method') == 'accelerator':
+        _need(not route.get('gap_ids'), 'migration.verify_returned_binding_first')
+
+
 def record(root, request, *, P=None, provider=None):
     """Append one observed checkpoint; reject unbounded fields and skipped stages.
 
@@ -1573,6 +1595,8 @@ def record(root, request, *, P=None, provider=None):
     _payload_shape(stage, payload, saved=False)
     with _root_fd(root, P) as (root, fd), _locked(fd):
         project, required, journal = _context(root, fd, P)
+        if stage == 'candidate' and (project.get('migration_route') or os.path.lexists(root / 'evidence/migration-successor.json')):
+            _check_owner(root, project, P)
         _need(required, 'stage_gate_not_new_product')
         if stage == 'options':
             _need(project.get('migration_treatment') != 'pending', 'migration_treatment_selection_required')
@@ -1664,6 +1688,11 @@ def record(root, request, *, P=None, provider=None):
                         event['stage'] == 'options' and 'source_dashboard_ids' in event['payload']
                         for event in journal['events']):
                     raise ValueError('stage_gate_retained_dashboard_scope_required')
+                if project.get('migration_route', {}).get('express'):
+                    express = P.routing_helper('sigma_express')
+                    approved = _json(_read(fd, payload['evidence']['source_baseline']['path'], P.MAX_BYTES), P)
+                    source = _json(_read(fd, express.SOURCE, P.MAX_BYTES), P)
+                    _need(P.canonical(approved) == P.canonical(express.baseline(source)), 'sigma.baseline_changed')
                 payload['baseline_sha256'] = baseline['baseline_sha256']
                 payload['migration_dependencies'] = baseline['pins']
                 if 'dashboard_ids' in baseline:
@@ -1703,6 +1732,10 @@ def record(root, request, *, P=None, provider=None):
             payload['artifacts'] = [_pin(fd, p, P) for p in payload['artifacts']]
             envelope = 'evidence/candidate-history/' + payload['iteration_id'] + '/candidate.json'
             paths = {p['path']: p['sha256'] for p in payload['artifacts']}
+            if project['surfaces'] == ['workbook']:
+                plan = P.routing_helper('analytical_workbook').validate_candidate(root, project, paths)
+                _need(plan['baseline_sha256'] == before['migration_baseline']['baseline_sha256'],
+                      'migration.workbook_baseline_changed')
             if 'app' in project['surfaces'] and envelope not in paths:
                 payload['native_create_preflight'] = P.routing_helper('delivery_workflow').preflight_new_app(
                     root, project, paths)
@@ -1720,6 +1753,14 @@ def record(root, request, *, P=None, provider=None):
                     fd, payload['iteration_id'], payload['review_dependencies'], P.routing_helper('stage_gates'), P))
         if stage == 'review' and payload['scope'] == 'qa':
             observations = payload['evidence'].get('migration_observations')
+            extra = set(payload['evidence']) - {'review', 'migration_observations'}
+            expected = set()
+            if project.get('migration_route', {}).get('express'):
+                expected.add('sigma_coverage')
+                if project['surfaces'] == ['workbook']:
+                    expected.add('workbook_observations')
+            _need(extra <= expected and (payload['outcome'] != 'resolved' or extra == expected),
+                  'stage_gate_required_sigma_coverage')
             if observations:
                 _need(project.get('migration_treatment') in {'preserve', 'redesign'}, 'stage_gate_unexpected_migration_qa')
                 offer = state['current']['options']['payload']
@@ -1732,6 +1773,16 @@ def record(root, request, *, P=None, provider=None):
                       all(_pin(fd, pin['path'], P) == pin for pin in parity['pins']), 'stage_gate_migration_qa_changed')
                 payload['migration_parity'] = parity['status']
                 payload['migration_dependencies'] = parity['pins']
+                if expected and payload['outcome'] == 'resolved':
+                    dependencies = P.routing_helper('sigma_express').review(
+                        root, project, payload['evidence'], state['candidate']['payload']['artifacts'],
+                        offer['evidence']['source_baseline']['path'])
+                    merged = {p['path']: p for p in parity['pins']}
+                    for path, digest in dependencies.items():
+                        pin = _pin(fd, path, P)
+                        _need(pin['sha256'] == digest and merged.get(path, pin) == pin, 'sigma.evidence_changed')
+                        merged[path] = pin
+                    payload['migration_dependencies'] = list(merged.values())
             if project.get('migration_treatment') and payload['outcome'] == 'resolved':
                 _need(payload.get('migration_parity') == 'matched', 'stage_gate_required_control_parity_unresolved')
         if stage == 'review' and P.routing_helper('product_intent').experience_context(_current_spec(fd, project, P)) is not None:

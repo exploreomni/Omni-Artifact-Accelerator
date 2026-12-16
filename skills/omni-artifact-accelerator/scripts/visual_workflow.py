@@ -212,7 +212,7 @@ def item_surfaces(requirements, item):
 
 
 def surface_items(requirements, surface):
-    need(surface in ("dashboard", "app", "report"), "requirements.invalid_surface")
+    need(surface in ("dashboard", "app", "report", "workbook"), "requirements.invalid_surface")
     return [i for i in requirements["items"] if i["disposition"] == "migrate"
             and surface in item_surfaces(requirements, i)]
 
@@ -1413,7 +1413,7 @@ def coverage(root, requirements_path, candidate_path, evidence_paths, destinatio
             surface = "dashboard"
         if "report" in req["surface"]:
             need(surface in req["surface"], "coverage.report_candidate_surface_required")
-    selected_items = surface_items(req, surface) if surface in ("app", "dashboard", "report") else [
+    selected_items = surface_items(req, surface) if surface in ("app", "dashboard", "report", "workbook") else [
         i for i in req["items"] if i["disposition"] == "migrate"]
     expected = {c["case_id"]: c for i in selected_items for c in i["required_cases"]}
     observed, evidence_pins = {}, []
@@ -1450,7 +1450,7 @@ def coverage(root, requirements_path, candidate_path, evidence_paths, destinatio
     pending = [case for case in expected if observed.get(case) not in ("pass", "not_applicable")]
     deferred = [i["asset_key"] for i in req["items"] if i["disposition"] == "defer"]
     unresolved = [i["asset_key"] for i in req["items"] if i["disposition"] != "exclude"
-                  and (surface not in ("app", "dashboard", "report") or surface in item_surfaces(req, i))
+                  and (surface not in ("app", "dashboard", "report", "workbook") or surface in item_surfaces(req, i))
                   and any(v in ("unknown", "unsupported") for v in i["parity"].values())]
     report = {"schema_version": 1, "kind": "analyst_visual_coverage", "requirements": req_pin,
               "candidate": target_pin, "evidence": evidence_pins, "assets_received": len(req["items"]),

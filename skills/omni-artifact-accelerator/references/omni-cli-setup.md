@@ -1,5 +1,7 @@
 # Connect through Omni MCP or the Omni CLI
 
+For migration work follow [migration routing](migration-routing.md). With a saved engagement supply `--project DIR --purpose model_read --provider omni` plus the actual `--omni-mcp-tool` or `--operation` for the connection. Use the exact purpose for each subsequent operation. Reserve BI Importer operations for the [explicit handoff](bi-import-handoff.md). Discovery and route checks confer no authority to read or write.
+
 Honor a user-selected connection, including on resume. For automatic setup, use the first available route that covers the next operation in the intended workspace.
 
 1. Discover the Omni connector through the host’s tool picker, deferred tool search or the configured Omni MCP server’s tool list. Match the tool description and inputs to the next task. For example, a tool that lists Topics can support discovery. Creating an App needs its own authoring operation. A documentation search, a legacy platform’s connector, or the accelerator’s local workflow MCP server does not establish an Omni data connection.

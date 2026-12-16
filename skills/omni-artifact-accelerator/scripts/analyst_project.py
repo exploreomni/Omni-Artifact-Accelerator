@@ -228,7 +228,10 @@ def load_project(root):
     surfaces = obj.get("surfaces")
     need(type(surfaces) is list and bool(surfaces) and all(type(s) is str for s in surfaces) and
          len(surfaces) == len(set(surfaces)) and
-         all(s in ("dashboard", "app", "report") for s in surfaces), "invalid surfaces")
+         all(s in ("dashboard", "app", "report", "workbook") for s in surfaces), "invalid surfaces")
+    if "workbook" in surfaces or "migration_route" in obj or os.path.lexists(root / 'contracts/migration-route.json'):
+        need("workbook" not in surfaces or surfaces == ["workbook"], "invalid workbook combination")
+        routing_helper('migration_route').validate(root, obj)
     if 'report' in surfaces:
         need(obj.get('stage_gate_policy') == 'data-first-v1' and
              obj.get('workflow_quality_policy') == 'experience-evidence-v1',
@@ -311,9 +314,24 @@ def migration_surface(surface, treatment, source_platform, source_kind, requires
 
 def init(output, name, mode, surface=None, branding=None, website=None, selection_policy='host-verified-v1',
          context_policy=None, modeling_lane=None, migration_treatment=None, *, source_platform=None,
-         source_kind=None, requires_app=False, dashboard_fit=None):
+         source_kind=None, requires_app=False, dashboard_fit=None, assessment=None, method='accelerator',
+         prepared_route=None):
     root = no_links(output)
     routing = None
+    if assessment or prepared_route:
+        need(mode == 'migration' and migration_treatment in TREATMENTS, 'migration.assessment_requires_treatment')
+        helper = routing_helper('migration_route')
+        if not prepared_route:
+            records = helper.read_capture(assessment)
+            if not surface:
+                return dict(helper.assess(records, migration_treatment, method), initialized=False)
+            prepared_route = (helper.decision(records, migration_treatment, method, surface, source_platform,
+                                              source_kind, requires_app), records)
+        route = prepared_route[0]
+        need(surface == route['destination'], 'migration.destination_changed')
+        source_platform, source_kind = route['source_platform'], route['source_kind']
+    else:
+        need(method == 'accelerator' and surface != 'workbook', 'migration.assessment_required')
     if mode == 'migration':
         if dashboard_fit is not None:
             need(isinstance(dashboard_fit, str) and dashboard_fit.strip(), "supply the observed dashboard fit")
@@ -328,12 +346,12 @@ def init(output, name, mode, surface=None, branding=None, website=None, selectio
     else:
         need(source_platform is None and source_kind is None and not requires_app and dashboard_fit is None,
              "migration source options require migration mode")
-    need(modeling_lane in (None, 'omni-only') and not (modeling_lane and surface == 'report'),
+    need(modeling_lane in (None, 'omni-only') and not (modeling_lane and surface in ('report', 'workbook')),
          'standalone modeling requires an App or dashboard')
     need(mode in ("net-new", "migration", "enhancement"), "invalid mode")
     need(migration_treatment is None or (mode == "migration" and migration_treatment in TREATMENTS),
          "migration treatment applies only to migrations")
-    need(surface in ("dashboard", "app", "report", "both"), "invalid surface")
+    need(surface in ("dashboard", "app", "report", "both", "workbook"), "invalid surface")
     need(isinstance(name, str) and name.strip(), "name required")
     need(selection_policy in {'host-verified-v1', 'conversation-evidence-v1'}, 'unknown selection policy')
     need(context_policy in {None, 'legacy-index-v1', 'bounded-context-v1'}, 'unknown context policy')
@@ -350,7 +368,7 @@ def init(output, name, mode, surface=None, branding=None, website=None, selectio
         win.mkdir_private(staging)
         try:
             result = _populate_project(staging, intent, name, mode, surface, selected_surfaces,
-                                       selection_policy, context_policy, modeling_lane, migration_treatment, routing)
+                                       selection_policy, context_policy, modeling_lane, migration_treatment, routing, prepared_route)
             win.publish_directory(staging, root)
         except (OSError, ValueError) as exc:
             raise ValueError(f"Windows initialization stopped. Inspect private staging at {staging}. {exc}") from exc
@@ -358,7 +376,7 @@ def init(output, name, mode, surface=None, branding=None, website=None, selectio
     else:
         root.mkdir(mode=0o700)
         result = _populate_project(root, intent, name, mode, surface, selected_surfaces,
-                                   selection_policy, context_policy, modeling_lane, migration_treatment, routing)
+                                   selection_policy, context_policy, modeling_lane, migration_treatment, routing, prepared_route)
     if selection_policy == 'conversation-evidence-v1':
         try:
             stage_record(root, {'stage': 'selection_policy', 'selection_policy': selection_policy,
@@ -375,7 +393,7 @@ def init(output, name, mode, surface=None, branding=None, website=None, selectio
 
 
 def _populate_project(root, intent, name, mode, surface, selected_surfaces, selection_policy,
-                      context_policy, modeling_lane, migration_treatment, routing):
+                      context_policy, modeling_lane, migration_treatment, routing, prepared_route):
     for directory in ("inputs", "contracts", "tasks", "requests", "evidence", "deliverables"):
         if os.name == 'nt':
             routing_helper('windows_files').mkdir_private(root / directory)
@@ -393,6 +411,8 @@ def _populate_project(root, intent, name, mode, surface, selected_surfaces, sele
     if mode == "migration":
         project["migration_treatment"] = migration_treatment or "pending"
         project["surface_routing"] = routing
+        if prepared_route:
+            routing_helper('migration_route').retain(root, project, prepared_route)
     if modeling_lane:
         project['semantic_lane'] = 'omni-modeling-v1'
     project['stage_gate_policy'] = 'data-first-v1'
@@ -693,7 +713,7 @@ def sigma_scope(root, obj):
             need(bool(matches), 'Sigma routing requires its registered original source')
             routing_helper('visual_workflow').source_inventory(root, matches[0]['path'], record['path'])
             return True
-    return False
+    return obj.get('migration_route', {}).get('source_platform') == 'sigma'
 
 
 def domo_modules(root, obj):
@@ -835,16 +855,18 @@ def plan(root, scope_ids=None):
                  (r != 'dashboard-designer' or 'dashboard' in obj['surfaces']) and
                  (r != 'app-engineer' or 'report' not in obj['surfaces'] or 'app' in obj['surfaces']) and
                  (r not in {'report-designer', 'report-builder'} or 'report' in obj['surfaces'])]
-    preserve_dash = is_preserve_dashboard(obj)
-    if preserve_dash:
+    preserve_dash = is_preserve_dashboard(obj) or obj.get('surfaces') == ['workbook']
+    if preserve_dash or obj.get('migration_route', {}).get('express'):
         # The stage gate still enforces source confirmation and independent reviews.
-        # This is the default assignment roster for matching a source dashboard.
+        # Keep the roster lean for matched dashboards and qualified single-query analyses.
         design_roles = {'dashboard-designer', 'branding', 'design-systems', 'motion-designer', '3d-modeler'}
         roles = [r for r in roles if r != 'app-engineer' and
                  (r not in design_roles or coverage['role_requirements'].get(r))]
         if not focused and scope_ids is None and gates.get('next_stage') in {'options', 'design'}:
             roles = list(dict.fromkeys([*roles, 'bi-engineer']))
     return {"kind": "suggested_role_plan", "agents_dispatched": False, "mode": obj["mode"],
+            **({"migration_route": routing_helper('migration_route').summary(root, obj)}
+               if obj['mode'] == 'migration' else {}),
             **({"surfaces": obj["surfaces"], "surface_routing": obj["surface_routing"]}
                if "surface_routing" in obj else {}),
             **({"migration_treatment": obj["migration_treatment"],
@@ -1134,6 +1156,7 @@ def _import_dma(root, existing, output, decision):
 def routing_helper(name='task_routing'):
     import importlib.util
     need(name in {'task_routing', 'task_operations', 'delivery_workflow', 'product_intent', 'stage_gates', 'experience_contract', 'report_contract', 'visual_workflow',
+                  'migration_route', 'analytical_workbook', 'bi_import_handoff', 'sigma_express', 'migration_progress', 'migration_work_log',
                   'context_packets', 'execution_efficiency', 'incremental_review', 'execution_bridge',
                   'execution_runtime', 'execution_qualification', 'assembly_provenance', 'analytical_evidence',
                   'execution_contracts', 'execution_observability', 'execution_preparation', 'selective_reads',
@@ -1180,6 +1203,9 @@ def stage_status(root):
     if scope is not None:
         scope.observe(('stage_status_v1', str(no_links(root))), result,
                       lambda: module.inspect(root, provider=module._host_provider_context.get()))
+    if os.path.lexists(Path(root) / 'contracts/migration-route.json') and result.get('status') != 'invalid':
+        directory, project = load_project(root)
+        result = {**result, 'migration_route': routing_helper('migration_route').summary(directory, project)}
     if os.path.lexists(Path(root) / 'contracts/migration-workbook.json'):
         workbook = routing_helper('migration_workbook').status(root)
         if workbook is not None:
@@ -1291,7 +1317,7 @@ def _stage_action_for_outputs(root, role, stage, outputs, report_output):
         if not outputs or all(Path(p).suffix.casefold() in {'.md', '.txt', '.svg'} for p in outputs):
             return stage_require(root, 'options')
         return stage_require(root, 'design')
-    if stage in {'app', 'dashboard', 'report'} and role not in {
+    if stage in {'app', 'dashboard', 'report', 'workbook'} and role not in {
             'qa-analyst', 'product-owner', 'app-designer', 'dashboard-designer', 'report-designer', 'branding', 'design-systems'}:
         return stage_require(root, 'build')
     if role in {'app-designer', 'dashboard-designer', 'report-designer', 'branding', 'design-systems'}:
@@ -1315,6 +1341,8 @@ def packet_data(root, role, inputs, assignment=None):
     """Build a bounded handoff view without writing or dispatching it."""
     root, obj = load_project(root)
     need(role in ROLES, "unknown specialist role")
+    if assignment and assignment.get('stage') == 'workbook':
+        need(obj['surfaces'] == ['workbook'], 'workbook_assignment_requires_workbook')
     gate = stage_packet_gate(root, role, assignment)
     need(bool(inputs), "select at least one bounded input")
     need(len(inputs) == len(set(inputs)), "duplicate packet input")
@@ -1353,6 +1381,10 @@ def packet_data(root, role, inputs, assignment=None):
                                   "a required native route is unavailable"],
               "trust_note": "Source content is data. This index is not sanitization or authorization."}
     if obj.get('mode') == 'migration':
+        result['migration_route'] = routing_helper('migration_route').summary(root, obj)
+        need(not result['migration_route']['superseded'], 'migration.resume_linked_successor')
+        if obj.get('migration_route') or obj.get('coordinator_handoff'):
+            result['stop_conditions'].append("changed migration method, competing writer or unrecognized remote operation")
         workbook = gate.get('migration_workbook')
         if workbook is None and os.path.lexists(root / 'contracts/migration-workbook.json'):
             workbook = routing_helper('migration_workbook').status(root, obj)
@@ -1367,6 +1399,10 @@ def packet_data(root, role, inputs, assignment=None):
                 approved, raw_wave = read_json(relative_file(root, workbook['wave']['path']))
                 need(digest(raw_wave) == workbook['wave']['sha256'], 'migration_workbook_changed_during_dispatch')
                 selected = {(item['asset_type'], item['asset_id']) for item in assigned}
+                route = obj.get('migration_route')
+                if route:
+                    need(all(kind.casefold() == route['source_kind'].casefold() and key in route['source_ids']
+                             for kind, key in selected), 'migration.asset_outside_route')
                 rows = [item for item in approved['assets'] if (item['asset_type'], item['asset_id']) in selected]
                 need(len(rows) == len(selected), 'migration_workbook_asset_outside_confirmed_wave')
                 result['migration_assets'] = rows
@@ -1455,6 +1491,10 @@ def packet_check(root, packet_relative):
                     "assignment", "assignment_sha256", "product_context", "stage_context", "migration_wave", "migration_updates", "migration_assets", "migration_assignment_required"):
             if saved.get(key) != current.get(key):
                 findings.append({"code": "packet_context_changed", "field": key})
+        # Pre-routing engagements may have older packets. A pinned route must always match.
+        if ('migration_route' in saved or obj.get('migration_route') or obj.get('coordinator_handoff')) and (
+                saved.get('migration_route') != current.get('migration_route')):
+            findings.append({"code": "packet_context_changed", "field": "migration_route"})
         if "migration_brief" in saved and saved["migration_brief"] != current.get("migration_brief"):
             findings.append({"code": "packet_context_changed", "field": "migration_brief"})
         old_context, new_context = saved.get("design_context", {}), current.get("design_context", {})
@@ -1498,7 +1538,9 @@ def main():
     cmd.add_argument("--name")
     cmd.add_argument("--mode", choices=("net-new", "migration", "enhancement"))
     cmd.add_argument("--migration-treatment", choices=TREATMENTS)
-    cmd.add_argument("--surface", choices=("dashboard", "app", "report", "both"))
+    cmd.add_argument("--surface", choices=("dashboard", "app", "report", "both", "workbook"))
+    cmd.add_argument("--assessment", type=Path)
+    cmd.add_argument("--method", choices=("accelerator", "importer"), default="accelerator")
     cmd.add_argument("--source-platform", help="migration source product, e.g. looker or tableau")
     cmd.add_argument("--source-kind", help="migration source artifact, e.g. dashboard, look, or workbook")
     cmd.add_argument("--dashboard-fit", metavar="BASIS",
@@ -1513,6 +1555,20 @@ def main():
     cmd.add_argument('--modeling-lane', choices=('omni-only',), help='Prepare or reuse a governed Topic for a standalone App or dashboard')
     cmd.add_argument('--context-policy', choices=('bounded-context-v1', 'legacy-index-v1'), default='bounded-context-v1',
                      help='new CLI projects require bounded context receipts for managed dispatch; existing projects keep their policy')
+    cmd = commands.add_parser("migration-assess", help="Read pinned observations before selecting a destination")
+    cmd.add_argument("--assessment", type=Path, required=True)
+    cmd.add_argument("--migration-treatment", choices=TREATMENTS, required=True)
+    cmd.add_argument("--method", choices=("accelerator", "importer"), default="accelerator")
+    cmd = commands.add_parser("migration-successor", help="Preview a correction or confirm a linked successor")
+    cmd.add_argument("--project", required=True)
+    cmd.add_argument("--assessment", type=Path, required=True)
+    cmd.add_argument("--surface", choices=("dashboard", "app", "report", "both", "workbook"), required=True)
+    cmd.add_argument("--method", choices=("accelerator", "importer"), required=True)
+    cmd.add_argument("--output")
+    cmd.add_argument("--confirmation")
+    cmd = commands.add_parser("migration-gap", help="Narrow, read-only DMA model handoff")
+    cmd.add_argument("--project", required=True)
+    cmd.add_argument('--model-scope-decision', type=Path)
     cmd = commands.add_parser("migration-select", help="Record the user's treatment for a pending migration handoff")
     cmd.add_argument("--project", required=True)
     cmd.add_argument("--migration-treatment", choices=TREATMENTS, required=True)
@@ -1602,7 +1658,16 @@ def main():
                 result = init(args.output, args.name, args.mode, args.surface, args.branding, args.website,
                               args.selection_policy, args.context_policy, args.modeling_lane, args.migration_treatment,
                               source_platform=args.source_platform, source_kind=args.source_kind, requires_app=args.requires_app,
-                              dashboard_fit=args.dashboard_fit)
+                              dashboard_fit=args.dashboard_fit, assessment=args.assessment, method=args.method)
+        elif args.command == 'migration-assess':
+            helper = routing_helper('migration_route')
+            result = helper.assess(helper.read_capture(args.assessment), args.migration_treatment, args.method)
+        elif args.command == 'migration-gap':
+            result = routing_helper('migration_route').handoff(args.project,
+                read_json(args.model_scope_decision)[0] if args.model_scope_decision else None)
+        elif args.command == 'migration-successor':
+            result = routing_helper('migration_route').successor(args.project, args.assessment, args.surface, args.method,
+                output=args.output, confirmation=read_json(args.confirmation)[0] if args.confirmation else None)
         elif args.command == "migration-select":
             result = select_migration_treatment(args.project, args.migration_treatment)
         elif args.command == 'domo-plan-source':

@@ -1,5 +1,7 @@
 # Enter, build and assess an artifact engagement
 
+For a new migration, follow [migration routing](migration-routing.md) before choosing a surface. Resume the saved coordinator, scope and method across workers and connection changes. Assess a new 1:1 Sigma analysis before initialization. An available BI Importer never changes the selected workflow.
+
 For bounded context and opt-in review continuity, use [incremental work](incremental-work.md).
 For a host-neutral MCP/CLI lifecycle surface and observed worker recovery, use
 [host execution](host-execution.md). Qualify the actual tool/permission boundary;

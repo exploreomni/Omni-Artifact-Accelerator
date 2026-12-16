@@ -246,7 +246,11 @@ class ReportRoutingTests(unittest.TestCase):
         self.assertEqual([x['asset_key'] for x in W.surface_items(req, 'report')], ['printed'])
         candidate = self.root / 'deliverables/candidate.json'; P.write_json(candidate, {'surface': 'app'})
         path = 'contracts/visuals.json'; P.write_json(self.root / path, {})
-        with patch.object(W, 'requirements', return_value=(self.root, {'surface': ['report'], 'items': []})):
+        with self.assertRaisesRegex(ValueError, 'requirements.invalid_contract'):
+            W.coverage(self.root, path, 'deliverables/candidate.json', [], 'evidence/coverage.json')
+        # Exercise the destination check after the current inventory validator succeeds.
+        validated = self.root, {'surface': ['report'], 'items': []}, {'mode': 'migration'}, 'sigma'
+        with patch.object(W, '_validated_requirements', return_value=validated):
             with self.assertRaisesRegex(ValueError, 'report_candidate_surface_required'):
                 W.coverage(self.root, path, 'deliverables/candidate.json', [], 'evidence/coverage.json')
         self.assertFalse((self.root / 'evidence/coverage.json').exists())
