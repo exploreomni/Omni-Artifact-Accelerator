@@ -54,6 +54,8 @@ CASES = {
     "wave-parity-bridge": "tests/test_wave_parity_bridge.py",
     "migration-batch-intake": "tests/test_migration_batch_intake.py",
     "looker-parity": "tests/test_looker_parity.py",
+    "looker-workbook-audit": "tests/test_looker_workbook_audit.py",
+    "looker-row-limits": "tests/test_looker_row_limits.py",
     "looker-maps": "tests/test_looker_maps.py",
     "looker-presentation": "tests/test_looker_presentation.py",
     "dashboard-render": "tests/test_dashboard_render.py",

@@ -4,6 +4,8 @@ Use one captured Looker scope for a native Omni dashboard, an App, or both. A so
 
 ## Intake and source boundary
 
+For Looker migrations with a dashboard destination, use the [read-only workbook pilot](looker-workbook-pilot.md) on existing published targets before proposing model changes, at sign-off and after an outside rebuild. Keep the current coordinator. Send only the scoped dependencies to DMA and reconcile its proposal here. The pilot cannot approve or apply a change.
+
 Record the dashboard URL/native ID, selected tabs, actual source deployment/API context, important tasks, personas, source filters and data timing. Preserve LookML IDs as opaque IDs. Reuse the existing route decision: `reuse_existing`, `omni_semantic_reconstruction`, `warehouse_first_refactor`, or unresolved `unselected`. Surface choice does not authorize warehouse work.
 
 For [one-for-one dashboards](work-intent.md#one-for-one-dashboards), preserve the dashboard ID, supplied filter URL, layout, visual configuration and source branding. Ask only about missing evidence or an explicit adaptation. When a redesign introduces new branding, ask for the company website and approved assets. Track origin, permission, intended use and fallbacks for supplied imagery.
