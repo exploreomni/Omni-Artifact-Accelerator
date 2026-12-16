@@ -135,7 +135,8 @@ def apply_edits(html, patch, regions):
     return html
 
 
-class AppNativeAdapter(n.NativeAdapter):
+class AppEvidence(n.DashboardEvidence):
+    """Replay retained App proofs without initializing credentials, stores or a live adapter."""
     def _topics(self, inspection, state, snapshot=None, *, readback=False, controls=None, app_html=None):
         result = super()._topics(inspection, state, snapshot, readback=readback,
                                   controls=controls, app_html=app_html)
@@ -162,12 +163,6 @@ class AppNativeAdapter(n.NativeAdapter):
         return {"snapshot": baseline["semantic_snapshot"], "app_html": html,
                 "controls": {"data": data, "order": list(data)}}
 
-    def __init__(self, workspace, target, runner=None, http=None):
-        super().__init__(workspace, target, runner=runner, http=http)
-        self.store = self.root / ".omni-app-native"
-        need(not self.store.is_symlink(), "app.symlink_store")
-        self.store.mkdir(mode=0o700, exist_ok=True)
-
     def _path(self, relative, exists=True):
         if isinstance(relative, str) and relative.startswith(".omni-native/"):
             relative = relative.replace(".omni-native/", ".omni-app-native/", 1)
@@ -185,65 +180,6 @@ class AppNativeAdapter(n.NativeAdapter):
         need("app" in req.get("surface", []) and req["route"] != "unselected" and req.get("route_reference"),
              "app.selected_surface_and_route_required")
         return req
-
-    def capabilities(self):
-        base = super().capabilities()
-        result = {"contract": CONTRACT, "surface": "app", "document_cli": base,
-            "api": {"schema_url": SCHEMA_URL, "schema_sha256": SCHEMA_SHA256, "reviewed": "2026-10-22",
-                    "release_label": "experimental", "methods": ["GET", "PATCH", "PUT"],
-                    "route": "/api/v2/documents/{documentId}/draft/{draftId}/app"},
-            "native_runtime": "reviewed_native_bridge_required_not_a_public_sdk", "tenant_exercised": False,
-            "settings_changes": False, "initial_construction": "exclusive_workbook_only_draft_locked_settings", "query_changes": False, "publication_supported": False, "draft_export_supported": False}
-        result["capability_sha256"] = n.digest(result)
-        self._write(".omni-app-native/capabilities.json", result)
-        return result
-
-    def _app_route(self):
-        return f"/v2/documents/{self.target.document_id}/draft/{self.target.draft_id}/app"
-
-    def inspect(self):
-        return self._inspect(False)
-
-    def inspect_initial(self):
-        return self._inspect(True)
-
-    def _inspect(self, allow_initial):
-        identity = self._identity()
-        drafts = self._cli(["documents", "list-drafts", self.target.document_id])
-        need(type(drafts) is list, "app.draft_list_shape")
-        selected = [d for d in drafts if type(d) is dict and d.get("identifier") == self.target.draft_id]
-        need(len(selected) == 1, "app.named_draft_missing")
-        meta = selected[0]
-        branch = meta.get("branch")
-        need(meta.get("publishedIdentifier") == self.target.document_id and meta.get("status") == "active" and
-             meta.get("draftOutOfDate") is False and "branch" in meta and
-             (branch is None or type(branch) is dict) and
-             (branch.get("id") if branch else None) == self.target.branch_id, "app.draft_context_mismatch")
-        document = self._cli(["documents", "v2-get-draft", self.target.document_id, self.target.draft_id])
-        need(type(document) is dict and document.get("modelId") == self.target.model_id and
-             document.get("workbookModelId") == meta.get("workbookModelId") and bool(document.get("workbookModelId")) and
-             type(document.get("queryPresentations", {}).get("data")) is dict and
-             type(document.get("queryPresentations", {}).get("order")) is list and
-             not any(key in document for key in ("containers", "controls", "settings")), "app.existing_app_only")
-        has_app = "app" in document
-        need((has_app and type(document["app"]) is dict and set(document["app"]) == {"url"} and
-              document["app"]["url"] == "/api" + self._app_route()) or (allow_initial and not has_app),
-             "app.existing_app_only")
-        need(document.get("draftOf", {}).get("identifier") == self.target.document_id, "app.document_identity_mismatch")
-        status, _, raw = self._rest("GET", self._app_route())
-        if has_app:
-            need(status == 200, "app.native_read_failed")
-            app = n.decode(raw)
-            need(type(app) is dict and set(app) == {"html", "settings"} and type(app["html"]) is str and
-                 0 < len(app["html"].encode()) <= MAX_HTML and type(app["settings"]) is dict, "app.read_shape_changed")
-        else:
-            need(status == 404, "app.initial_absence_not_confirmed")
-            app = None
-        result = {"surface": "app", "state": document, "app": app, "draft_context": meta,
-                  "identity": identity, "target": asdict(self.target)}
-        result["snapshot_sha256"] = n.digest(result)
-        self._write(".omni-app-native/inspection.json", result)
-        return result
 
     def _validate_bindings(self, bindings, requirements, inspection):
         need(type(bindings) is list and 1 <= len(bindings) <= 48, "app.bindings_required")
@@ -402,35 +338,6 @@ class AppNativeAdapter(n.NativeAdapter):
                 _script_fragment(body["html"], fragment)
         return review, evidence
 
-    def capture_initial_baseline(self, spec_path, output_relative):
-        spec = self._read(spec_path)
-        need(spec.get("schema_version") == 1 and spec.get("kind") == "analyst_initial_omni_app_baseline_spec" and
-             s.cw.text(spec.get("review_ref")), "app.initial_baseline_spec_required")
-        req = self._requirements([spec["requirements_path"]])
-        inspection = self.inspect_initial()
-        need(inspection["app"] is None, "app.initial_requires_workbook_only_draft")
-        body = initial_body(self._read(spec["body_path"]))
-        self._validate_bindings(spec["bindings"], req, inspection)
-        runtime, evidence, selectors = self._runtime(spec["runtime_path"], req, spec["bindings"], body["html"])
-        review, review_evidence = self._construction_review(spec["construction_review_path"], body, runtime)
-        snapshot = self._semantic_snapshot(selectors, inspection)
-        _, project = w.ap.load_project(self.root)
-        record = s.cw.sealed({"schema_version": 1, "kind": INITIAL_BASELINE, "surface": "app", "project_id": project["id"],
-            "target": asdict(self.target), "route": req["route"], "route_reference": req["route_reference"],
-            "spec": self._pin(spec_path), "requirements": self._pin(spec["requirements_path"]),
-            "runtime": self._pin(spec["runtime_path"]), "runtime_evidence": evidence,
-            "body": self._pin(spec["body_path"]), "initial_body": body,
-            "construction_review": self._pin(spec["construction_review_path"]), "construction_contract": review,
-            "construction_evidence": review_evidence,
-            "source_files": [self._pin(p["path"]) for p in req["source_files"]], "bindings": spec["bindings"],
-            "runtime_contract": runtime, "semantic_selectors": selectors, "inspection": inspection,
-            "semantic_snapshot": snapshot, "semantic_sha256": n.digest(snapshot),
-            "selected_backend": s.selected_backend(self.root, req, w),
-            "native_verified": False, "business_accepted": False, "authorizes_target_write": False})
-        self._write(output_relative, record, exclusive=True)
-        return {"status": "baseline_captured", "surface": "app", "operation": "initial_put", "baseline_sha256": record["sha256"],
-                "file": self._pin(output_relative), "bindings": len(spec["bindings"]), "native_verified": False}
-
     def initial_baseline(self, path, live=None):
         baseline = self._read(path)
         s.cw.check_seal(baseline, INITIAL_BASELINE)
@@ -464,39 +371,6 @@ class AppNativeAdapter(n.NativeAdapter):
              "app.current_semantic_context_drift")
         return baseline
 
-    def prepare_initial(self, spec_path):
-        self._stage_gate("build")
-        spec = self._read(spec_path)
-        need(spec.get("schema_version") == 1 and spec.get("kind") == "analyst_native_app_initial_spec" and
-             s.cw.text(spec.get("review_ref")), "app.initial_candidate_spec_required")
-        body = initial_body(self._read(spec["body_path"]))
-        engagement = self._stage_gate("build", body["html"].encode("utf-8"))
-        caps, before = self.capabilities(), self.inspect_initial()
-        need(before["app"] is None, "app.initial_requires_workbook_only_draft")
-        baseline = self.initial_baseline(spec["baseline_path"], before)
-        need(spec["requirements_path"] == baseline["requirements"]["path"] and
-             spec["body_path"] == baseline["body"]["path"], "app.initial_candidate_paths")
-        need(body == initial_body(self._read(spec["body_path"])), "app.initial_body_changed")
-        candidate = {"contract": CONTRACT, "surface": "app", "operation": "initial_put", "target": asdict(self.target), "created_at": n.now(),
-            "spec": self._pin(spec_path), "baseline": self._pin(spec["baseline_path"]),
-            "requirements": self._pin(spec["requirements_path"]), "body_file": self._pin(spec["body_path"]),
-            "initial_body": body, "before": before, "expected_app": body,
-            "semantic_sha256": baseline["semantic_sha256"], "capability_sha256": caps["capability_sha256"],
-            "validation": "prepared_only", "native_verified": False, "business_accepted": False,
-            "runtime_validation": "reviewed_construction_contract_independent_native_cases_required"}
-        topics = self._topics(before, before["state"], **self._topic_inputs(baseline, body["html"]))
-        if topics is not None:
-            candidate["dma_topics"] = topics
-        if engagement is not None:
-            candidate["engagement"] = engagement
-        digest = n.digest(candidate)
-        candidate["candidate_sha256"] = digest
-        path = f".omni-app-native/candidates/{digest}.json"
-        self._stage_gate("build", body["html"].encode("utf-8"), expected=engagement, execution=True)
-        self._write(path, candidate, exclusive=True)
-        return {"status": "prepared", "surface": "app", "operation": "initial_put", "candidate_sha256": digest, "path": path,
-                "native_verified": False}
-
     def _initial_candidate(self, value, check_evidence):
         need(value["before"]["app"] is None and "app" not in value["before"]["state"] and
              not any(k in value["before"]["state"] for k in ("containers", "controls", "settings")) and
@@ -516,29 +390,6 @@ class AppNativeAdapter(n.NativeAdapter):
             self._current_topics(value, value["before"], value["before"]["state"],
                                  **self._topic_inputs(baseline, value["expected_app"]["html"]))
         return value
-
-    def capture_baseline(self, spec_path, output_relative):
-        spec = self._read(spec_path)
-        need(spec.get("schema_version") == 1 and spec.get("kind") == "analyst_existing_omni_app_baseline_spec" and
-             s.cw.text(spec.get("review_ref")), "app.baseline_spec_required")
-        req = self._requirements([spec["requirements_path"]])
-        inspection = self.inspect()
-        self._validate_bindings(spec["bindings"], req, inspection)
-        runtime, evidence, selectors = self._runtime(spec["runtime_path"], req, spec["bindings"], inspection["app"]["html"])
-        snapshot = self._semantic_snapshot(selectors, inspection)
-        _, project = w.ap.load_project(self.root)
-        record = s.cw.sealed({"schema_version": 1, "kind": BASELINE, "surface": "app", "project_id": project["id"],
-            "target": asdict(self.target), "route": req["route"], "route_reference": req["route_reference"],
-            "spec": self._pin(spec_path), "requirements": self._pin(spec["requirements_path"]),
-            "runtime": self._pin(spec["runtime_path"]), "runtime_evidence": evidence,
-            "source_files": [self._pin(p["path"]) for p in req["source_files"]], "bindings": spec["bindings"],
-            "runtime_contract": runtime, "semantic_selectors": selectors, "inspection": inspection,
-            "semantic_snapshot": snapshot, "semantic_sha256": n.digest(snapshot),
-            "selected_backend": s.selected_backend(self.root, req, w),
-            "native_verified": False, "business_accepted": False, "authorizes_target_write": False})
-        self._write(output_relative, record, exclusive=True)
-        return {"status": "baseline_captured", "surface": "app", "baseline_sha256": record["sha256"],
-                "file": self._pin(output_relative), "bindings": len(spec["bindings"]), "native_verified": False}
 
     def baseline(self, path, live=None):
         baseline = self._read(path)
@@ -568,42 +419,6 @@ class AppNativeAdapter(n.NativeAdapter):
         need(snapshot == baseline["semantic_snapshot"] and n.digest(snapshot) == baseline["semantic_sha256"],
              "app.current_semantic_context_drift")
         return baseline
-
-    def prepare(self, spec_path):
-        self._stage_gate("build")
-        spec = self._read(spec_path)
-        need(spec.get("schema_version") == 1 and spec.get("kind") == "analyst_native_app_spec" and
-             s.cw.text(spec.get("review_ref")), "app.candidate_spec_required")
-        saved = self.baseline(spec["baseline_path"])
-        patch = self._read(spec["patch_path"])
-        expected = apply_edits(saved["inspection"]["app"]["html"], patch, spec["owned_regions"])
-        engagement = self._stage_gate("build", expected.encode("utf-8"))
-        caps, before = self.capabilities(), self.inspect()
-        baseline = self.baseline(spec["baseline_path"], before)
-        need(baseline["kind"] == BASELINE and spec["requirements_path"] == baseline["requirements"]["path"], "app.requirements_mismatch")
-        need(patch == self._read(spec["patch_path"]) and
-             expected == apply_edits(before["app"]["html"], patch, spec["owned_regions"]), "app.candidate_input_changed")
-        req = self._requirements([spec["requirements_path"]])
-        self._runtime(baseline["runtime"]["path"], req, baseline["bindings"], expected)
-        candidate = {"contract": CONTRACT, "surface": "app", "target": asdict(self.target), "created_at": n.now(),
-            "spec": self._pin(spec_path), "baseline": self._pin(spec["baseline_path"]),
-            "requirements": self._pin(spec["requirements_path"]), "patch_file": self._pin(spec["patch_path"]),
-            "patch": patch, "owned_regions": spec["owned_regions"], "before": before,
-            "expected_app": {"html": expected, "settings": before["app"]["settings"]},
-            "semantic_sha256": baseline["semantic_sha256"], "capability_sha256": caps["capability_sha256"],
-            "validation": "prepared_only", "native_verified": False, "business_accepted": False,
-            "runtime_validation": "retained_reviewed_fragments_only"}
-        topics = self._topics(before, before["state"], **self._topic_inputs(baseline, expected))
-        if topics is not None:
-            candidate["dma_topics"] = topics
-        if engagement is not None:
-            candidate["engagement"] = engagement
-        digest = n.digest(candidate)
-        candidate["candidate_sha256"] = digest
-        path = f".omni-app-native/candidates/{digest}.json"
-        self._stage_gate("build", expected.encode("utf-8"), expected=engagement, execution=True)
-        self._write(path, candidate, exclusive=True)
-        return {"status": "prepared", "surface": "app", "candidate_sha256": digest, "path": path, "native_verified": False}
 
     def _candidate(self, digest, check_evidence=True):
         need(type(digest) is str and n.HASH.fullmatch(digest), "app.candidate_digest")
@@ -656,6 +471,190 @@ class AppNativeAdapter(n.NativeAdapter):
                 observed["state"] == expected_state and
                 observed["identity"] == candidate["before"]["identity"])
 
+class AppNativeAdapter(AppEvidence, n.NativeAdapter):
+    def __init__(self, workspace, target, runner=None, http=None, *, managed_host=None):
+        super().__init__(workspace, target, runner=runner, http=http, managed_host=managed_host)
+
+    def capabilities(self):
+        base = super().capabilities()
+        result = {"contract": CONTRACT, "surface": "app", "document_cli": base,
+            "api": {"schema_url": SCHEMA_URL, "schema_sha256": SCHEMA_SHA256, "reviewed": "2026-10-22",
+                    "release_label": "experimental", "methods": ["GET", "PATCH", "PUT"],
+                    "route": "/api/v2/documents/{documentId}/draft/{draftId}/app"},
+            "native_runtime": "reviewed_native_bridge_required_not_a_public_sdk", "tenant_exercised": False,
+            "settings_changes": False, "initial_construction": "exclusive_workbook_only_draft_locked_settings", "query_changes": False, "publication_supported": False, "draft_export_supported": False}
+        result["capability_sha256"] = n.digest(result)
+        self._write(".omni-app-native/capabilities.json", result)
+        return result
+
+    def _app_route(self):
+        return f"/v2/documents/{self.target.document_id}/draft/{self.target.draft_id}/app"
+
+    def inspect(self):
+        return self._inspect(False)
+
+    def inspect_initial(self):
+        return self._inspect(True)
+
+    def _inspect(self, allow_initial):
+        identity = self._identity()
+        drafts = self._cli(["documents", "list-drafts", self.target.document_id])
+        need(type(drafts) is list, "app.draft_list_shape")
+        selected = [d for d in drafts if type(d) is dict and d.get("identifier") == self.target.draft_id]
+        need(len(selected) == 1, "app.named_draft_missing")
+        meta = selected[0]
+        branch = meta.get("branch")
+        need(meta.get("publishedIdentifier") == self.target.document_id and meta.get("status") == "active" and
+             meta.get("draftOutOfDate") is False and "branch" in meta and
+             (branch is None or type(branch) is dict) and
+             (branch.get("id") if branch else None) == self.target.branch_id, "app.draft_context_mismatch")
+        document = self._cli(["documents", "v2-get-draft", self.target.document_id, self.target.draft_id])
+        need(type(document) is dict and document.get("modelId") == self.target.model_id and
+             document.get("workbookModelId") == meta.get("workbookModelId") and bool(document.get("workbookModelId")) and
+             type(document.get("queryPresentations", {}).get("data")) is dict and
+             type(document.get("queryPresentations", {}).get("order")) is list and
+             not any(key in document for key in ("containers", "controls", "settings")), "app.existing_app_only")
+        has_app = "app" in document
+        need((has_app and type(document["app"]) is dict and set(document["app"]) == {"url"} and
+              document["app"]["url"] == "/api" + self._app_route()) or (allow_initial and not has_app),
+             "app.existing_app_only")
+        need(document.get("draftOf", {}).get("identifier") == self.target.document_id, "app.document_identity_mismatch")
+        status, _, raw = self._rest("GET", self._app_route())
+        if has_app:
+            need(status == 200, "app.native_read_failed")
+            app = n.decode(raw)
+            need(type(app) is dict and set(app) == {"html", "settings"} and type(app["html"]) is str and
+                 0 < len(app["html"].encode()) <= MAX_HTML and type(app["settings"]) is dict, "app.read_shape_changed")
+        else:
+            need(status == 404, "app.initial_absence_not_confirmed")
+            app = None
+        result = {"surface": "app", "state": document, "app": app, "draft_context": meta,
+                  "identity": identity, "target": asdict(self.target)}
+        result["snapshot_sha256"] = n.digest(result)
+        self._write(".omni-app-native/inspection.json", result)
+        return result
+
+    def capture_initial_baseline(self, spec_path, output_relative):
+        spec = self._read(spec_path)
+        need(spec.get("schema_version") == 1 and spec.get("kind") == "analyst_initial_omni_app_baseline_spec" and
+             s.cw.text(spec.get("review_ref")), "app.initial_baseline_spec_required")
+        req = self._requirements([spec["requirements_path"]])
+        inspection = self.inspect_initial()
+        need(inspection["app"] is None, "app.initial_requires_workbook_only_draft")
+        body = initial_body(self._read(spec["body_path"]))
+        self._validate_bindings(spec["bindings"], req, inspection)
+        runtime, evidence, selectors = self._runtime(spec["runtime_path"], req, spec["bindings"], body["html"])
+        review, review_evidence = self._construction_review(spec["construction_review_path"], body, runtime)
+        snapshot = self._semantic_snapshot(selectors, inspection)
+        _, project = w.ap.load_project(self.root)
+        record = s.cw.sealed({"schema_version": 1, "kind": INITIAL_BASELINE, "surface": "app", "project_id": project["id"],
+            "target": asdict(self.target), "route": req["route"], "route_reference": req["route_reference"],
+            "spec": self._pin(spec_path), "requirements": self._pin(spec["requirements_path"]),
+            "runtime": self._pin(spec["runtime_path"]), "runtime_evidence": evidence,
+            "body": self._pin(spec["body_path"]), "initial_body": body,
+            "construction_review": self._pin(spec["construction_review_path"]), "construction_contract": review,
+            "construction_evidence": review_evidence,
+            "source_files": [self._pin(p["path"]) for p in req["source_files"]], "bindings": spec["bindings"],
+            "runtime_contract": runtime, "semantic_selectors": selectors, "inspection": inspection,
+            "semantic_snapshot": snapshot, "semantic_sha256": n.digest(snapshot),
+            "selected_backend": s.selected_backend(self.root, req, w),
+            "native_verified": False, "business_accepted": False, "authorizes_target_write": False})
+        self._write(output_relative, record, exclusive=True)
+        return {"status": "baseline_captured", "surface": "app", "operation": "initial_put", "baseline_sha256": record["sha256"],
+                "file": self._pin(output_relative), "bindings": len(spec["bindings"]), "native_verified": False}
+
+    def prepare_initial(self, spec_path):
+        self._stage_gate("build")
+        spec = self._read(spec_path)
+        need(spec.get("schema_version") == 1 and spec.get("kind") == "analyst_native_app_initial_spec" and
+             s.cw.text(spec.get("review_ref")), "app.initial_candidate_spec_required")
+        body = initial_body(self._read(spec["body_path"]))
+        engagement = self._stage_gate("build", body["html"].encode("utf-8"))
+        caps, before = self.capabilities(), self.inspect_initial()
+        need(before["app"] is None, "app.initial_requires_workbook_only_draft")
+        baseline = self.initial_baseline(spec["baseline_path"], before)
+        need(spec["requirements_path"] == baseline["requirements"]["path"] and
+             spec["body_path"] == baseline["body"]["path"], "app.initial_candidate_paths")
+        need(body == initial_body(self._read(spec["body_path"])), "app.initial_body_changed")
+        candidate = {"contract": CONTRACT, "surface": "app", "operation": "initial_put", "target": asdict(self.target), "created_at": n.now(),
+            "spec": self._pin(spec_path), "baseline": self._pin(spec["baseline_path"]),
+            "requirements": self._pin(spec["requirements_path"]), "body_file": self._pin(spec["body_path"]),
+            "initial_body": body, "before": before, "expected_app": body,
+            "semantic_sha256": baseline["semantic_sha256"], "capability_sha256": caps["capability_sha256"],
+            "validation": "prepared_only", "native_verified": False, "business_accepted": False,
+            "runtime_validation": "reviewed_construction_contract_independent_native_cases_required"}
+        topics = self._topics(before, before["state"], **self._topic_inputs(baseline, body["html"]))
+        if topics is not None:
+            candidate["dma_topics"] = topics
+        if engagement is not None:
+            candidate["engagement"] = engagement
+        digest = n.digest(candidate)
+        candidate["candidate_sha256"] = digest
+        path = f".omni-app-native/candidates/{digest}.json"
+        self._stage_gate("build", body["html"].encode("utf-8"), expected=engagement, execution=True)
+        self._write(path, candidate, exclusive=True)
+        return {"status": "prepared", "surface": "app", "operation": "initial_put", "candidate_sha256": digest, "path": path,
+                "native_verified": False}
+
+    def capture_baseline(self, spec_path, output_relative):
+        spec = self._read(spec_path)
+        need(spec.get("schema_version") == 1 and spec.get("kind") == "analyst_existing_omni_app_baseline_spec" and
+             s.cw.text(spec.get("review_ref")), "app.baseline_spec_required")
+        req = self._requirements([spec["requirements_path"]])
+        inspection = self.inspect()
+        self._validate_bindings(spec["bindings"], req, inspection)
+        runtime, evidence, selectors = self._runtime(spec["runtime_path"], req, spec["bindings"], inspection["app"]["html"])
+        snapshot = self._semantic_snapshot(selectors, inspection)
+        _, project = w.ap.load_project(self.root)
+        record = s.cw.sealed({"schema_version": 1, "kind": BASELINE, "surface": "app", "project_id": project["id"],
+            "target": asdict(self.target), "route": req["route"], "route_reference": req["route_reference"],
+            "spec": self._pin(spec_path), "requirements": self._pin(spec["requirements_path"]),
+            "runtime": self._pin(spec["runtime_path"]), "runtime_evidence": evidence,
+            "source_files": [self._pin(p["path"]) for p in req["source_files"]], "bindings": spec["bindings"],
+            "runtime_contract": runtime, "semantic_selectors": selectors, "inspection": inspection,
+            "semantic_snapshot": snapshot, "semantic_sha256": n.digest(snapshot),
+            "selected_backend": s.selected_backend(self.root, req, w),
+            "native_verified": False, "business_accepted": False, "authorizes_target_write": False})
+        self._write(output_relative, record, exclusive=True)
+        return {"status": "baseline_captured", "surface": "app", "baseline_sha256": record["sha256"],
+                "file": self._pin(output_relative), "bindings": len(spec["bindings"]), "native_verified": False}
+
+    def prepare(self, spec_path):
+        self._stage_gate("build")
+        spec = self._read(spec_path)
+        need(spec.get("schema_version") == 1 and spec.get("kind") == "analyst_native_app_spec" and
+             s.cw.text(spec.get("review_ref")), "app.candidate_spec_required")
+        saved = self.baseline(spec["baseline_path"])
+        patch = self._read(spec["patch_path"])
+        expected = apply_edits(saved["inspection"]["app"]["html"], patch, spec["owned_regions"])
+        engagement = self._stage_gate("build", expected.encode("utf-8"))
+        caps, before = self.capabilities(), self.inspect()
+        baseline = self.baseline(spec["baseline_path"], before)
+        need(baseline["kind"] == BASELINE and spec["requirements_path"] == baseline["requirements"]["path"], "app.requirements_mismatch")
+        need(patch == self._read(spec["patch_path"]) and
+             expected == apply_edits(before["app"]["html"], patch, spec["owned_regions"]), "app.candidate_input_changed")
+        req = self._requirements([spec["requirements_path"]])
+        self._runtime(baseline["runtime"]["path"], req, baseline["bindings"], expected)
+        candidate = {"contract": CONTRACT, "surface": "app", "target": asdict(self.target), "created_at": n.now(),
+            "spec": self._pin(spec_path), "baseline": self._pin(spec["baseline_path"]),
+            "requirements": self._pin(spec["requirements_path"]), "patch_file": self._pin(spec["patch_path"]),
+            "patch": patch, "owned_regions": spec["owned_regions"], "before": before,
+            "expected_app": {"html": expected, "settings": before["app"]["settings"]},
+            "semantic_sha256": baseline["semantic_sha256"], "capability_sha256": caps["capability_sha256"],
+            "validation": "prepared_only", "native_verified": False, "business_accepted": False,
+            "runtime_validation": "retained_reviewed_fragments_only"}
+        topics = self._topics(before, before["state"], **self._topic_inputs(baseline, expected))
+        if topics is not None:
+            candidate["dma_topics"] = topics
+        if engagement is not None:
+            candidate["engagement"] = engagement
+        digest = n.digest(candidate)
+        candidate["candidate_sha256"] = digest
+        path = f".omni-app-native/candidates/{digest}.json"
+        self._stage_gate("build", expected.encode("utf-8"), expected=engagement, execution=True)
+        self._write(path, candidate, exclusive=True)
+        return {"status": "prepared", "surface": "app", "candidate_sha256": digest, "path": path, "native_verified": False}
+
     def execute(self, candidate_sha256, authorization_ref):
         return self._execute(candidate_sha256, authorization_ref, False)
 
@@ -672,6 +671,10 @@ class AppNativeAdapter(n.NativeAdapter):
             need((candidate.get("operation") == "initial_put") is initial, "app.separate_initial_authorization_required")
             intent = f".omni-app-native/executions/{candidate_sha256}/intent.json"
             need(not self._path(intent, exists=False).exists(), "app.intent_exists_reconcile_never_replay")
+            approval = self._approval("app_initial_put" if initial else "app_draft_patch", candidate_sha256,
+                                      candidate["initial_body"] if initial else candidate["patch"], authorization_ref)
+            if approval:
+                candidate = self._candidate(candidate_sha256)
             need(self.capabilities()["capability_sha256"] == candidate["capability_sha256"], "app.capability_changed")
             before = self.inspect_initial() if initial else self.inspect()
             need(before == candidate["before"], "app.draft_or_identity_drift")
@@ -681,13 +684,14 @@ class AppNativeAdapter(n.NativeAdapter):
                 "semantic_sha256": baseline["semantic_sha256"], "native_verified": False, "business_accepted": False, "published": False}
             if initial:
                 receipt["operation"] = "initial_put"
+            receipt.update(approval)
             self._stage_gate("release", content, expected=candidate.get("engagement"), execution=True)
             receipt.update(self._current_topics(candidate, before, before["state"],
                            **self._topic_inputs(baseline, candidate["expected_app"]["html"])))
             self._write(intent, receipt, exclusive=True)
             try:
                 status, _, raw = self._rest("PUT" if initial else "PATCH", self._app_route(),
-                                            candidate["initial_body"] if initial else candidate["patch"])
+                                            candidate["initial_body"] if initial else candidate["patch"], **approval)
                 response = n.decode(raw)
                 need(status == 200 and response.get("identifier") == self.target.document_id and
                      response.get("draftIdentifier") == self.target.draft_id and type(response.get("app")) is dict,
@@ -748,7 +752,7 @@ def validate_delivery(root, candidate_path, execution_receipt_path, coverage_pat
     """Offline recomputation for standalone and real DMA returns; no remote calls."""
     root, _ = w.ap.load_project(root)
     candidate = w.load(root, candidate_path)
-    adapter = AppNativeAdapter(root, n.TargetConfig(**candidate["target"]))
+    adapter = AppEvidence(root, n.TargetConfig(**candidate["target"]))
     need(adapter._candidate(candidate["candidate_sha256"]) == candidate and
          candidate_path == f'.omni-app-native/candidates/{candidate["candidate_sha256"]}.json', "app.delivery_candidate_mismatch")
     baseline = adapter.baseline(candidate["baseline"]["path"])
@@ -777,7 +781,7 @@ def validate_delivery(root, candidate_path, execution_receipt_path, coverage_pat
     need(coverage["requirements"] == w.pin(root, candidate["requirements"]["path"]) and coverage["candidate"] == w.pin(root, candidate_path),
          "app.coverage_binding_mismatch")
     with tempfile.TemporaryDirectory(dir=root / "evidence") as temporary:
-        output = str((Path(temporary) / "coverage.json").relative_to(root))
+        output = (Path(temporary) / "coverage.json").relative_to(root).as_posix()
         w.coverage(root, candidate["requirements"]["path"], candidate_path, [p["path"] for p in coverage["evidence"]], output)
         need(w.load(root, output) == coverage, "app.coverage_changed")
     return {"surface": "app", "target": candidate["target"], "candidate_sha256": candidate["candidate_sha256"],
@@ -808,7 +812,7 @@ def build_return(root, project, scope_relative, spec_path, migration):
          not project.get("dma_import"), "app.standalone_no_dma_required")
     need(scope["sha256"] == spec["scope_sha256"], "app.return_scope_changed")
     baseline = w.load(root, spec["baseline_path"])
-    adapter = AppNativeAdapter(root, n.TargetConfig(**baseline["target"]))
+    adapter = AppEvidence(root, n.TargetConfig(**baseline["target"]))
     adapter.baseline(spec["baseline_path"])
     candidate = w.load(root, spec["candidate_path"])
     need(adapter._candidate(candidate["candidate_sha256"]) == candidate and
@@ -848,7 +852,7 @@ def build_return(root, project, scope_relative, spec_path, migration):
         "authorizes_target_write": False, "origin_authenticated": False, "migration_accepted": False})
 
 
-def main(argv=None):
+def main(argv=None, *, managed_host=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workspace", required=True)
     parser.add_argument("--target", required=True)
@@ -868,9 +872,11 @@ def main(argv=None):
         if name.startswith("execute"):
             command.add_argument("--authorization-ref", required=True)
     args = parser.parse_args(argv)
-    root = Path(args.workspace).resolve(strict=True)
+    if managed_host is None:
+        n.require_native_adapter()
+    root = w.ap.no_links(args.workspace) if sys.platform == "win32" else Path(args.workspace).resolve(strict=True)
     target = w.load(root, args.target)
-    adapter = AppNativeAdapter(root, n.TargetConfig(**target))
+    adapter = AppNativeAdapter(root, n.TargetConfig(**target), managed_host=managed_host)
     if args.command in ("baseline-capture", "baseline-capture-initial"):
         method = adapter.capture_initial_baseline if args.command.endswith("-initial") else adapter.capture_baseline
         result = method(args.spec, args.output)

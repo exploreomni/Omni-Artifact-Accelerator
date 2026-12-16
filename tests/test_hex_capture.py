@@ -551,6 +551,8 @@ class HexCapture(unittest.TestCase):
             C.check_capture(updated["output"])
 
     def test_default_transport_http_errors_bounds_and_no_redirect(self):
+        # Keep the mocked opener in this process on Windows. The worker has a separate transport test.
+        send = C._http_request if sys.platform == "win32" else C.default_transport
         error = HTTPError(
             "https://hex.synthetic.invalid/api/v1/projects/export",
             429,
@@ -570,7 +572,7 @@ class HexCapture(unittest.TestCase):
 
         opener = Opener()
         with patch.object(C, "build_opener", return_value=opener):
-            status, headers, raw = C.default_transport(
+            status, headers, raw = send(
                 "POST",
                 "https://hex.synthetic.invalid/api/v1/projects/export",
                 TOKEN,
@@ -602,7 +604,7 @@ class HexCapture(unittest.TestCase):
         with patch.object(C, "build_opener") as build:
             build.return_value.open.return_value = Response()
             with self.assertRaisesRegex(ValueError, "incomplete_response"):
-                C.default_transport(
+                send(
                     "GET",
                     "https://hex.synthetic.invalid/api/v1/projects/" + P,
                     TOKEN,
@@ -611,7 +613,7 @@ class HexCapture(unittest.TestCase):
                     1,
                 )
             with self.assertRaisesRegex(ValueError, "response_size_limit"):
-                C.default_transport(
+                send(
                     "GET",
                     "https://hex.synthetic.invalid/api/v1/projects/" + P,
                     TOKEN,

@@ -782,6 +782,8 @@ class LookerCapture(unittest.TestCase):
         self.assertEqual(F.decode(checked.stdout), value)
 
     def test_default_transport_preserves_http_error_and_uses_token_scheme(self):
+        # Keep the mocked opener in this process on Windows. The worker has a separate transport test.
+        send = C._http_request if sys.platform == "win32" else C.default_transport
         requests = []
 
         class Opener:
@@ -800,7 +802,7 @@ class LookerCapture(unittest.TestCase):
                 )
 
         with patch.object(C, "build_opener", return_value=Opener()):
-            code, headers, raw = C.default_transport(
+            code, headers, raw = send(
                 "GET",
                 "https://looker.example.invalid/api/4.0/user",
                 TOKEN,

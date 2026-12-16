@@ -7,7 +7,6 @@ import argparse
 import copy
 from datetime import datetime, timedelta, timezone
 import importlib.util
-import os
 from pathlib import Path, PurePosixPath
 import re
 import signal
@@ -19,8 +18,6 @@ from urllib.error import HTTPError
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
-if sys.platform != "win32":
-    import fcntl
 
 # Reuse the reviewed passive file boundary, not another platform's acquisition engine.
 _spec = importlib.util.spec_from_file_location(
@@ -39,8 +36,6 @@ def configure_windows_files(files, windows):
 WINDOWS_FILES = F.windows_files()
 
 
-def require_live_capture():
-    need(sys.platform != "win32", "windows_preview_use_saved_looker_evidence_live_capture_unqualified")
 
 REQUEST = "looker-visual-capture-request.v1"
 ENVELOPE = "looker-visual-capture.v1"
@@ -841,7 +836,8 @@ def load_latest(root, request):
     need(value["request"] == request, "capture_request_changed")
     need(
         value["producer"]["mode"] == "rest"
-        and "windows_file_validator_sha256" not in value["producer"]
+        and value["producer"].get("windows_file_validator_sha256")
+        == (F.raw_sha(Path(WINDOWS_FILES.__file__).read_bytes()) if WINDOWS_FILES else None)
         and value["producer"]["script_sha256"] == F.raw_sha(Path(__file__).read_bytes())
         and value["producer"]["file_validator_sha256"]
         == F.raw_sha(Path(F.__file__).read_bytes()),
@@ -990,7 +986,8 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 def default_transport(method, url, token, body, maximum, timeout):
-    require_live_capture()
+    if sys.platform == "win32":
+        return F.native_worker().transport("looker", method, url, token, body, maximum, timeout)
     need(
         timeout > 0
         and threading.current_thread() is threading.main_thread()
@@ -1005,50 +1002,55 @@ def default_transport(method, url, token, body, maximum, timeout):
     signal.signal(signal.SIGALRM, expired)
     signal.setitimer(signal.ITIMER_REAL, timeout)
     try:
-        request = Request(
-            url,
-            data=body,
-            method=method,
-            headers={
-                "Authorization": "token " + token,
-                "Accept": ("text/plain, application/sql, text/sql"
-                           if urlsplit(url).path.endswith("/run/sql")
-                           else "application/json, image/png"),
-                "Content-Type": "application/json",
-            },
-        )
-        try:
-            response = build_opener(ProxyHandler({}), NoRedirect()).open(
-                request, timeout=timeout
-            )
-        except HTTPError as exc:
-            response = exc
-        with response:
-            raw = response.read(maximum + 1)
-            need(len(raw) <= maximum, "response_size_limit")
-            headers = {
-                k.lower(): v
-                for k, v in response.headers.items()
-                if k.lower()
-                in (
-                    "content-type",
-                    "content-length",
-                    "retry-after",
-                    "etag",
-                    "last-modified",
-                    "location",
-                )
-            }
-            if "content-length" in headers:
-                need(
-                    headers["content-length"].isdigit()
-                    and int(headers["content-length"]) == len(raw),
-                    "incomplete_transfer",
-                )
-            return response.status, headers, raw
+        return _http_request(method, url, token, body, maximum, timeout)
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
+
+
+def _http_request(method, url, token, body, maximum, timeout):
+    request = Request(
+        url,
+        data=body,
+        method=method,
+        headers={
+            "Authorization": "token " + token,
+            "Accept": ("text/plain, application/sql, text/sql"
+                       if urlsplit(url).path.endswith("/run/sql")
+                       else "application/json, image/png"),
+            "Content-Type": "application/json",
+        },
+    )
+    try:
+        response = build_opener(ProxyHandler({}), NoRedirect()).open(
+            request, timeout=timeout
+        )
+    except HTTPError as exc:
+        response = exc
+    with response:
+        raw = response.read(maximum + 1)
+        need(len(raw) <= maximum, "response_size_limit")
+        headers = {
+            k.lower(): v
+            for k, v in response.headers.items()
+            if k.lower()
+            in (
+                "content-type",
+                "content-length",
+                "retry-after",
+                "etag",
+                "last-modified",
+                "location",
+            )
+        }
+        if "content-length" in headers:
+            need(
+                headers["content-length"].isdigit()
+                and int(headers["content-length"]) == len(raw),
+                "incomplete_transfer",
+            )
+        return response.status, headers, raw
+
 
 
 class StopCapture(Exception):
@@ -1673,7 +1675,6 @@ def capture(
     now=None,
 ):
     started = time.monotonic()
-    require_live_capture()
     need(allow_source_read, "source_read_grant_required")
     request = validate_request(request, require_service=True)
     need("compilations" not in request or allow_source_compile, "source_compile_grant_required")
@@ -1683,10 +1684,7 @@ def capture(
         "source_query_grant_required_for_queries_or_renders",
     )
     root = F.private_directory(directory)
-    lock = F.no_links(root / ".capture.lock")
-    fd = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with F.capture_lock(root):
         now = now or utcnow()
         if resume:
             state, output = load_latest(root, request)
@@ -1857,8 +1855,6 @@ def capture(
                 state["gaps"].append("source_contract_or_coherence_rejected")
             output = save(root, state)
         return {"status": state["status"], "output": str(output), "capture": state}
-    finally:
-        os.close(fd)
 
 
 def main(argv=None):
@@ -1883,9 +1879,6 @@ def main(argv=None):
     check.add_argument("--capture", required=True, type=Path)
     args = parser.parse_args(argv)
     try:
-        if args.command == "capture" and sys.platform == "win32":
-            print("windows_preview_use_saved_looker_evidence_live_capture_unqualified", file=sys.stderr)
-            return 1
         if args.command == "check":
             value = check_capture(args.capture)
             result = {

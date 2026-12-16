@@ -1,5 +1,7 @@
 # Native App draft contract
 
+On Windows, use the [managed execution integration](../../omni-bi-engineer/references/omni-build-export.md#managed-execution-on-windows) for named-draft App reads, initial construction and bounded edits. Retained App delivery receipts can be checked offline through `validate_delivery` without a live host. Creation and publication require the [separate operator write boundary](authoring-preflight.md#operator-integrated-write-boundary).
+
 Use `scripts/omni_app_native.py` for bounded changes to an **existing query-backed native Omni App**, or a separately authorized **first App on an existing workbook-only named development draft**. It does not create a document, convert a dashboard, create workbook queries, publish, or render supplied code. Governed workbook queries are prerequisites for both operations. The App design lane does not require an intermediate dashboard.
 
 ## Reviewed official contract

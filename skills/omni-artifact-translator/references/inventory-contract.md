@@ -15,7 +15,16 @@ For Windows, keep the translator and accelerator skills together in the same che
 python -I -S -B .\scripts\translate_artifact.py C:\Evidence\saved.json --format normalized-inventory --output C:\Evidence\projection.json
 ```
 
-Pass `--producer-revision` with the export's producer revision when the format requires it. Windows uses bounded local NTFS reads, rejects reparse points and creates output with a current-user-only ACL. POSIX output uses mode `0600`. Run the source-specific attachment checks separately against the original snapshot. Offline replay works independently of live acquisition. Windows capture commands that require a live session stop before reading credentials. The standard-library example excludes optional packages. For YAML exports use an already approved interpreter configuration with PyYAML available.
+Pass `--producer-revision` with the export's producer revision when the format requires it. Windows uses bounded local NTFS reads, rejects reparse points and creates output with a current-user-only ACL. POSIX output uses mode `0600`. Run the source-specific attachment checks separately against the original snapshot. Offline replay works independently of live acquisition. The standard-library example excludes optional packages. For YAML exports use an already approved interpreter configuration with PyYAML available.
+
+### Connected source capture
+
+Keep the selected source, principal, approved objects, route and destination throughout capture and resume. A denied or missing operation pauses that step. Never change tools to BI Importer, broaden the source scope or infer that a failed request returned an empty inventory. For partial results keep the evidence, pagination state and gaps. Check the last journal entry before continuing an interrupted operation. Unknown submission outcomes need reconciliation before retry.
+
+On native Windows, the REST capture adapters use the selected isolated Python executable and a private working directory. The host bounds the HTTP worker's time and output. Source credentials travel through the private input pipe. The same source-specific read, execution and compilation grants apply on either OS. Keep the two skills in the same reviewed checkout and follow the [Windows setup guide](../../../docs/windows-setup.md) for runtime qualification.
+
+For connected Sigma or Domo, select the reviewed provider executable or Python interpreter and entrypoint, pin the dependency closure and verify the capability contract against the configured source operation. Use an absolute native executable on Windows. Only the source acquisition step receives provider credentials. A successful capability probe leaves live access and target validation unverified. A separate operator-approved Tableau DMA enrichment uses the pinned reader and a private copy of the retained definition.
+
 
 Limits: 8 MiB input, JSON depth 32, 150,000 JSON nodes, 5,000 projected assets, and 48 MiB output. Inputs with duplicate JSON keys, nonfinite numbers, conflicting identities or malformed declared collections fail closed. Split large source scopes coherently outside the parser; do not truncate inputs and claim completeness. Console output contains counts only. The saved JSON retains source expressions and potentially confidential metadata; use approved storage and disclosure boundaries, not a shared public artifact directory.
 

@@ -1,5 +1,7 @@
-"""Original bounded POSIX child transport. Not a sandbox or approval verifier."""
+"""Bounded POSIX children and an optional operator-managed execution boundary."""
+import copy
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -16,6 +18,126 @@ MAX_STDERR = 64 * 1024
 
 class ProcessError(ValueError):
     pass
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+
+
+class ManagedExecutor:
+    """In-process trusted host only. The host enforces pins, deadlines and process isolation.
+
+    No driver lookup, local credential fallback, subprocess or network access here.
+    Hashes correlate the operator's decisions and receipts, never grant permission.
+    """
+    def __init__(self, host, tool, scope):
+        if (tool != "omni" or type(scope) is not dict or not scope.get("operation")
+                or not callable(getattr(host, "qualify_execution", None))
+                or not callable(getattr(host, "execute_bounded", None))):
+            raise ProcessError("An operator-qualified managed execution host is required")
+        self._host = host
+        self._policy = {"protocol": "oaa-managed-v1", "tool": tool, "scope": copy.deepcopy(scope),
+                        "require": ["approved_executable_and_runtime", "private_cwd", "minimal_environment",
+                                    "host_held_credential", "no_shell", "no_redirect", "bounded_streams",
+                                    "timeout_and_tree_cleanup", "no_install", "no_retry"]}
+        self.executable_sha256 = self.qualify()
+        self._approval = None
+
+    def qualify(self):
+        try:
+            result = self._host.qualify_execution(copy.deepcopy(self._policy))
+        except Exception:
+            raise ProcessError("Managed execution qualification unavailable") from None
+        if (type(result) is not dict or result.get("qualified") is not True
+                or result.get("binding_sha256") != digest(self._policy)
+                or type(result.get("executable_sha256")) is not str
+                or not re.fullmatch("[a-f0-9]{64}", result["executable_sha256"])
+                or result["executable_sha256"] != getattr(self, "executable_sha256", result["executable_sha256"])):
+            raise ProcessError("Managed execution policy or approved executable changed")
+        return result["executable_sha256"]
+
+    def authorize(self, binding):
+        self._approval = None
+        self.qualify()
+        bound = dict(binding, managed_policy_sha256=digest(self._policy), executable_sha256=self.executable_sha256)
+        try:
+            decision = self._host.authorize(copy.deepcopy(bound))
+        except Exception:
+            raise ProcessError("Managed operation approval unavailable") from None
+        if (type(decision) is not dict or decision.get("authorized") is not True
+                or decision.get("binding_sha256") != digest(bound) or type(decision.get("reference")) is not str
+                or not 0 < len(decision["reference"].strip()) <= 1024):
+            raise ProcessError("Managed host authorization must cover the exact write")
+        approval = {"reference": decision["reference"], "binding_sha256": digest(bound),
+                    "executable_sha256": self.executable_sha256, "input_sha256": binding["input_sha256"],
+                    "method": binding["method"], "path": binding["path"]}
+        self._approval = copy.deepcopy(approval)
+        return approval
+
+    def _dispatch(self, request, payload, timeout, max_stdout, max_stderr):
+        if (type(timeout) is not int or not 1 <= timeout <= 300
+                or type(max_stdout) is not int or not 0 < max_stdout <= 32 * 1024 * 1024
+                or type(max_stderr) is not int or not 0 <= max_stderr <= MAX_STDERR
+                or payload is not None and (type(payload) is not bytes or len(payload) > 8 * 1024 * 1024)):
+            raise ProcessError("Invalid managed request bounds")
+        binding = {**copy.deepcopy(self._policy), **request, "executable_sha256": self.qualify(),
+                   "timeout": timeout, "max_stdout": max_stdout, "max_stderr": max_stderr,
+                   "input_sha256": hashlib.sha256(payload).hexdigest() if payload is not None else None}
+        approval = binding.get("approval")
+        if approval is not None:
+            pending, self._approval = self._approval, None
+            if (pending is None or approval != pending or pending["input_sha256"] != binding["input_sha256"]
+                    or pending["method"] != binding.get("method", "CLI")
+                    or pending["path"] != binding.get("url", binding.get("argv"))):
+                raise ProcessError("Write has no matching single-use host authorization")
+        try:
+            result = self._host.execute_bounded(copy.deepcopy(binding), payload)
+        except Exception:
+            raise ProcessError("Managed transport interrupted; reconcile any write intent") from None
+        if (type(result) is not dict or result.get("cleanup_verified") is not True
+                or result.get("binding_sha256") != digest(binding)
+                or result.get("executable_sha256") != self.executable_sha256
+                or type(result.get("stdout")) is not bytes or len(result["stdout"]) > max_stdout
+                or type(result.get("stderr_bytes")) is not int or not 0 <= result["stderr_bytes"] <= max_stderr
+                or result.get("cancelled", False) is not False or result.get("timed_out", False) is not False):
+            raise ProcessError("Managed response or cleanup unverified; reconcile any write intent")
+        return result
+
+    def run(self, args, *, input=None, timeout=60, max_stdout=8*1024*1024, max_stderr=MAX_STDERR,
+            credential=False, approval=None):
+        if (type(args) not in (tuple, list) or not 1 <= len(args) <= 256 or type(credential) is not bool
+                or any(type(arg) is not str or len(arg) > 8192 or any(c in arg for c in "\0\r\n") for arg in args)
+                or sum(len(arg) for arg in args) > 32768):
+            raise ProcessError("Invalid managed arguments")
+        command = tuple(args[:2])
+        write = command == ("documents", "v2-patch-draft-by-identifier")
+        read = command in {("documents", "v2-get-draft"), ("documents", "list-drafts"),
+                           ("documents", "v2-get"), ("models", "list"), ("models", "yaml-get"),
+                           ("models", "get-topic")}
+        local = tuple(args) == ("--version",) or ((read or write) and list(args[2:]) == ["--help"])
+        if local:
+            if credential or input is not None or approval is not None:
+                raise ProcessError("Help and version must run without a credential or input")
+        elif (not credential or not (read or write) or write != (input is not None)
+              or write != (approval is not None)):
+            raise ProcessError("Unsupported managed command or missing write approval")
+        response = self._dispatch({"transport": "cli", "argv": list(args), "credential": credential,
+                                   "approval": approval}, input, timeout, max_stdout, max_stderr)
+        if type(response.get("returncode")) is not int:
+            raise ProcessError("Managed process status missing")
+        return subprocess.CompletedProcess(args, response["returncode"], response["stdout"], b"")
+
+    def request(self, method, route, payload, *, max_bytes, approval=None):
+        origin = self._policy["scope"]["target"]["base_url"]
+        if (method not in ("GET", "POST", "PUT", "PATCH") or not route.startswith("/api/")
+                or any(c in route for c in "\0\r\n\\#") or (method != "GET" and not approval)):
+            raise ProcessError("Invalid managed HTTP operation or missing approval")
+        result = self._dispatch({"transport": "http", "method": method, "url": origin + route,
+                                 "credential": True, "approval": approval}, payload, 60, max_bytes, MAX_STDERR)
+        if (type(result.get("status")) is not int or not 100 <= result["status"] <= 599
+                or 300 <= result["status"] < 400 or type(result.get("headers")) is not dict):
+            raise ProcessError("Invalid or redirected managed HTTP response")
+        return result["status"], result["headers"], result["stdout"]
 
 
 def require_bounded_transport():

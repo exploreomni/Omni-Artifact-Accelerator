@@ -75,8 +75,8 @@ class ConnectedSigma(unittest.TestCase):
         return value
 
     def host(self, operation='check', **kwargs):
-        exe = self.base / 'reviewed-cli'
-        exe.write_bytes(b'original inert fixture; never executed')
+        exe = self.base / 'reviewed-cli.exe'
+        exe.write_bytes(b'MZoriginal inert fixture; never executed')
         exe.chmod(0o700)
         source = self.base / 'source'
         source.mkdir(exist_ok=True)

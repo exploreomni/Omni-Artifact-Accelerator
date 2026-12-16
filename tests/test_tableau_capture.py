@@ -292,6 +292,8 @@ class TableauCaptureTests(unittest.TestCase):
         self.assertEqual(parsed["xml"], TWB)
 
     def test_default_transport_http_error_and_truncated_response(self):
+        # Keep the mocked opener in this process on Windows. The worker has a separate transport test.
+        send = capture._http_get if sys.platform == "win32" else capture.default_transport
         class Response(io.BytesIO):
             status = 429
             headers = {"Content-Type": "text/html", "Retry-After": "10"}
@@ -299,14 +301,14 @@ class TableauCaptureTests(unittest.TestCase):
         error = HTTPError("https://tableau.example.test/fixed", 429, "Throttle", Response.headers, Response(b"body"))
         with patch.object(capture, "build_opener") as opener:
             opener.return_value.open.side_effect = error
-            status, headers, raw = capture.default_transport("https://tableau.example.test/fixed", "token", 10, 1)
+            status, headers, raw = send("https://tableau.example.test/fixed", "token", 10, 1)
         self.assertEqual((status, headers["retry-after"], raw), (429, "10", b"body"))
         response = Response(b"short")
         response.headers = {"Content-Type": "text/csv", "Content-Length": "999"}
         with patch.object(capture, "build_opener") as opener:
             opener.return_value.open.return_value = response
             with self.assertRaises(capture.CaptureError):
-                capture.default_transport("https://tableau.example.test/fixed", "token", 100, 1)
+                send("https://tableau.example.test/fixed", "token", 100, 1)
 
     def test_mcp_inline_image_and_legacy_json_encoded_csv(self):
         records = [{"record_id": "image", "tool": "get-view-image", "arguments": {"viewId": "sheet-1", "width": 1600, "height": 900, "viewFilters": request()["state"]["filters"]},

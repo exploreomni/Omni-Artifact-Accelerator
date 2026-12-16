@@ -41,8 +41,13 @@ LOCAL = (
     ('oaa', 'test_windows_translation', 8),
     ('oaa', 'test_windows_offline_preparation', 2),
     ('oaa', 'test_windows_dashboard_replay', 2),
+    ('oaa', 'test_windows_release', 12),
+    ('oaa', 'test_windows_connected_sources', 7),
+    ('oaa', 'test_windows_managed_delivery', 9),
+    ('dma', 'test_windows_execution', 10),
 )
 NATIVE = (
+    ('oaa', 'native_windows_process', 4),
     ('dma', 'native_windows_guided_smoke', 1),
     ('dma', 'native_windows_delivery_smoke', 9),
 )
@@ -118,9 +123,16 @@ def entry(roots, env, work):
     # Check the real selected pair from both directions. No synthetic host
     # metadata can establish that an assistant has loaded the selected skills.
     results = {}
+    executor = None
     for key, skill in [('oaa', 'omni-artifact-accelerator'), ('dma', 'data-model-accelerator')]:
         peer = roots['dma' if key == 'oaa' else 'oaa']
         script = roots[key] / 'skills' / skill / 'scripts/accelerator_start.py'
+        # Exercise one native Job Object harness only when both packages
+        # contain the very same implementation.
+        image = script.with_name('windows_process.py').read_bytes()
+        if executor is not None and image != executor:
+            raise ValueError('different Windows executors')
+        executor = image
         for intent, action in [('migration', 'assess_together'), ('refactor', 'assess_together'),
                                ('net-new', 'existing_workflow'), ('resume', 'resume_existing')]:
             p = subprocess.run(PY + [str(script), '--companion-root', str(peer / 'skills'), '--intent', intent,

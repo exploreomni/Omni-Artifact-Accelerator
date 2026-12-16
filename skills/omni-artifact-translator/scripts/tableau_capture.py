@@ -24,7 +24,7 @@ import threading
 import time
 from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit, urlunsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 _spec = importlib.util.spec_from_file_location("oaa_tableau_capture_files", Path(__file__).with_name("tableau_capture_files.py"))
 F = importlib.util.module_from_spec(_spec)
@@ -127,7 +127,8 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 def default_transport(url, token, maximum, timeout):
-    need(sys.platform != "win32", "windows_use_saved_tableau_evidence")
+    if sys.platform == "win32":
+        return F.passive_files().native_worker().transport("tableau", "GET", url, token, None, maximum, timeout)
     need(timeout > 0 and threading.current_thread() is threading.main_thread(), "source_deadline_main_thread_required")
     need(signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0), "existing_deadline_context_unsupported")
     previous = signal.getsignal(signal.SIGALRM)
@@ -145,7 +146,8 @@ def default_transport(url, token, maximum, timeout):
 def _http_get(url, token, maximum, timeout):
     request = Request(url, headers={"X-Tableau-Auth": token, "Accept": "application/json"}, method="GET")
     try:
-        response = build_opener(NoRedirect()).open(request, timeout=timeout)
+        opener = build_opener(ProxyHandler({}), NoRedirect()) if sys.platform == "win32" else build_opener(NoRedirect())
+        response = opener.open(request, timeout=timeout)
     except HTTPError as error:
         response = error
     with response:
@@ -300,7 +302,6 @@ class Pending(Exception):
 def capture_rest(value, *, directory, session_token, transport=None, resume=False,
                  allow_source_read=False, allow_source_query=False, now=None):
     """One explicit source invocation. No retries in a request; resume is bounded."""
-    need(sys.platform != "win32", "windows_use_saved_tableau_evidence")
     request = validate_request(value)
     need(allow_source_read is True and allow_source_query is True, "source_authorization_flags_required")
     need(type(session_token) is str and 0 < len(session_token) <= 8192 and session_token.isascii()
@@ -664,24 +665,23 @@ def enrich_dma(capture_path, *, checkout, executable, expected_reader_sha256, pr
     inputs. Revision is retained as a declaration; the actual reader bytes are
     rechecked. Only a new private directory containing our pinned TWB is parsed.
     """
-    need(sys.platform != "win32", "windows_use_saved_tableau_evidence")
     path = F.no_links(capture_path)
     root = F.private_directory(path.parent)
-    supplied = F.decode(path.read_bytes())
+    supplied = F.decode(F.passive_files().read_file(path, F.MAX_JSON))
     request = validate_request(supplied["request"])
     with F.passive_files().capture_lock(root):
         state, latest = load_latest(root, request)
         need(path == latest, "latest_capture_required_for_enrichment")
         need("definition" in state["source"] and "semantic_inventory" not in state["source"], "one_definition_enrichment_required")
         checkout = F.no_links(checkout).resolve(strict=True)
-        executable = Path(executable).absolute()
+        executable = F.no_links(executable) if sys.platform == "win32" else Path(executable).absolute()
         F.no_links(executable.parent)
         resolved_executable = executable.resolve(strict=True)
         need(not checkout.is_relative_to(root) and not resolved_executable.is_relative_to(root)
              and resolved_executable.is_file() and os.access(executable, os.X_OK), "trusted_dma_location_required")
         reader = F.no_links(checkout / "skills/data-model-accelerator/scripts/tableau_source.py")
         need(type(expected_reader_sha256) is str and HASH.fullmatch(expected_reader_sha256)
-             and F.raw_sha(reader.read_bytes()) == expected_reader_sha256, "trusted_dma_reader_changed")
+             and F.raw_sha(F.passive_files().read_file(reader, F.MAX_JSON)) == expected_reader_sha256, "trusted_dma_reader_changed")
         need(type(producer_revision) is str and re.fullmatch(r"[0-9a-f]{40}", producer_revision), "dma_revision_required")
         raw = F.read_pin(root, state["source"]["definition"])
         script = ("import importlib.util,json,sys;"
@@ -691,15 +691,25 @@ def enrich_dma(capture_path, *, checkout, executable, expected_reader_sha256, pr
         # The fixed child reads one evidence-only folder. No customer Python,
         # project configuration, hooks, SQL or macros are executed by this step.
         with tempfile.TemporaryDirectory(prefix=".dma-read-", dir=root) as directory:
-            folder = Path(directory)
+            folder = F.private_directory(Path(directory) / "input") if sys.platform == "win32" else Path(directory)
             F.write_once(folder, "definition.twb", raw)
-            with tempfile.TemporaryFile() as stdout:
-                result = (runner or subprocess.run)([str(executable), "-I", "-B", "-c", script, str(reader), str(folder)],
-                    stdin=subprocess.DEVNULL, stdout=stdout, stderr=subprocess.DEVNULL, shell=False, timeout=60,
-                    env={"PATH": os.defpath, "PYTHONDONTWRITEBYTECODE": "1"})
+            if sys.platform == "win32":
+                worker = F.passive_files().native_worker()
+                executable_pin = F.raw_sha(F.passive_files().read_file(executable, 256 * 1024**2))
+                execute = runner or worker.executor().run
+                result = execute([str(executable), "-I", "-S", "-B", "-X", "utf8", "-c", script,
+                                  str(reader), str(folder)], env={}, cwd=str(folder), timeout=60,
+                                 max_stdout=F.MAX_JSON, max_stderr=65536, expected_sha256=executable_pin)
                 need(result.returncode == 0, "dma_reader_failed")
-                stdout.seek(0)
-                inventory = F.decode(stdout.read(F.MAX_JSON + 1))
+                inventory = F.decode(result.stdout)
+            else:
+                with tempfile.TemporaryFile() as stdout:
+                    result = (runner or subprocess.run)([str(executable), "-I", "-B", "-c", script, str(reader), str(folder)],
+                        stdin=subprocess.DEVNULL, stdout=stdout, stderr=subprocess.DEVNULL, shell=False, timeout=60,
+                        env={"PATH": os.defpath, "PYTHONDONTWRITEBYTECODE": "1"})
+                    need(result.returncode == 0, "dma_reader_failed")
+                    stdout.seek(0)
+                    inventory = F.decode(stdout.read(F.MAX_JSON + 1))
         need(inventory.get("schema_version") == 1 and inventory.get("kind") == "tableau_source_inventory", "dma_inventory_contract")
         need(any(a.get("path") == "definition.twb" and a.get("sha256") == F.raw_sha(raw) for a in inventory.get("assets", [])), "dma_definition_pin_mismatch")
         _secret_free_json(inventory)
@@ -734,9 +744,6 @@ def main(argv=None):
     enrich.add_argument("--dma-reader-sha256", required=True)
     enrich.add_argument("--dma-revision", required=True)
     args = parser.parse_args(argv)
-    if args.command in ("capture", "enrich-dma") and sys.platform == "win32":
-        print("Use saved evidence on Windows. This live capture or external operation is unavailable.", file=sys.stderr)
-        return 1
     try:
         if args.command == "enrich-dma":
             result = enrich_dma(args.capture, checkout=args.dma_checkout, executable=args.dma_python,

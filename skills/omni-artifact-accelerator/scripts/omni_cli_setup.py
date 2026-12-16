@@ -88,6 +88,8 @@ def local_setup(route="auto", *, mcp_tool=None, mcp_checked=False, project=None,
 
 
 def read_bounded(path, limit):
+    if os.name == "nt":
+        return _windows_files().read_path(path, limit)
     if not path.is_file() or path.stat().st_size > limit:
         raise ValueError("Expected a regular file within the input size limit")
     with path.open("rb") as stream:
@@ -136,12 +138,43 @@ def windows_version_preview(setup):
     }
 
 
-def read_windows_binary(path):
+def check_windows_version(setup, private_parent, host):
+    """Separate host-approved check of an existing pinned EXE. Never install or contact a tenant."""
+    import secrets
+    preview = windows_version_preview(setup)
+    if host.authorize_version_check(dict(preview, argv=list(preview['argv']))) is not True:
+        raise ValueError("The Windows CLI version check needs separate host approval")
+    files = _windows_files()
+    work = files.no_links(Path(private_parent)) / ('version-' + secrets.token_hex(12))
+    spec = importlib.util.spec_from_file_location('_version_process', Path(__file__).with_name('windows_process.py'))
+    transport = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(transport)
+    files.mkdir_private(work)
+    try:
+        result = transport.run(preview['argv'], cwd=work, expected_sha256=preview['observed_binary_sha256'],
+            env={'TEMP': str(work), 'TMP': str(work), 'USERPROFILE': str(work), 'HOME': str(work),
+                 'APPDATA': str(work), 'LOCALAPPDATA': str(work), 'OMNI_NO_UPDATE_NOTIFIER': '1'},
+            max_stdout=4096, max_stderr=4096, timeout=10)
+        version = re.search(rb'(?<![0-9])v?([0-9]+\.[0-9]+\.[0-9]+)(?![0-9])', result.stdout)
+        if result.returncode or not version:
+            raise ValueError('CLI version could not be confirmed')
+        return dict(status='version_checked', version=version[1].decode('ascii'),
+                    sha256=preview['observed_binary_sha256'], authorizes_write=False)
+    finally:
+        # Do not follow or recursively remove unexpected runtime output.
+        work.rmdir()
+
+
+def _windows_files():
     source = Path(__file__).with_name("windows_files.py")
     spec = importlib.util.spec_from_file_location("oaa_setup_windows_files", source)
     windows_files = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(windows_files)
-    return windows_files.read_path(path, MAX_BYTES)
+    return windows_files
+
+
+def read_windows_binary(path):
+    return _windows_files().read_path(path, MAX_BYTES)
 
 
 def check_windows_image(image, expected):
@@ -180,8 +213,15 @@ def release_plan(setup, release):
 
 
 def stage_archive(plan, expected_plan, archive, directory):
-    if sys.platform == "win32":
-        raise ValueError("Windows installation requires a qualified host to verify private ACLs and stage the binary")
+    win = sys.platform == "win32"
+    if win:
+        if os.name != "nt" or plan.get("member") != "omni.exe" or not plan.get("archive", "").endswith(".zip"):
+            raise ValueError("Windows staging requires a pinned release and private ACLs")
+        offer = {k: v for k, v in plan.items() if k != "plan_sha256"}
+        if hashlib.sha256(json.dumps(offer, sort_keys=True).encode()).hexdigest() != expected_plan:
+            raise ValueError("Windows release plan changed")
+        files = _windows_files()
+        files.check_private_project(directory)
     if plan["plan_sha256"] != expected_plan:
         raise ValueError("Release or destination changed since the install offer")
     raw = read_bounded(archive, MAX_BYTES)
@@ -212,8 +252,15 @@ def stage_archive(plan, expected_plan, archive, directory):
     if os.name == "posix" and (directory.stat().st_uid != os.getuid() or directory.stat().st_mode & 0o077):
         raise ValueError("Staging requires a user-owned private directory")
     path = directory / "omni.payload"
-    with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0), 0o600), "wb") as out:
-        out.write(payload)
+    if win:
+        digest = hashlib.sha256(payload).hexdigest()
+        check_windows_image(payload, digest)
+        with files.pinned_directory(directory, private_root=True):
+            files.private_write(path, payload)
+            check_windows_image(files.read_path(path, MAX_BYTES), digest)
+    else:
+        with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0), 0o600), "wb") as out:
+            out.write(payload)
     return {"status": "verified_payload_staged", "path": str(path),
             "binary_sha256": hashlib.sha256(payload).hexdigest(), "destination": plan["destination"]}
 

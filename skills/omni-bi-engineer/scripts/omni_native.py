@@ -772,17 +772,62 @@ class DashboardEvidence:
 
 
 class NativeAdapter(DashboardEvidence):
-    def __init__(self, workdir, target: TargetConfig, runner=None, http=None):
-        self._transport = require_native_adapter()
+    def __init__(self, workdir, target: TargetConfig, runner=None, http=None, *, managed_host=None):
+        self._managed = None
+        if managed_host is None:
+            self._transport = require_native_adapter()
+        else:
+            if runner is not None or http is not None:
+                raise NativeError("A managed adapter cannot mix transports")
+            self._transport = _cli_process()
+            try:
+                self._managed = self._transport.ManagedExecutor(managed_host, "omni", {
+                    "operation": "named_draft", "surface": self.surface, "target": asdict(target)})
+            except self._transport.ProcessError as exc:
+                raise NativeError(str(exc)) from None
+        if os.name == "nt":
+            workdir = WORKFLOW.ap.routing_helper("windows_files").check_private_project(workdir)
         super().__init__(workdir, target)
         # Injection is a trusted in-process test/host hook, never artifact data.
         self.runner = runner
         self.http = http or default_http
-        self.store = self.root / ".omni-native"
+        self.store = self._path(".omni-native/capabilities.json", exists=False).parent
         if self.store.is_symlink():
             raise NativeError("Symlinked evidence store refused")
-        self.store.mkdir(mode=0o700, exist_ok=True)
-        os.chmod(self.store, 0o700)
+        self._ensure_directory(self.store)
+        if os.name != "nt":
+            os.chmod(self.store, 0o700)
+
+    def _ensure_directory(self, directory):
+        if os.name != "nt":
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            return
+        win = WORKFLOW.ap.routing_helper("windows_files")
+        current = self.root
+        for part in directory.relative_to(self.root).parts:
+            current = win.no_links(current / part)
+            if not current.exists():
+                win.mkdir_private(current)
+            win.check_private_project(current)
+
+    def _approval(self, action, candidate_sha256, request, reference):
+        if self._managed is None:
+            return {}
+        if action == "dashboard_draft_export":
+            method, path = "POST", self.target.base_url + "/api" + self._export_route()
+        elif self.surface == "app":
+            method = "PUT" if action == "app_initial_put" else "PATCH"
+            path = self.target.base_url + "/api" + self._app_route()
+        else:
+            method = "CLI"
+            path = self._argv(["documents", "v2-patch-draft-by-identifier", self.target.document_id,
+                               self.target.draft_id], True, request)
+        binding = {"action": action, "target": asdict(self.target), "candidate_sha256": candidate_sha256,
+                   "input_sha256": digest(request), "method": method, "path": path, "authorization_ref": reference}
+        try:
+            return {"approval": self._managed.authorize(binding)}
+        except self._transport.ProcessError as exc:
+            raise NativeError(str(exc)) from None
 
     def _migration_writer(self):
         from contextlib import nullcontext
@@ -835,10 +880,16 @@ class NativeAdapter(DashboardEvidence):
 
     def _write(self, relative, data, exclusive=False):
         path = self._path(relative, exists=False)
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self._ensure_directory(path.parent)
         raw = encoded(data) + b"\n"
         if len(raw) > MAX_JSON:
             raise NativeError("Evidence record exceeds bounded JSON size; reduce candidate scope")
+        if os.name == "nt":
+            try:
+                WORKFLOW.ap.private_write(path, raw, replace=not exclusive and path.exists())
+            except FileExistsError as exc:
+                raise NativeError("Operation already has an intent; reconcile, never replay") from exc
+            return
         if exclusive:
             try:
                 fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -871,26 +922,34 @@ class NativeAdapter(DashboardEvidence):
             raise NativeError("Configured token environment variable is missing or invalid")
         return token
 
-    def _cli(self, args, body=None, auth=True, text=False):
+    def _argv(self, args, auth, body):
+        argv = list(args)
+        if auth:
+            argv += ["--base-url", self.target.base_url, "--profile", self.target.profile, "--format", "json"]
+        if body is not None:
+            argv += ["--body", "-"]
+        return argv
+
+    def _cli(self, args, body=None, auth=True, text=False, *, approval=None):
         transport = self._transport
         try:
             # Test doubles do not discover or execute a local CLI. Real calls
             # require host-selected exact bytes, not inherited PATH discovery.
-            argv = (["omni"] if self.runner is not None else transport.command(os.environ)) + list(args)
-            if auth:
-                argv += ["--base-url", self.target.base_url, "--profile", self.target.profile, "--format", "json"]
-            if body is not None:
-                argv += ["--body", "-"]
+            argv = self._argv(args, auth, body)
             payload = encoded(body) if body is not None else None
             if payload is not None and len(payload) > MAX_JSON:
                 raise NativeError("CLI request exceeds bounded size")
-            with tempfile.TemporaryDirectory(prefix="oaa-cli-") as folder:
-                env = transport.environment(folder, self._token() if auth else None)
-                if self.runner is not None:
-                    result = self.runner(argv, input=payload, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                         shell=False, timeout=60, env=env, cwd=folder)
-                else:
-                    result = transport.run(argv, input=payload, env=env, cwd=folder, max_stdout=MAX_JSON)
+            if self._managed is not None:
+                result = self._managed.run(argv, input=payload, credential=auth, approval=approval, max_stdout=MAX_JSON)
+            else:
+                argv = (["omni"] if self.runner is not None else transport.command(os.environ)) + argv
+                with tempfile.TemporaryDirectory(prefix="oaa-cli-") as folder:
+                    env = transport.environment(folder, self._token() if auth else None)
+                    if self.runner is not None:
+                        result = self.runner(argv, input=payload, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                             shell=False, timeout=60, env=env, cwd=folder)
+                    else:
+                        result = transport.run(argv, input=payload, env=env, cwd=folder, max_stdout=MAX_JSON)
         except transport.ProcessError as exc:
             raise NativeError(str(exc)) from None
         except (OSError, subprocess.TimeoutExpired) as exc:
@@ -906,8 +965,14 @@ class NativeAdapter(DashboardEvidence):
         except UnicodeError:
             raise NativeError("CLI response is not UTF-8") from None
 
-    def _rest(self, method, route, body=None, max_bytes=MAX_JSON):
+    def _rest(self, method, route, body=None, max_bytes=MAX_JSON, *, approval=None):
         # route is always produced by this class, never by a payload or response URL.
+        if self._managed is not None:
+            try:
+                return self._managed.request(method, "/api" + route, encoded(body) if body is not None else None,
+                                             max_bytes=max_bytes, approval=approval)
+            except self._transport.ProcessError as exc:
+                raise NativeError(str(exc)) from None
         return self.http(method, self.target.base_url + "/api" + route, self._token(), body, max_bytes)
 
     def _identity(self):
@@ -1168,7 +1233,7 @@ class NativeAdapter(DashboardEvidence):
             raise NativeError("Source evidence paths must be nonempty and unique")
         requirements = self._requirements(source_files)
         payload, ownership = self._read(payload_path), self._read(ownership_path)
-        payload_bytes = self._path(payload_path).read_bytes()
+        payload_bytes = WORKFLOW.ap.read_bytes(self._path(payload_path), MAX_JSON)
         if encoded(decode(payload_bytes)) != encoded(payload):
             raise NativeError("Payload changed during preparation")
         engagement = self._stage_gate(gate_action, payload_bytes)
@@ -1224,6 +1289,8 @@ class NativeAdapter(DashboardEvidence):
                 "status": "prepared", "native_verified": False}
 
     def _lock(self):
+        if os.name == "nt":
+            return WORKFLOW.ap.local_file_lock(self._path(".omni-native/execution.lock", exists=False), single_link=True)
         import fcntl
 
         path = self._path(".omni-native/execution.lock", exists=False)
@@ -1252,7 +1319,7 @@ class NativeAdapter(DashboardEvidence):
             raise NativeError("Explicit authorization for this candidate and target is required")
         with self._migration_writer(), self._lock():
             candidate = self._candidate(candidate_sha256)
-            payload_bytes = self._path(candidate["pins"]["payload_file"]["path"]).read_bytes()
+            payload_bytes = WORKFLOW.ap.read_bytes(self._path(candidate["pins"]["payload_file"]["path"]), MAX_JSON)
             self._stage_gate(action, payload_bytes, expected=candidate.get("engagement"), execution=True)
             intent_path = f".omni-native/executions/{candidate_sha256}/intent.json"
             if self._path(intent_path, exists=False).exists():
@@ -1271,6 +1338,10 @@ class NativeAdapter(DashboardEvidence):
                     raise NativeError("Host must confirm private destination and exact preview authority")
                 authorization_ref = decision["reference"]
                 candidate = self._candidate(candidate_sha256)
+            approval = self._approval("dashboard_draft_preview" if preview_authorize else "dashboard_draft_patch",
+                                      candidate_sha256, candidate["payload"], authorization_ref)
+            if approval:
+                candidate = self._candidate(candidate_sha256)
             if self.capabilities()["capability_sha256"] != candidate["capability_sha256"]:
                 raise NativeError("CLI capability/schema fingerprint changed; prepare again")
             current = self.inspect()
@@ -1284,6 +1355,7 @@ class NativeAdapter(DashboardEvidence):
                        "native_verified": False, "business_accepted": False, "published": False}
             if preview_authorize:
                 receipt["action"] = "dashboard_draft_preview"
+            receipt.update(approval)
             if baseline is not None:
                 receipt["standalone_baseline_check"] = baseline["check"]
             self._stage_gate(action, payload_bytes, expected=candidate.get("engagement"), execution=True)
@@ -1308,7 +1380,7 @@ class NativeAdapter(DashboardEvidence):
             self._write(intent_path, receipt, exclusive=True)
             try:
                 response = self._cli(["documents", "v2-patch-draft-by-identifier", self.target.document_id,
-                                      self.target.draft_id], body=candidate["payload"])
+                                      self.target.draft_id], body=candidate["payload"], **approval)
                 receipt["response"] = response
                 if not isinstance(response, dict) or response.get("identifier") != self.target.document_id or response.get("draftIdentifier") != self.target.draft_id:
                     raise NativeError("PATCH response target mismatch")
@@ -1375,6 +1447,11 @@ class NativeAdapter(DashboardEvidence):
             _validate_export(body)
             if state["persona"] != self.target.principal_id or state["filters"] != body.get("filterConfig", {}):
                 raise NativeError("Export persona/filters do not match the frozen state")
+            approval = self._approval("dashboard_draft_export", candidate_sha256, body, authorization_ref)
+            if approval:
+                candidate = self._candidate(candidate_sha256)
+                if body != self._read(request_path) or state != self._read(state_path):
+                    raise NativeError("Export state changed during approval")
             current = self.inspect()
             if not readback_matches(candidate, current["state"]):
                 raise NativeError("Export requires matching candidate readback")
@@ -1389,11 +1466,12 @@ class NativeAdapter(DashboardEvidence):
             operation.update(self._current_topics(candidate, current, current["state"],
                 baseline["check"]["semantic_snapshot"] if baseline else None, readback=True))
             export_id = digest(export_identity(operation))
+            operation.update(approval)
             relative = f".omni-native/exports/{export_id}"
             self._write(relative + "/intent.json", {**operation, "export_id": export_id, "created_at": now()}, exclusive=True)
             result = {**operation, "export_id": export_id, "status": "outcome_unknown", "native_verified": False}
             try:
-                status, _, raw = self._rest("POST", self._export_route(), body)
+                status, _, raw = self._rest("POST", self._export_route(), body, **approval)
                 response = decode(raw)
                 result["response"] = response
                 if not isinstance(response, dict):
@@ -1476,8 +1554,10 @@ class NativeAdapter(DashboardEvidence):
             relative = f".omni-native/exports/{export_id}/artifact.{fmt}"
             path = self._path(relative, exists=False)
             if path.exists():
-                if path.read_bytes() != raw:
+                if WORKFLOW.ap.read_bytes(path, MAX_FILE) != raw:
                     raise NativeError("Existing exported bytes differ; retain original evidence")
+            elif os.name == "nt":
+                WORKFLOW.ap.private_write(path, raw)
             else:
                 fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
                 with os.fdopen(fd, "wb") as stream:
@@ -1594,7 +1674,7 @@ def _validate_png(raw):
     raise NativeError("Missing PNG end marker")
 
 
-def main(argv=None):
+def main(argv=None, *, managed_host=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workspace", required=True)
     parser.add_argument("--target", required=True, help="Target configuration JSON, workspace-relative")
@@ -1635,9 +1715,10 @@ def main(argv=None):
         sub.add_parser(name).add_argument("--export-id", required=True)
     args = parser.parse_args(argv)
     try:
-        if args.command != "compile-charts" and not (args.command == "compile-visual" and args.snapshot):
+        if managed_host is None and args.command != "compile-charts" and not (
+                args.command == "compile-visual" and args.snapshot):
             require_native_adapter()
-        root = Path(args.workspace).resolve(strict=True)
+        root = WORKFLOW.ap.no_links(args.workspace) if os.name == "nt" else Path(args.workspace).resolve(strict=True)
         target_path = root / args.target
         if Path(args.target).anchor or ".." in Path(args.target).parts:
             raise NativeError("Target config must be an ordinary workspace-relative file")
@@ -1652,7 +1733,7 @@ def main(argv=None):
             result = _store_visual(root,args.output,payload,record)
             print(json.dumps(result,indent=2))
             return 0
-        adapter = NativeAdapter(root, target)
+        adapter = NativeAdapter(root, target, managed_host=managed_host)
         if args.command == "chart-inventory":
             result = adapter.chart_inventory(args.folder,args.output,args.field_types)
         elif args.command == "baseline-capture":

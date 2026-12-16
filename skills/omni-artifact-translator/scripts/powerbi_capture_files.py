@@ -241,8 +241,14 @@ def windows_files():
     return windows
 
 
-def require_live_capture():
-    need(sys.platform != "win32", "windows_live_capture_unqualified_use_saved_evidence")
+@lru_cache(maxsize=1)
+def native_worker():
+    """Loaded only by a live source adapter after its own operation grants."""
+    spec = importlib.util.spec_from_file_location(
+        "windows_source_reader", Path(__file__).with_name("windows_capture.py"))
+    reader = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(reader)
+    return reader
 
 
 @contextmanager

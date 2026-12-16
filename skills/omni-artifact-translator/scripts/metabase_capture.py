@@ -736,7 +736,12 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 def default_transport(method, url, headers, body, maximum, timeout):
-    F.require_live_capture()
+    if sys.platform == "win32":
+        return F.native_worker().transport("metabase", method, url, headers, body, maximum, timeout)
+    return _http_request(method, url, headers, body, maximum, timeout)
+
+
+def _http_request(method, url, headers, body, maximum, timeout):
     opener = build_opener(ProxyHandler({}), NoRedirect())
     start = time.monotonic()
     try:
@@ -866,7 +871,6 @@ def _snapshot_update(root, value):
 
 
 def capture(request, directory, *, authority=None, transport=None, resume=False, now=None):
-    F.require_live_capture()
     need(callable(authority), 'metabase.host_authority_unconfigured')
     r = validate_request(request, require_service=True)
     root = F.private_directory(directory)

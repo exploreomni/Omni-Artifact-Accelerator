@@ -434,7 +434,12 @@ class NoRedirect(HTTPRedirectHandler):
 
 def default_transport(method, url, headers, body, maximum, timeout):
     """Fixed URLs are checked by Session; no environment proxy or redirects."""
-    F.require_live_capture()
+    if sys.platform == "win32":
+        return F.native_worker().transport("periscope", method, url, headers, body, maximum, timeout)
+    return _http_request(method, url, headers, body, maximum, timeout)
+
+
+def _http_request(method, url, headers, body, maximum, timeout):
     opener = build_opener(ProxyHandler({}), NoRedirect())
     request = Request(url, data=body, headers=headers, method=method)
     started = time.monotonic()
@@ -572,7 +577,6 @@ def capture(request, directory, *, authority=None, transport=None, resume=True, 
 No credential may be placed in request/envelope. Render URLs are bearer-like
 capabilities: retained only in private original response bytes, never stdout.
 """
-    F.require_live_capture()
     need(callable(authority), 'periscope.host_authority_unconfigured')
     r = validate_request(request, require_service=True)
     need(resume is True, 'periscope.import_snapshot_before_connected_capture')

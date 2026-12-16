@@ -13,6 +13,7 @@ import importlib.util
 import json
 from pathlib import Path
 import re
+import sys
 import time
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
@@ -552,7 +553,12 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 def transport(method, url, headers, body, maximum, timeout):
-    F.require_live_capture()
+    if sys.platform == "win32":
+        return F.native_worker().transport("businessobjects", method, url, headers, body, maximum, timeout)
+    return _http_request(method, url, headers, body, maximum, timeout)
+
+
+def _http_request(method, url, headers, body, maximum, timeout):
     opener = build_opener(ProxyHandler({}), NoRedirect())
     request = Request(url, headers=headers, method=method, data=body)
     try:
@@ -571,7 +577,6 @@ def pending_operation_spec(config, envelope):
 
 
 def capture(request, directory, *, authority=None, transport=None, resume=True):
-    F.require_live_capture()
     config = validate_request(request, require_service=True)
     need(resume is True and callable(authority), 'external_runtime_authority_required')
     root = F.private_directory(directory)

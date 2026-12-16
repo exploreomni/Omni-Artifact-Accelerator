@@ -10,8 +10,6 @@ import hashlib
 import importlib.util
 import json
 import os
-if os.name != 'nt':
-    import fcntl
 from pathlib import Path
 import re
 import subprocess
@@ -348,6 +346,8 @@ class SigmaCommand:
     """Only the source operation selected by the local operator; never a raw shell."""
     def __init__(self, project, executable, request, directory, runner=None):
         self.root, _ = workflow.ap.load_project(project)
+        if os.name == 'nt':
+            workflow.ap.no_links(Path(executable))
         self.executable = str(Path(executable).resolve(strict=True))
         workflow.need(os.path.isabs(executable) and os.access(self.executable, os.X_OK), "host.executable_required")
         self.request = workflow.pin(self.root, request)
@@ -356,6 +356,28 @@ class SigmaCommand:
                       and folder.as_posix() == directory, "host.capture_directory_rejected")
         self.directory = workflow.ap.no_links(self.root / folder)
         self.runner = runner or subprocess.run
+        if os.name == 'nt' and runner is None:
+            # Only the interpreter which already hosts the reviewed bridge.
+            workflow.need(type(self) is not SigmaCommand and Path(self.executable) == Path(sys.executable)
+                          and sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode,
+                          'host.windows_isolated_python_required')
+            self.runner = self._windows_capture
+            files = workflow.ap.routing_helper('windows_files')
+            self.image_pin = hashlib.sha256(files.read_path(Path(self.executable), 256 * 1024**2)).hexdigest()
+
+    def _windows_capture(self, args, *, shell, input, capture_output, timeout, env):
+        workflow.need(shell is False and capture_output is True and
+                      args[:3] == [self.executable, str(self.script), 'capture']
+                      and self.script.name in {'looker_capture.py','tableau_capture.py',
+                                               'hex_capture.py','powerbi_capture.py'},
+                      'host.capture_operation_required')
+        spec = importlib.util.spec_from_file_location('_mcp_process', Path(__file__).with_name('windows_process.py'))
+        process = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(process)
+        return process.run([self.executable, '-I', '-S', '-B', *args[1:]],
+                           cwd=self.root, timeout=timeout, expected_sha256=self.image_pin,
+                           env={k: env[k] for k in ('SSL_CERT_FILE', 'SSL_CERT_DIR') if k in env},
+                           input_bytes=input, max_stdout=MAX_MESSAGE, max_stderr=65536)
 
     def capture(self, resume):
         workflow.need(self.runner is not subprocess.run, 'host.legacy_sigma_transport_disabled_use_source_operations')
@@ -635,8 +657,7 @@ class CaptureBatch:
         workflow.need(capture_id in self.commands, "host.capture_outside_batch")
         journal = "evidence/" + self.journal_prefix + "-batch-" + self.specification["sha256"] + ".json"
         lock = workflow.ap.no_links(self.root / (journal + ".lock"))
-        with os.fdopen(os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "a") as guard:
-            fcntl.flock(guard.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with workflow.ap.local_file_lock(lock, single_link=True):
             exists = (self.root / journal).exists()
             state = workflow.load(self.root, journal) if exists else {"invocations": 0, "reserved_requests": 0}
             workflow.need(state["invocations"] < self.invocation_budget and
@@ -2080,10 +2101,7 @@ def serve(bridge, incoming, outgoing):
             outgoing.flush()
 
 
-def main(argv=None):
-    if os.name == 'nt':
-        sys.stderr.write('The packaged visual MCP server requires a qualified POSIX host. Use local planning or an existing host-connected Omni MCP tool.\n')
-        return 2
+def main(argv=None, *, managed_host=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", type=Path, required=True)
     parser.add_argument('--tool-profile', choices=('legacy', 'execution', 'selected'), default='legacy',
@@ -2173,6 +2191,14 @@ def main(argv=None):
     parser.add_argument("--allow-app-initial-candidate", help="Exact initial App candidate hash; separate from edit authority")
     parser.add_argument("--app-initial-authorization-reference")
     args = parser.parse_args(argv)
+    host_args = {}
+    if os.name == 'nt':
+        if not (sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode):
+            parser.error('Start the local Windows bridge with approved Python -I -S -B.')
+        workflow.ap.routing_helper('windows_files').check_private_project(args.project)
+        if args.target or args.app_target:
+            workflow.need(managed_host is not None, 'host.managed_delivery_required')
+            host_args['managed_host'] = managed_host
     native = None
     if args.target:
         source = Path(__file__).resolve().parents[2] / "omni-bi-engineer/scripts/omni_native.py"
@@ -2181,7 +2207,7 @@ def main(argv=None):
         sys.modules[spec.name] = module
         spec.loader.exec_module(module)
         config, _ = workflow.ap.read_json(args.target)
-        native = module.NativeAdapter(args.project, module.TargetConfig(**config))
+        native = module.NativeAdapter(args.project, module.TargetConfig(**config), **host_args)
     app = None
     if args.app_target:
         source = Path(__file__).resolve().parents[2] / "omni-app-engineer/scripts/omni_app_native.py"
@@ -2190,7 +2216,7 @@ def main(argv=None):
         sys.modules[spec.name] = module
         spec.loader.exec_module(module)
         config, _ = workflow.ap.read_json(args.app_target)
-        app = module.AppNativeAdapter(args.project, module.TargetConfig(**config))
+        app = module.AppNativeAdapter(args.project, module.TargetConfig(**config), **host_args)
     workflow.need(bool(args.domo_operations) == args.enable_domo_source_operations, 'host.domo_operations_startup_required')
     workflow.need(not args.enable_domo_dataflows or args.enable_domo_source_operations, 'host.domo_read_grant_required')
     domo_operations = None

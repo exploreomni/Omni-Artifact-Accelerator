@@ -34,7 +34,7 @@ For example, a reviewed intake could contain the following synthetic scope. Use 
 
 ## 2. Reconcile the local evidence
 
-Run the local planner, supplied-file checks and exporter from the reviewed checkout. The [native Windows preview](../../../docs/windows-setup.md) supports those offline steps with existing files. Live `capture` and its MCP server require the qualified POSIX runtime. If a Windows engagement already has the captures, pass them directly to planning and handoff. Write each new plan to a fresh private directory. Replace the uppercase paths with private engagement paths. Consult separately retained Explore metadata to select cases and interpret fields, joins and access filters. The planner reads dashboard and query captures directly. Its metadata capture covers the dashboard and its Look, query and merge dependencies.
+Run the local planner, supplied-file checks and exporter from the reviewed checkout. On Windows, qualify the [native runtime](../../../docs/windows-setup.md) before connected capture. Use the same scoped source grants and the selected Looker principal. If an engagement already has the captures, pass them directly to planning and handoff. Write each new plan to a fresh private directory. Replace the uppercase paths with private engagement paths. Consult separately retained Explore metadata to select cases and interpret fields, joins and access filters. The planner reads dashboard and query captures directly. Its metadata capture covers the dashboard and its Look, query and merge dependencies.
 
 The planner reads local files and prints a path and counts. Its `plan.json` lists every requested state, the reason for its status and any generated request filename.
 

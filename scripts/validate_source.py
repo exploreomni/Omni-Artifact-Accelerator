@@ -198,6 +198,8 @@ NODE_SHA_ENV = 'OAA_SOURCE_NODE_SHA256'
 MAX_SOURCE_RUNTIME = 256 * 1024 * 1024
 IGNORED = {".git", ".venv", "venv", "node_modules", "__pycache__", ".pytest_cache", ".ruff_cache"}
 STDLIB_ROOTS = {Path(sysconfig.get_path(name)).resolve() for name in ("stdlib", "platstdlib")}
+if os.name == "nt":
+    STDLIB_ROOTS.add((Path(sys.base_prefix) / "DLLs").resolve())
 FIRST_PARTY_IMPORTS = {
     "visual_mcp": ROOT / "skills/omni-artifact-accelerator/scripts/visual_mcp.py",
     "visual_workflow": ROOT / "skills/omni-artifact-accelerator/scripts/visual_workflow.py",
@@ -262,6 +264,15 @@ def verify_node_runtime(selection):
     if (not p.is_absolute() or str(p) != path or '..' in p.parts
             or any(part.is_symlink() for part in (p, *p.parents))):
         raise SourceRuntimeError('source_runtime_requires_canonical_path_without_links')
+    if os.name == 'nt':
+        from contextlib import ExitStack
+        proc = load('_source_windows', 'skills/omni-artifact-accelerator/scripts/windows_process.py')
+        try:
+            with ExitStack() as stack:
+                proc._image(proc._files(), stack, p, expected)
+        except (ValueError, OSError):
+            raise SourceRuntimeError('source_runtime_pin_mismatch_or_changed') from None
+        return {'path': path, 'sha256': expected}
     try:
         fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
@@ -314,8 +325,16 @@ def run_case(name, transport, node=None):
                     raise SourceRuntimeError('existing_node_runtime_not_selected')
                 check['runtime'] = verify_node_runtime(node)
                 argv.extend(['--node-runtime', node['path'], '--node-sha256', node['sha256']])
-            result = transport.run(argv, env=transport.environment(folder), cwd=folder,
-                                   timeout=timeout, max_stdout=128 * 1024, max_stderr=128 * 1024)
+            if os.name == 'nt':
+                work = Path(folder) / 'isolated'
+                files = transport._files()
+                files.mkdir_private(work)
+                env = {k: str(work) for k in ('TEMP','TMP','HOME','USERPROFILE','APPDATA','LOCALAPPDATA')}
+                result = transport.run(argv, cwd=work, env=env, expected_sha256=transport.python_digest,
+                                       timeout=timeout, max_stdout=128 * 1024, max_stderr=128 * 1024)
+            else:
+                result = transport.run(argv, env=transport.environment(folder), cwd=folder,
+                                       timeout=timeout, max_stdout=128 * 1024, max_stderr=128 * 1024)
             if name == NODE_CASE:
                 verify_node_runtime(node)
                 check['runtime']['bytes_verified_before_and_after'] = True
@@ -410,7 +429,12 @@ def main():
                 or any(p.is_symlink() for p in (output, *output.parents))):
             parser.error("report must be a new file in an existing canonical directory outside repository")
     before = source_pins()
-    transport = load("source_process", "skills/omni-bi-engineer/scripts/cli_process.py")
+    if os.name == 'nt':
+        transport = load('source_process', 'skills/omni-artifact-accelerator/scripts/windows_process.py')
+        transport.python_digest = hashlib.sha256(transport._files().read_path(
+            Path(sys.executable), MAX_SOURCE_RUNTIME)).hexdigest()
+    else:
+        transport = load("source_process", "skills/omni-bi-engineer/scripts/cli_process.py")
     checks = [run_case(name, transport, node) for name in CASES]
     after = source_pins()
     report = {"kind": "oaa_source_security_validation", "passed": all(c["passed"] for c in checks) and before == after,
@@ -421,9 +445,13 @@ def main():
     if parallel:
         report['concurrent_work'] = parallel
     if output:
-        fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, "w") as stream:
-            json.dump(report, stream, indent=2); stream.write("\n")
+        if os.name == 'nt':
+            transport._files().private_write(output, (json.dumps(report, indent=2)+'\n').encode())
+        else:
+            fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "w") as stream:
+                json.dump(report, stream, indent=2)
+                stream.write("\n")
     print(json.dumps({"passed": report["passed"], "checks": [{"case": c["case"], "passed": c["passed"]} for c in checks],
                       "source_unchanged": before == after, "report": str(output) if output else None}, indent=2))
     if not report["passed"]:

@@ -20,7 +20,7 @@ def module(name):
 
 
 class LocalLookerPreview(unittest.TestCase):
-    def test_windows_import_and_live_refusal_before_credentials_or_files(self):
+    def test_windows_import_and_source_grant_before_credentials_or_files(self):
         with patch.object(sys, "platform", "win32"):
             capture = module("looker_capture")
             self.assertFalse(hasattr(capture, "fcntl"))
@@ -28,11 +28,8 @@ class LocalLookerPreview(unittest.TestCase):
             with patch.object(capture.F, "read_file", side_effect=AssertionError), \
                     patch.object(capture.F, "private_directory", side_effect=AssertionError), \
                     redirect_stderr(io.StringIO()) as error:
-                self.assertEqual(capture.main(["capture", "--request", "missing", "--directory", "absent",
-                                               "--token-stdin", "--allow-source-read"]), 1)
-                self.assertIn("use_saved_looker_evidence", error.getvalue())
-                with self.assertRaisesRegex(ValueError, "use_saved_looker_evidence"):
-                    capture.capture({}, "absent", allow_source_read=True)
+                with self.assertRaisesRegex(ValueError, "source_read_grant_required"):
+                    capture.capture({}, "absent")
 
     def test_saved_pin_uses_bounded_reader_and_writes_are_private_no_replace(self):
         capture = module("looker_capture")

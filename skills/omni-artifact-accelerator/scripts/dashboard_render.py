@@ -744,12 +744,20 @@ def custom_chart_requests(root, spec, key):
         looker = CUSTOM.looker_fidelity(evidence,spec)
         fixture = CUSTOM.typed_fixture(evidence,pin,chart,looker_query=rows[key].get("query",{}) if looker else None)
         cases = CUSTOM.requests(fixture, chart, pin["sha256"], looker=looker)
+        if looker:
+            gap = CUSTOM.runtime_gap(fixture)
+            if gap:
+                return {"jobs": [], "status": "held", "reason": gap}
         return {"jobs": cases, "fixture":fixture, "vis_config":rows[key]["visConfig"]}
 
 
 def collect_custom_chart(root, spec, key, host):
     """A qualified host owns isolation, dependency grants and acquisition of actual render evidence."""
     job = custom_chart_requests(root, spec, key)
+    if job.get("status") == "held":
+        return {**job, "observations": []}
+    if not all(callable(getattr(host, method, None)) for method in ("authorize", "render_chart")):
+        return {"status":"held", "reason":"offline_renderer_unavailable", "observations":[]}
     observations = []
     for request in job["jobs"]:
         if host.authorize(copy.deepcopy(request)) is not True:

@@ -6,8 +6,6 @@ authorize the reviewed runtime/dependency closure. No target or model-call tools
 import importlib.util
 import json
 import os
-if os.name != 'nt':
-    import fcntl
 from pathlib import Path
 import re
 import tempfile
@@ -23,7 +21,12 @@ def module(name, path):
 
 
 ap = module('domo_host_project', HERE / 'analyst_project.py')
-process = module('domo_host_process', HERE.parents[1] / 'omni-bi-engineer/scripts/cli_process.py')
+if os.name == 'nt':
+    process = module("native_source", HERE / "windows_source.py")
+    private_home = process.private_home
+else:
+    process = module('domo_host_process', HERE.parents[1] / 'omni-bi-engineer/scripts/cli_process.py')
+    private_home = tempfile.TemporaryDirectory
 contract = module('domo_host_contract', HERE.parents[1] / 'omni-artifact-translator/scripts/domo_source_contract.py')
 
 
@@ -31,10 +34,10 @@ def need(ok, code):
     ap.need(ok, 'domo.host.' + code)
 
 
-def pin(root, record):
+def pin(root, record, *, maximum=ap.MAX_BYTES):
     need(type(record) is dict and set(record) == {'path', 'sha256'}, 'file_pin_required')
     path = ap.relative_file(root, record['path'])
-    need(ap.digest(path.read_bytes()) == record['sha256'], 'file_changed')
+    need(ap.digest(ap.read_bytes(path, maximum)) == record['sha256'], 'file_changed')
     return path
 
 
@@ -51,7 +54,7 @@ def capabilities(value):
     for item in files:
         need(type(item) is dict and set(item) == {'path', 'sha256', 'bytes'}, 'implementation_file')
         path = Path(item['path'])
-        need(not path.is_absolute() and '..' not in path.parts and path.as_posix() == item['path']
+        need(not path.anchor and '..' not in path.parts and path.as_posix() == item['path']
              and '\\' not in item['path'] and path.suffix == '.py' and item['path'] not in seen
              and re.fullmatch(r'[a-f0-9]{64}', item['sha256']) and type(item['bytes']) is int
              and 0 <= item['bytes'] <= 10 * 1024 * 1024, 'implementation_file')
@@ -63,19 +66,17 @@ def capabilities(value):
 
 class DomoOperations:
     def __init__(self, project, configuration, *, allow_read=False, allow_dataflows=False, runner=None):
-        if os.name == 'nt':
-            raise ValueError('Connected source execution requires a qualified host. Use previously supplied evidence for local Windows planning.')
         need(allow_read is True and type(allow_dataflows) is bool, 'startup_read_grant_required')
         self.root, _ = ap.load_project(project)
         path = ap.relative_file(self.root, configuration)
-        self.configuration = {'path': configuration, 'sha256': ap.digest(path.read_bytes())}
+        self.configuration = {'path': configuration, 'sha256': ap.digest(ap.read_bytes(path))}
         self.config, _ = ap.read_json(path)
         c = self.config
         need(set(c) == {'schema_version', 'runtime', 'capabilities', 'operations', 'credential_environment',
              'max_invocations', 'max_total_requests', 'timeout_seconds'} and
              c['schema_version'] == 'oaa-domo-host.v1', 'configuration_contract')
         self.allow_dataflows = allow_dataflows
-        self.runner = runner or process.run
+        self.runner = runner or (process.runner(c['runtime']) if os.name == 'nt' else process.run)
         self.expected, _ = ap.read_json(pin(self.root, c['capabilities']))
         capabilities(self.expected)
         for key, maximum in (('max_invocations', 200), ('max_total_requests', 20000), ('timeout_seconds', 300)):
@@ -98,9 +99,10 @@ class DomoOperations:
             contract.request(value)
             need(entry['id'] == value['request_id'] and entry['id'] not in self.entries, 'unique_operation_identity')
             rel = Path(entry['directory'])
-            need(not rel.is_absolute() and rel.as_posix() == entry['directory'] and
+            need(not rel.anchor and rel.as_posix() == entry['directory'] and
                  '..' not in rel.parts and '\\' not in entry['directory'] and str(rel) != '.', 'output_scope')
             folder = ap.no_links(self.root / rel)
+            need(folder != self.root and folder.is_relative_to(self.root), "output_scope")
             need(not any(folder == p or folder.is_relative_to(p) or p.is_relative_to(folder) for p in folders),
                  'overlapping_outputs')
             folders.append(folder)
@@ -165,20 +167,18 @@ class DomoOperations:
         host_state = ap.no_links(self.root / 'evidence' / 'domo-host')
         host_state.mkdir(mode=0o700, parents=True, exist_ok=True)
         key = self.configuration['sha256']
-        fd = os.open(ap.no_links(host_state / (key + '.lock')), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, 'a+b') as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with ap.local_file_lock(ap.no_links(host_state / (key + '.lock')), single_link=True):
             ledger = host_state / (key + '.json')
             state = ap.read_json(ledger)[0] if ledger.exists() else {'invocations': 0, 'reserved_requests': 0, 'receipts': {}}
             receipt_path = folder / 'operation.json'
             if resume:
                 need(folder.is_dir() and receipt_path.is_file(), 'resume_requires_recorded_outcome')
-                need(state.get('receipts', {}).get(operation_id) == ap.digest(receipt_path.read_bytes()), 'resume_receipt_changed')
+                need(state.get('receipts', {}).get(operation_id) == ap.digest(ap.read_bytes(receipt_path)), 'resume_receipt_changed')
                 receipt, _ = ap.read_json(receipt_path)
                 need(receipt.get('request') == value and receipt.get('configuration') == self.configuration,
                      'resume_context_changed')
                 for item in receipt['files']:
-                    pin(self.root, item)
+                    pin(self.root, item, maximum=128 * 1024**2)
                 return receipt
             need(not folder.exists(), 'existing_operation_requires_reconcile')
             need(state['invocations'] < self.config['max_invocations'] and state['reserved_requests'] +
@@ -187,12 +187,15 @@ class DomoOperations:
             state['reserved_requests'] += value['limits']['max_requests']
             ap.write_json(ledger, state, replace=ledger.exists())
             ap.no_links(folder.parent).mkdir(mode=0o700, parents=True, exist_ok=True)
-            folder.mkdir(mode=0o700, parents=False, exist_ok=False)
+            if os.name == 'nt':
+                ap.routing_helper('windows_files').mkdir_private(folder)
+            else:
+                folder.mkdir(mode=0o700, parents=False, exist_ok=False)
             bridge = folder / 'source-request.json'
             ap.write_json(bridge, contract.bridge_request(value))
             ap.write_json(folder / 'intent.json', {'request': value, 'configuration': self.configuration,
                 'state': 'reserved', 'target_write_authority': False})
-            with tempfile.TemporaryDirectory(prefix='domo-source-', dir=host_state) as home:
+            with private_home(prefix='domo-source-', dir=host_state) as home:
                 env = process.environment(home)
                 env.update(PYTHONNOUSERSITE='1', PYTHONSAFEPATH='1')
                 observed = self._invoke(argv + ['domo-capabilities'], env, home)
@@ -226,7 +229,7 @@ class DomoOperations:
             need(all(row.get('tenant_ref') == value['source']['tenant_ref'] and
                      row.get('visibility_principal_ref') == value['source']['principal_ref']
                      for row in evidence['objects']), 'evidence_identity_changed')
-            files = [{'path': str(p.relative_to(self.root)), 'sha256': ap.digest(p.read_bytes())}
+            files = [{'path': p.relative_to(self.root).as_posix(), 'sha256': ap.digest(ap.read_bytes(p, 128 * 1024**2))}
                      for p in (bridge, folder / 'acquired.json', folder / 'source-evidence.json')]
             receipt = {'schema_version': 'oaa-domo-source-operation.v1', 'operation_id': operation_id,
                 'request': value, 'configuration': self.configuration, 'files': files,
@@ -234,6 +237,6 @@ class DomoOperations:
                 'effective_access': 'not_established', 'native_validation': 'not_run',
                 'target_write_authority': False, 'acceptance_authority': False}
             ap.write_json(receipt_path, receipt)
-            state['receipts'][operation_id] = ap.digest(receipt_path.read_bytes())
+            state['receipts'][operation_id] = ap.digest(ap.read_bytes(receipt_path))
             ap.write_json(ledger, state, replace=True)
             return receipt

@@ -937,7 +937,12 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 def default_transport(method, url, headers, body, maximum, timeout):
-    F.require_live_capture()
+    if sys.platform == "win32":
+        return F.native_worker().transport("qlik", method, url, headers, body, maximum, timeout)
+    return _http_request(method, url, headers, body, maximum, timeout)
+
+
+def _http_request(method, url, headers, body, maximum, timeout):
     opener = build_opener(ProxyHandler({}), NoRedirect())
     started = time.monotonic()
     try:
@@ -958,7 +963,6 @@ def default_transport(method, url, headers, body, maximum, timeout):
 
 
 def capture(request, directory, *, authority=None, transport=None, resume=True, now=None):
-    F.require_live_capture()
     r = validate_request(request, require_service=True)
     need(callable(authority) and resume is True, 'qlik.import_then_host_capture_required')
     root = F.private_directory(directory)

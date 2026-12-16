@@ -16,7 +16,7 @@ The test runs on an operator-controlled Windows 11 x64 client or client VM. A ma
    The default report folder is local application data. For a short existing local folder or a renamed peer, use `-WorkRoot 'C:\Omni QA'` or `-DmaCheckout 'C:\work\dma'`. To select an existing approved Python executable use `-Python 'C:\approved\python.exe'`. Keep the report and temporary directory outside both repositories. Follow managed script policy. Never change permissions or execution policy for this check.
 3. Keep the timestamped `Omni-local-*.json` report from each run. Exit 0 requires a complete run. An explicit `-Rehearsal` permits edits and produces only a rehearsal. Exit 2 indicates incomplete coverage or invalid invocation. Exit 1 indicates failure or a blocked run. The report identifies failed cases without copying raw test logs, credentials or query results. A failed prerequisite may stop before the file can be created.
 
-For the comparator, use a clean Mac baseline with the same Git revisions, preferably the same interpreter release. Run these from the OAA checkout with the approved interpreter. The comparison consumes two local report files.
+For the comparator, use a clean Mac baseline with the same Git revisions, the same interpreter release for sign-off. Run these from the OAA checkout with the approved interpreter. The comparison consumes two local report files.
 
 ```sh
 python3 -I -S -B tests/accelerator_parity.py --rehearsal
@@ -44,3 +44,43 @@ Keep a separate report per PowerShell version and volume profile. A runtime with
 Use each of Claude Code, Codex and Cursor on a clean profile on both platforms. Record host version, selected paths and revisions, requested goal, number of prompts, initial hold, saved scope and the result after reopening. Check a tour, a migration with a companion, a refactor with consumer review and a standalone new build. Confirm one guide, one coordinator and no duplicate intake. Retest with a missing companion, a changed install and a redirected Desktop.
 
 Keep current approvals and preserve saved project pins. Run DMA's `tests/native_windows_model_smoke.py` separately only with its approved signed runtime. Live capture, optional dependencies, rendering, native publishing, active skill installation and tenant acceptance require their own qualification. This test does not activate those paths or change hosted CI.
+
+## Prepare a matched candidate
+
+| Component | Windows preview qualification profile | Release record |
+| --- | --- | --- |
+| OS | Windows 11 x64 client or client VM, build 22000 or later, standard account, private fixed local NTFS | Exact OS version, build and volume profile. Verify short names enabled and disabled on separate profiles. |
+| Shell and runtime | Windows PowerShell 5.1 and PowerShell 7, approved native x64 Python 3.9+ | One complete offline report per shell and matching exact Python patch version on the Mac baseline |
+| Assistant | Claude Code, Codex and Cursor | Same host version on both platforms, loaded skill hashes and observed outcomes |
+| Tools | Approved pinned executables, managed execution policies, signed DMA runtime and renderer as required by the operation | Keep approvals, version pins, test results and rollback copies with the operator. No version qualifies from discovery alone. |
+
+These are candidate profiles. Publish the exact passing versions with the reviewed pair only after independent acceptance. ARM64, Server, WSL and redirected or network workspaces are outside this profile.
+
+1. Run the offline check above for each shell. Verify the process checks for image substitution, environment isolation, output limits and cleanup after a child hangs. Use the approved DMA model runtime separately in the DMA checkout with `python -I -B tests/native_windows_model_smoke.py --approved-model-runtime`. This tests signed operations with a simulated transport. Preserve the host record of its actual exit status.
+2. In the OAA checkout, run the commands below. Each emits JSON on stdout. Have the controlled host save the manifest and matrix separately as UTF-8 without a BOM outside the checkouts. Avoid PowerShell 5.1 default file redirection. Authenticate the source reports and retained observations independently. These commands only compare local evidence.
+
+   ```powershell
+   $reports = @('--mac', $macReport, '--windows', $ps51Report, '--windows', $ps7Report)
+   python -I -S -B tests/accelerator_release.py @reports --manifest
+   python -I -S -B tests/accelerator_release.py @reports --template
+   python -I -S -B tests/accelerator_release.py @reports --sessions $completedMatrix
+   ```
+
+3. Use the template to record nine journeys in each of the three assistants. Preserve the expected digest of each normalized outcome under `observations` before comparing the two sessions. M1–M4 and M9 cover local entry, files, Excel, governance and recovery with zero tenant requests. M5–M8 require a separately approved test tenant and independent readback. Check a Looker dashboard at both widths with real tooltips, other BI captures and their exceptions, refactor and new builds, and recovery from failed operations. Approve writes individually. Review both first-result and elapsed times alongside steps and retries. Investigate differences before accepting a pair.
+
+### Evidence format
+
+Keep each independent record as a separate `<sha256>.json` beside the completed matrix. Use the SHA-256 of the actual bytes, lowercase hex, as its reference in `mac`, `windows` or `signed_model_smoke`. Supply one unique record per observation session. Every record carries the template's `pair_sha256` and an actual `status` of `PASS` to qualify. The host smoke record needs `operation` set to `native_windows_model_smoke`, `platform` set to `win32` and `transport` set to `simulation`.
+
+For each assistant session record the following fields from observed results.
+
+- Use `schema` of `omni-observation.v1`, the template's `host`, `case` and `mode`, `platform` of `darwin` or `win32`, `host_version`, `os_version`, `python`, `loaded_skills` keyed by oaa and dma, and `skips`. On Windows also include integer `windows_build` and the observed `powershell` version string.
+- Supply `outcomes` keyed exactly like the expected observations, with separate `fixture_sha256`, `permissions_sha256`, `decisions_sha256` and `model_sha256`. Compare canonical business outcomes, keeping raw private evidence outside the report.
+- Measure integer `steps`, `repeat_confirmations`, `retries`, `first_result_ms`, `elapsed_ms` and `tenant_requests`. Record the boolean `observed_live`. Supervised sessions must also provide `independent_readback` and `approval_sha256`.
+- Missing evidence, a changed file, a skip, duplicate confirmation, mismatched outcome or extra Windows steps or retries put the release on hold. `READY_FOR_INDEPENDENT_REVIEW` sends results to a reviewer. It grants no approval. Rerun affected tests after any change and keep the previously approved pair available.
+
+## Recover a rollout
+
+Keep immutable copies of each reviewed pair, including its manifest. Configure the host's new joint starts with `accelerator_start.py --release-manifest` and the chosen file. Store the selected manifest alongside the engagement outside the install tree. On resume use `--intent resume --project-manifest` with that original file. An unpinned older engagement continues on its saved copies. Keep standalone work independent.
+
+If a copy drifts, stop the affected operation, preserve local edits and compare the loaded skill identifiers against the retained pair. Add `--diagnostic` to the same setup invocation to share the redacted summary. Keep credentials, paths, journals and query data private. Restore matching copies side by side. To roll back, repoint new starts to the previous reviewed pair, reopen the assistant, verify the selected copies and repeat the tour and recovery checks. Never rewrite an existing journal, reauthorize a release from a diagnostic or repeat an uncertain write without checking the destination.

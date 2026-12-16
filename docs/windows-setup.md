@@ -41,7 +41,12 @@ The result reports the interpreter platform, the local workflow and the connecti
 | Dashboard proof | Check saved evidence locally for standalone projects and DMA returns. The offline check does not execute queries or publish. |
 | Existing Omni MCP or CLI | Discover an operation-specific host MCP tool or existing Windows CLI. A declared route still needs identity and access checks. Host-managed read access can support authorized discovery. |
 | Windows CLI release | Existing executable inspection and release planning are available. For a separately approved, pinned binary, a scoped version preview prepares the exact host action. Packaged installation and tenant transport require further Windows qualification. [CLI setup](../skills/omni-artifact-accelerator/references/omni-cli-setup.md) |
-| Native create, update, publication, installed-skill activation and local visual MCP server | Outside this Windows preview. Record the missing operation and retain the candidate for authorized continuation. The host's Omni connector and the optional local visual MCP server are separate tools. |
+| Connected capture | Keep the selected read-only method and source. The source adapter checks its own permission and local storage. An unavailable connector leaves capture pending. Never switch to BI Importer or silently replace a requested read with a file. |
+| Local visual MCP | Launch the reviewed bridge with the approved Python and `-I -S -B` against a private project. This local process is separate from the host's Omni connector. Render checks require a qualified renderer and any required time-zone data. |
+| Dashboard and App delivery | A trusted operator host must supply the managed adapter. Draft, creation, update and publication retain separate approval and readback checks. If the outcome is uncertain, reconcile the recorded attempt before any retry. Keep the reviewed candidate when a host is missing. |
+| Installation | The installer can compare a local copy. Skill activation, approved CLI installation and live operation each need their own host decision. |
+
+See the [paired release and recovery guide](windows-parity-tests.md) for required evidence, including both PowerShell versions and supervised sessions. A preview test is never production approval.
 
 ## Recovery
 

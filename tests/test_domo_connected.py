@@ -58,8 +58,8 @@ class ConnectedDomo(unittest.TestCase):
         return W.plan_value(self.root, 'inputs/intake.json')['requests'][0]
 
     def host(self, **changes):
-        exe = self.base / 'inert-reviewed-cli'
-        exe.write_bytes(b'not executable code; only fake transport sees this')
+        exe = self.base / 'inert-reviewed-cli.exe'
+        exe.write_bytes(b'MZnot executable code; only fake transport sees this')
         exe.chmod(0o700)
         source_root = self.base / 'source'
         source_root.mkdir(exist_ok=True)

@@ -235,22 +235,16 @@ class OfflineTranslation(unittest.TestCase):
             self.assertIn("format", errors.getvalue())
             self.assertFalse(output.exists())
 
-    def test_windows_dispatch_and_live_refusal_before_auth_or_files(self):
+    def test_windows_dispatch_invalid_input_refused_before_auth_or_files(self):
         with patch.object(sys, "platform", "win32"), patch.dict(sys.modules, {"fcntl": None}):
             for name in CAPTURES:
                 with self.subTest(name=name):
                     capture = load(name + "_capture")
-                    with self.assertRaisesRegex(ValueError, "saved"):
+                    with self.assertRaises(ValueError):
                         if name == "tableau":
                             capture.capture_rest({}, directory=None, session_token=None)
                         else:
                             capture.capture({}, None)
-                    tokens = {"hex": "--token-stdin", "powerbi": "--tokens-stdin", "tableau": "--session-token-stdin"}
-                    if name in tokens:
-                        with patch.object(sys, "stdin", io.StringIO()), redirect_stderr(io.StringIO()) as error:
-                            self.assertEqual(capture.main(["capture", "--request", "missing", "--directory",
-                                                           "absent", "--allow-source-read", tokens[name]]), 1)
-                        self.assertIn("saved evidence", error.getvalue())
 
     def test_reparse_entry_blocks_supplied_directory_traversal(self):
         files = load("powerbi_capture_files")

@@ -14,7 +14,7 @@ import threading
 import time
 from urllib.error import HTTPError
 from urllib.parse import quote, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 import uuid
 
 _spec = importlib.util.spec_from_file_location(
@@ -262,7 +262,8 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 def default_transport(method, url, token, body, maximum, timeout):
-    F.require_live_capture()
+    if sys.platform == "win32":
+        return F.native_worker().transport("powerbi", method, url, token, body, maximum, timeout)
     need(
         timeout > 0 and threading.current_thread() is threading.main_thread(),
         "deadline_main_thread_required",
@@ -279,47 +280,53 @@ def default_transport(method, url, token, body, maximum, timeout):
     signal.signal(signal.SIGALRM, expired)
     signal.setitimer(signal.ITIMER_REAL, timeout)
     try:
-        request = Request(
-            url,
-            data=body,
-            method=method,
-            headers={
-                "Authorization": "Bearer " + token,
-                "Accept": "application/json",
-                "Content-Type": "application/json",
-            },
-        )
-        try:
-            response = build_opener(NoRedirect()).open(request, timeout=timeout)
-        except HTTPError as error:
-            response = error
-        with response:
-            raw = response.read(maximum + 1)
-            need(len(raw) <= maximum, "response_size_limit")
-            headers = {
-                k.lower(): v
-                for k, v in response.headers.items()
-                if k.lower()
-                in (
-                    "content-type",
-                    "content-length",
-                    "retry-after",
-                    "location",
-                    "x-ms-operation-id",
-                    "etag",
-                    "last-modified",
-                )
-            }
-            if "content-length" in headers:
-                need(
-                    headers["content-length"].isdigit()
-                    and int(headers["content-length"]) == len(raw),
-                    "incomplete_transfer",
-                )
-            return response.status, headers, raw
+        return _http_request(method, url, token, body, maximum, timeout)
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
+
+
+def _http_request(method, url, token, body, maximum, timeout):
+    request = Request(
+        url,
+        data=body,
+        method=method,
+        headers={
+            "Authorization": "Bearer " + token,
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+        },
+    )
+    try:
+        opener = build_opener(ProxyHandler({}), NoRedirect()) if sys.platform == "win32" else build_opener(NoRedirect())
+        response = opener.open(request, timeout=timeout)
+    except HTTPError as error:
+        response = error
+    with response:
+        raw = response.read(maximum + 1)
+        need(len(raw) <= maximum, "response_size_limit")
+        headers = {
+            k.lower(): v
+            for k, v in response.headers.items()
+            if k.lower()
+            in (
+                "content-type",
+                "content-length",
+                "retry-after",
+                "location",
+                "x-ms-operation-id",
+                "etag",
+                "last-modified",
+            )
+        }
+        if "content-length" in headers:
+            need(
+                headers["content-length"].isdigit()
+                and int(headers["content-length"]) == len(raw),
+                "incomplete_transfer",
+            )
+        return response.status, headers, raw
+
 
 
 def new_envelope(request, mode, now):
@@ -987,7 +994,6 @@ def capture(
     allow_source_query=False,
     now=None,
 ):
-    F.require_live_capture()
     need(allow_source_read, "source_read_grant_required")
     request = validate_request(request, require_service=True)
     need(not request["queries"] or allow_source_query, "source_query_grant_required")
@@ -1160,9 +1166,6 @@ def main(argv=None):
         else:
             p.add_argument("--response", required=True, type=Path)
     args = parser.parse_args(argv)
-    if args.command == "capture" and sys.platform == "win32":
-        print("Use saved evidence on Windows. This live capture or external operation is unavailable.", file=sys.stderr)
-        return 1
     try:
         request = F.decode(F.read_file(args.request))
         if args.command == "capture":

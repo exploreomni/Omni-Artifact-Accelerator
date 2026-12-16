@@ -450,7 +450,7 @@ For a substantial new experience, expect **A–C evidence → D requirements →
 
 See [design and implementation](docs/HOW_TO.md#3-design-and-implement-the-selected-scope) for the review workflow and evidence checks. Correct numbers, a saved screenshot and a published document establish different things; none alone establishes a polished, usable experience.
 
-Local planning and source inspection need no Omni credentials. Native work needs separately configured, authorized source/target access, verified API or CLI capabilities and an appropriate development draft. The packaged native delivery adapters and local visual MCP server use a qualified POSIX execution environment. The [Windows preview](docs/windows-setup.md) covers a separately scoped local workflow.
+Local planning and source inspection need no Omni credentials. Native work needs separately configured, authorized source/target access, verified API or CLI capabilities and an appropriate development draft. For the [Windows preview](docs/windows-setup.md), local visual MCP uses an isolated interpreter. Native delivery requires a qualified operator-managed host. See the [paired test and recovery guide](docs/windows-parity-tests.md) for release checks.
 
 | Intended operation | Implemented route and boundary |
 | --- | --- |

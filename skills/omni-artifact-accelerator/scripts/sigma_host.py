@@ -7,8 +7,6 @@ import hashlib
 import importlib.util
 import json
 import os
-if os.name != 'nt':
-    import fcntl
 from pathlib import Path
 import re
 import tempfile
@@ -24,7 +22,12 @@ def module(name, path):
 
 HERE = Path(__file__).resolve().parent
 ap = module("sigma_host_project", HERE / "analyst_project.py")
-process = module("sigma_host_process", HERE.parents[1] / "omni-bi-engineer/scripts/cli_process.py")
+if os.name == 'nt':
+    process = module("native_source", HERE / "windows_source.py")
+    private_home = process.private_home
+else:
+    process = module("sigma_host_process", HERE.parents[1] / "omni-bi-engineer/scripts/cli_process.py")
+    private_home = tempfile.TemporaryDirectory
 
 
 def need(ok, code):
@@ -35,7 +38,7 @@ def need(ok, code):
 def pin(root, record):
     need(type(record) is dict and set(record) == {"path", "sha256"}, "pin_required")
     path = ap.relative_file(root, record["path"])
-    need(ap.digest(path.read_bytes()) == record["sha256"], "pin_changed")
+    need(ap.digest(ap.read_bytes(path)) == record["sha256"], "pin_changed")
     return path
 
 
@@ -50,17 +53,15 @@ class SigmaOperations:
     in the source journal and must not be restarted in another output directory.
     """
     def __init__(self, project, configuration, *, allow_read=False, allow_query=False, runner=None):
-        if os.name == 'nt':
-            raise ValueError('Connected source execution requires a qualified host. Use previously supplied evidence for local Windows planning.')
         need(allow_read is True, "source_read_grant_required")
         self.root, _ = ap.load_project(project)
         self.configuration = {"path": configuration,
-                              "sha256": ap.digest(ap.relative_file(self.root, configuration).read_bytes())}
+                              "sha256": ap.digest(ap.read_bytes(ap.relative_file(self.root, configuration)))}
         self.config, _ = ap.read_json(pin(self.root, self.configuration))
         c = self.config
         need(c.get("schema_version") == "oaa-sigma-host.v1", "configuration_contract")
         self.allow_query = allow_query
-        self.runner = runner or process.run
+        self.runner = runner or (process.runner(c['runtime']) if os.name == 'nt' else process.run)
         self.runtime = c.get("runtime", {})
         need(type(self.runtime.get("closure")) is list and 0 < len(self.runtime["closure"]) <= 10000,
              "reviewed_runtime_closure_required")
@@ -87,8 +88,8 @@ class SigmaOperations:
             request(value)
             need(value["request_id"] == key, "request_identity_mismatch")
             folder = Path(entry["directory"])
-            need(not folder.is_absolute() and folder.as_posix() == entry["directory"]
-                 and not any(x in (".", "..") for x in folder.parts) and "\\" not in str(folder), "output_scope")
+            need(not folder.anchor and folder.as_posix() == entry["directory"]
+                 and not any(x in (".", "..") for x in folder.parts) and "\\" not in entry["directory"], "output_scope")
             destination = ap.no_links(self.root / folder)
             need(destination != self.root and destination.is_relative_to(self.root), "output_scope")
             need(not any(destination == p or destination.is_relative_to(p) or p.is_relative_to(destination)
@@ -126,7 +127,7 @@ class SigmaOperations:
         closure = {p['path']: p['sha256'] for p in runtime['closure']}
         for relative, digest in files.items():
             path = Path(relative)
-            need(not path.is_absolute() and '..' not in path.parts and path.as_posix() == relative and '\\' not in relative,
+            need(not path.anchor and '..' not in path.parts and path.as_posix() == relative and '\\' not in relative,
                  'implementation_path')
             need(closure.get(str(source_root / path)) == digest, 'implementation_closure_incomplete')
         return argv
@@ -149,9 +150,7 @@ class SigmaOperations:
         # ledger, but the source operation journal still binds the output scope.
         key = self.configuration["sha256"]
         lockpath = ap.no_links(state_dir / (key + ".lock"))
-        fd = os.open(lockpath, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, "a+b") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with ap.local_file_lock(lockpath, single_link=True):
             ledger = ap.no_links(state_dir / (key + ".json"))
             state = ap.read_json(ledger)[0] if ledger.exists() else {"invocations": 0, "reserved_requests": 0}
             need(state["invocations"] < self.config["max_invocations"] and
@@ -159,7 +158,7 @@ class SigmaOperations:
             state["invocations"] += 1
             state["reserved_requests"] += value["max_requests"]
             ap.write_json(ledger, state, replace=ledger.exists())
-            with tempfile.TemporaryDirectory(prefix="sigma-source-", dir=state_dir) as home:
+            with private_home(prefix="sigma-source-", dir=state_dir) as home:
                 env = process.environment(home)
                 env.update(PYTHONNOUSERSITE="1", PYTHONSAFEPATH="1")
                 # Capabilities run without either provider's credentials.

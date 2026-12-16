@@ -657,6 +657,8 @@ class CaptureTests(unittest.TestCase):
         self.assertFalse(self.directory.exists())
 
     def test_default_transport_http_error_status_and_redirect(self):
+        # Keep the mocked opener in this process on Windows. The worker has a separate transport test.
+        send = C._http_request if sys.platform == "win32" else C.default_transport
         class Opener:
             def open(self, request, timeout):
                 raise HTTPError(
@@ -668,7 +670,7 @@ class CaptureTests(unittest.TestCase):
                 )
 
         with patch.object(C, "build_opener", return_value=Opener()):
-            status, headers, raw = C.default_transport(
+            status, headers, raw = send(
                 "GET",
                 C.POWERBI + "/v1.0/myorg/groups/" + WORKSPACE + "/reports/" + REPORT,
                 "source-token",

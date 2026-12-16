@@ -614,7 +614,8 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 def default_transport(method, url, token, body, maximum, timeout):
-    F.require_live_capture()
+    if sys.platform == "win32":
+        return F.native_worker().transport("hex", method, url, token, body, maximum, timeout)
     need(
         threading.current_thread() is threading.main_thread()
         and signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0),
@@ -628,41 +629,46 @@ def default_transport(method, url, token, body, maximum, timeout):
     signal.signal(signal.SIGALRM, expired)
     signal.setitimer(signal.ITIMER_REAL, timeout)
     try:
-        req = Request(
-            url,
-            data=body,
-            method=method,
-            headers={
-                "Authorization": "Bearer " + token,
-                "Accept": "application/json",
-                "Content-Type": "application/json",
-            },
-        )
-        try:
-            response = build_opener(ProxyHandler({}), NoRedirect()).open(
-                req, timeout=timeout
-            )
-        except HTTPError as error:
-            response = error
-        with response:
-            raw = response.read(maximum + 1)
-            need(len(raw) <= maximum, "hex.response_size_limit")
-            headers = {
-                k.lower(): v
-                for k, v in response.headers.items()
-                if k.lower()
-                in ("content-type", "content-length", "retry-after", "location")
-            }
-            if "content-length" in headers:
-                need(
-                    headers["content-length"].isdigit()
-                    and int(headers["content-length"]) == len(raw),
-                    "hex.incomplete_response",
-                )
-            return response.status, headers, raw
+        return _http_request(method, url, token, body, maximum, timeout)
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
+
+
+def _http_request(method, url, token, body, maximum, timeout):
+    req = Request(
+        url,
+        data=body,
+        method=method,
+        headers={
+            "Authorization": "Bearer " + token,
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+        },
+    )
+    try:
+        response = build_opener(ProxyHandler({}), NoRedirect()).open(
+            req, timeout=timeout
+        )
+    except HTTPError as error:
+        response = error
+    with response:
+        raw = response.read(maximum + 1)
+        need(len(raw) <= maximum, "hex.response_size_limit")
+        headers = {
+            k.lower(): v
+            for k, v in response.headers.items()
+            if k.lower()
+            in ("content-type", "content-length", "retry-after", "location")
+        }
+        if "content-length" in headers:
+            need(
+                headers["content-length"].isdigit()
+                and int(headers["content-length"]) == len(raw),
+                "hex.incomplete_response",
+            )
+        return response.status, headers, raw
+
 
 
 def operation_plan(request):
@@ -887,7 +893,6 @@ def capture(
     allow_source_read=False,
     now=None,
 ):
-    F.require_live_capture()
     need(allow_source_read, "hex.source_read_grant_required")
     request = validate_request(request, require_service=True)
     need(
@@ -1212,9 +1217,6 @@ def main(argv=None):
     sub.add_argument("--spec", required=True)
     sub.add_argument("--source-root", required=True)
     args = parser.parse_args(argv)
-    if args.command == "capture" and sys.platform == "win32":
-        print("Use saved evidence on Windows. This live capture or external operation is unavailable.", file=sys.stderr)
-        return 1
     try:
         if args.command == "check":
             value = check_capture(args.capture)

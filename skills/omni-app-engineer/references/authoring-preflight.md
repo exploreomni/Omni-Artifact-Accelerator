@@ -129,7 +129,10 @@ This operation never changes source Topics or falls back to new query views.
 `scripts/native_write_gate.py` exposes `execute(project, prepared, host=driver)`
 only as a programmatic API. There is no default network transport or CLI mutation
 command. The operator supplies trusted code with `authorize(binding)` and
-`send(request)` methods. Authorization must return exactly
+either the [managed execution contract](../../omni-bi-engineer/references/omni-build-export.md#managed-execution-on-windows)
+or the existing POSIX `send(request)` method. Windows requires the managed contract.
+On POSIX, defining `qualify_execution` on the host class selects the same managed route.
+Authorization must return exactly
 `{authorized: true, binding_sha256: <canonical binding hash>, reference: <host reference>}`
 after independently checking the actual user's authority for that action. The
 request is reconstructed through the existing preparation helper, checked again
@@ -139,7 +142,9 @@ JSON cannot select a driver, tool, executable or credential.
 Draft actions require `read_draft(target)` and, for DMA-bound work,
 `read_semantic(target)`. Creation requires `preflight_create(binding)` returning
 true only after the host checks the current principal, audience and unused target.
-`send` receives the reconstructed request plus its fixed `base_url`; the host
+The POSIX `send` method receives the reconstructed request plus its fixed `base_url`.
+The managed path checks the executable again and binds each `execute_bounded`
+request to the approved HTTP method, destination and exact body digest. The host
 rejects redirects before forwarding credentials and bounds responses/timeouts.
 The gate never returns raw transport exceptions. A recorded attempt prevents
 automatic replay even after a process crash. The host retains raw captures

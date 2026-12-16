@@ -1,5 +1,6 @@
 """Bind custom-chart render observations to the saved visual, typed rows and runtime."""
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+import sys
 import json
 import math
 import re
@@ -107,6 +108,64 @@ def requests(fixture, chart, fixture_digest, *, looker=False):
              "sample_indices": positions} for zone in zones for shape in shapes]
 
 
+def _central_windows(instant):
+    """Use the OS dynamic Central time rules, independent of the desktop's zone."""
+    import ctypes as C
+    system_time = C.c_ushort * 8
+
+    class Rule(C.Structure):
+        _fields_ = [('bias', C.c_int32), ('standard', C.c_wchar * 32), ('standard_date', system_time),
+                    ('standard_bias', C.c_int32), ('summer', C.c_wchar * 32), ('summer_date', system_time),
+                    ('summer_bias', C.c_int32), ('key', C.c_wchar * 128), ('disabled', C.c_ubyte)]
+
+    kernel = C.WinDLL('kernel32', use_last_error=True)
+    enum = kernel.EnumDynamicTimeZoneInformation
+    enum.argtypes, enum.restype = [C.c_uint32, C.POINTER(Rule)], C.c_uint32
+    convert = kernel.SystemTimeToTzSpecificLocalTimeEx
+    convert.argtypes, convert.restype = [C.POINTER(Rule), C.POINTER(system_time), C.POINTER(system_time)], C.c_int
+    utc = instant.astimezone(timezone.utc).replace(tzinfo=None, microsecond=0)
+    source = system_time(utc.year, utc.month, 0, utc.day, utc.hour, utc.minute, utc.second, 0)
+    rule, target = Rule(), system_time()
+    for index in range(1024):
+        if enum(index, C.byref(rule)) != 0:
+            return None
+        if rule.key != 'Central Standard Time':
+            continue
+        if rule.disabled or not convert(C.byref(rule), C.byref(source), C.byref(target)):
+            return None
+        local = datetime(target[0], target[1], target[3], target[4], target[5], target[6])
+        offset = local - utc
+        name = {timedelta(hours=-5): 'CDT', timedelta(hours=-6): 'CST'}.get(offset)
+        return instant.astimezone(timezone(offset, name)) if name else None
+    return None
+
+
+def _central(instant):
+    try:
+        if sys.platform == 'win32':
+            return _central_windows(instant)
+        from zoneinfo import ZoneInfo
+        return instant.astimezone(ZoneInfo('America/Chicago'))
+    except (ImportError, KeyError, AttributeError, OSError, ValueError, OverflowError):
+        return None
+
+
+def runtime_gap(fixture):
+    if 'TIMESTAMP' not in fixture['field_types'].values():
+        return None
+    zone = fixture.get('timestamp_zone')
+    if zone == 'UTC':
+        return None
+    if zone != 'America/Chicago':
+        return 'unsupported_timestamp_zone'
+    # A fixed offset or missing time-zone database cannot certify both seasons.
+    for month, offset in ((1, -6), (7, -5)):
+        local = _central(datetime(2024, month, 15, 12, tzinfo=timezone.utc))
+        if local is None or local.utcoffset() != timedelta(hours=offset):
+            return 'timestamp_zone_unavailable'
+    return None
+
+
 def _axis_label(raw, fixture, tick=False):
     """Recompute the label from the actual row. Never parse a reported label as the expected date."""
     probe = fixture["probe"]
@@ -117,15 +176,15 @@ def _axis_label(raw, fixture, tick=False):
         return None
     if kind == "TIMESTAMP":
         instant = datetime.fromisoformat(raw.replace("Z","+00:00"))
+        if instant.utcoffset() is None:
+            return None
         zone = fixture["timestamp_zone"]
         if zone == "UTC":
             d = instant.astimezone(timezone.utc)
         else:
-            from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-            try:
-                d = instant.astimezone(ZoneInfo("America/Chicago"))
-            except ZoneInfoNotFoundError:
-                return None  # No unqualified local-time fallback on Windows.
+            d = _central(instant) if zone == "America/Chicago" else None
+            if d is None:
+                return None
         # The custom JS helper uses en-US, the Vega UTC expression uses ISO order.
         if probe.get("timestamp_format") == "en-US":
             return d.strftime("%m/%d/%Y, %H:%M:%S %Z")
@@ -253,6 +312,10 @@ def checked(evidence, spec, scope, presentations, selected, api, blockers, *, pr
             fixture = typed_fixture(evidence, supplied["fixture"], chart,
                                     looker_query=presentations[key].get("query",{}) if looker else None)
             cases = requests(fixture, chart, supplied["fixture"]["sha256"], looker=looker)
+            gap = runtime_gap(fixture) if looker else None
+            if gap:
+                blockers.append("custom_chart_" + gap + ":" + key)
+                row["offline"] = "unverified"
             if looker:
                 rows_verified = _saved_rows(evidence,spec,chart,scope,fixture)
                 if not rows_verified and supplied.get("offline"):
@@ -276,7 +339,7 @@ def checked(evidence, spec, scope, presentations, selected, api, blockers, *, pr
                         rec.get("observed_zone") != case["zone"] or
                         not samples_ok(rec, fixture, case["sample_indices"],looker=looker)):
                     row["offline"] = "failed"
-            if row["offline"] != "failed" and seen == set(expected):
+            if not gap and row["offline"] != "failed" and seen == set(expected):
                 row["offline"] = "verified" if not looker or rows_verified else "unverified"
         if scope["phase"] == "published" and "hover" in supplied:
             rec = evidence.document(supplied["hover"])
