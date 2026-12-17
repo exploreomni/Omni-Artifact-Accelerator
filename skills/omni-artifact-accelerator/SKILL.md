@@ -7,6 +7,8 @@ description: Start Omni, guide a first visit, and coordinate migration and refac
 
 Use [Start Omni](references/start-omni.md) for first contact, shared setup and routing. Keep an existing run or continuation with its coordinator. Assess models and affected artifacts together for migrations and refactors. Use [refactor impact](references/refactor-impact.md) for the downstream review. The tour stays in chat.
 
+For “Show me around” or a sample, follow the interactive tour in Start Omni. Show one fictional step, wait for a choice, and keep the tour in chat. Leave the tour on request. Discard sample choices before real setup.
+
 For “I’m not sure,” ask what the team wants to do and recommend one next step in chat. For a new single-report migration, ask for its name or link first if missing. Reuse any supplied selection. Never ask the user to choose a repository.
 
 For a new migration or refactor before migration, offer the full source catalog if needed. Inspect both the source and Omni MCP connections and confirm the accounts before read-only checks. If access is missing, offer help connecting or planning offline. Check support before offering [guided API setup](references/api-setup.md). Help the user open the private template after opt-in. Never ask for credentials in chat.

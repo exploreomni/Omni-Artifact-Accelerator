@@ -41,6 +41,8 @@ LOCAL = (
     ('dma', 'test_migration_routing', 10),
     ('oaa', 'test_accelerator_start', 14),
     ('dma', 'test_accelerator_start', 14),
+    ('oaa', 'test_accelerator_tour', 10),
+    ('dma', 'test_accelerator_tour', 10),
     ('oaa', 'test_accelerator_setup', 11),
     ('dma', 'test_accelerator_setup', 11),
     ('oaa', 'test_accelerator_interview', 15),
