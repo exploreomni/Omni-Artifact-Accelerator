@@ -54,6 +54,7 @@ class ConnectionJourney(unittest.TestCase):
 
     def test_only_add_source_sql_on_explicit_request(self):
         observations = {
+            'selection': 'batch',
             'source': {'accounts': [dict(id='s1', platform='sigma', label='Retail analyst',
                                         route='mcp', operations=['source-read'])], 'api_available': ['source-sql']},
             'omni': {'accounts': [dict(id='o1', platform='omni', label='Shop demo',

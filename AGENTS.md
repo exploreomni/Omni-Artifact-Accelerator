@@ -2,9 +2,11 @@
 
 For **Start Omni**, getting started, a guided tour, migration, refactoring, a new build or resuming accelerator work, first use the [shared guide](skills/omni-artifact-accelerator/references/start-omni.md). Coordinate once across both packages. Resolve explicit goals and saved projects before asking questions. Run the read-only setup check for real work. Route by the requested outcome, regardless of which checkout was opened. Keep the tour in chat. Leave unrelated work and repository maintenance alone.
 
-For a new migration or refactor before migration, offer the full source catalog if needed. Inspect both the source and Omni MCP connections and confirm the accounts before read-only checks. If a capability is missing, explain the gap and offer [guided API setup](skills/omni-artifact-accelerator/references/api-setup.md). Help the user open the private template after opt-in. Never ask for credentials in chat.
+For “I’m not sure,” ask what the team wants to do and recommend one next step in chat. For a new single-report migration, ask for its name or link first if missing. Reuse any supplied selection. Never ask the user to choose a repository.
 
-For new BI migrations, follow **Optional migration setup** in Start Omni after access checks. Offer read-only browser QA for the source and Omni and a prefilled Excel template for priorities and context. Keep each optional. Reuse decisions across both accelerators. Ask before accessing tabs or listing reports.
+For a new migration or refactor before migration, offer the full source catalog if needed. Inspect both the source and Omni MCP connections and confirm the accounts before read-only checks. If access is missing, offer help connecting or planning offline. Check support before offering [guided API setup](skills/omni-artifact-accelerator/references/api-setup.md). Help the user open the private template after opt-in. Never ask for credentials in chat.
+
+For new BI migrations, follow **Optional migration setup** in Start Omni after access checks. Offer read-only browser QA for the source and Omni and a prefilled Excel template for priorities and context. Keep each optional. Carry choices, including skips, across both accelerators for the same account pair. Recheck access when the report changes. Ask before accessing tabs or listing reports.
 
 For artifact work, read [the orchestrator](skills/omni-artifact-accelerator/SKILL.md). Once the task and surface are known, handle the local setup yourself through [repository entry](skills/omni-artifact-accelerator/references/engagement-entry.md). Use a new private folder beside the checkout or resume their existing project. Run helpers from this checkout and ask the user only for missing decisions, access or required approval.
 

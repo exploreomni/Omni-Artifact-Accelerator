@@ -2,7 +2,7 @@
 
 After [Start Omni](start-omni.md) routes a new artifact request here, resolve only missing intent by asking **“Are you migrating an existing artifact or building something new in Omni?”** Offer **Migrate an existing App, dashboard or report** and **Build a new artifact**. An explicit opening request counts as the answer. If a user names an existing Omni artifact to fix, continue its focused enhancement. On resume read the saved mode, treatment and stage.
 
-For a migration ask **“Should we preserve the existing experience, or redesign it while retaining its required capabilities?”** A request to reproduce the source selects preservation. If “make it better” leaves scope unclear, show the two choices before committing to either. Record the actual answer in the private brief. A source system or a DMA Topic identifies data, not the user's intended artifact. A new App on an existing Topic is net-new development unless the user identifies an artifact to migrate.
+For one report, first reuse or ask for its name or link. Then, only if the migration treatment remains unclear, ask **“Should we preserve the existing experience, or redesign it while retaining its required capabilities?”** A request to reproduce the source selects preservation. If “make it better” leaves scope unclear, show the two choices before committing to either. Record the actual answer in the private brief. A source system or a DMA Topic identifies data, not the user's intended artifact. A new App on an existing Topic is net-new development unless the user identifies an artifact to migrate.
 
 | Work | Stage E decision | Evidence for completion |
 | --- | --- | --- |
