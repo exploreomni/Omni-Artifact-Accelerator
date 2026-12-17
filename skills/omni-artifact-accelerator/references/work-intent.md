@@ -12,9 +12,9 @@ For a migration ask **“Should we preserve the existing experience, or redesign
 
 ### Optional migration workbook
 
-For a new assessed single Sigma preservation report, defer the listing and tracker offer until [pilot review](migration-routing.md#review-a-single-sigma-pilot) or a request for batch planning. Keep a prior choice on resume.
+For a new assessed single Sigma preservation report, mention the template briefly at setup. Defer any broader listing and batch offer until [pilot review](migration-routing.md#review-a-single-sigma-pilot) or a request for batch planning. Keep a prior choice on resume.
 
-Once the migration agent has an authorized **source** listing, ask once, “Would you like me to create a migration workbook from what I found, use a tracker you already have, or continue with the scope we discussed?” Offer it for both preserve and redesign. A successful Omni access check, a source credential or a file path alone does not establish which source assets are readable. Keep following the selected migration treatment while acquiring evidence. A saved skip also applies on resume.
+Reuse the [setup choice](start-omni.md#optional-migration-setup) for preserve and redesign. Ask only if missing. Confirm a scoped source listing or approved inventory before prefill. Use the existing workbook action after observing the inventory. If the user skips before inventory, retain the choice in the conversation and continue without a listing or workbook command. Never infer source visibility from an Omni check, a credential or a file path.
 
 Use `execution_lifecycle` with operation `migration_workbook`, or `analyst_project.py migration-workbook --project DIR --request requests/workbook.json`. The agent prepares that project-relative JSON and performs the following steps. All paths in it resolve inside the private engagement.
 

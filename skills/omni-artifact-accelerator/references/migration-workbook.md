@@ -1,6 +1,8 @@
 # Migration inventory and the first wave
 
-After the customer chooses a migration and the agent has read the previous platform’s inventory, offer to create a workbook, use the team’s tracker, or continue with the named assets. Use the accelerator’s normal setup entry to retain their choice. A retained, approved export can supply the same evidence. Identify the workspace and visible scope, especially when the connection can open only individual assets. Capture the inventory once for both teams. An Omni connection by itself says nothing about the previous platform.
+Reuse the [optional setup choice](start-omni.md#optional-migration-setup). Ask once if the choice is missing. A skip before inventory needs no listing or file. For prefill or an existing tracker, confirm the workspace and approved scope before a read-only source listing or use an approved retained inventory. Capture it once for both teams. Use the coordinator’s normal workbook entry to record the observation and apply the chosen action. Report partial coverage when a connection can open only individual assets.
+
+For an OAA-coordinated migration, follow the [project workbook steps](work-intent.md#optional-migration-workbook). Reuse the setup selection when the listing is observed. Return the generated XLSX for review before previewing a wave.
 
 ## What the customer sees
 

@@ -7,6 +7,8 @@ description: Independently verify Omni dashboard and App numbers, migration pari
 
 For migration work, use the [confirmed treatment and source scope](../omni-artifact-accelerator/references/work-intent.md). Preservation uses one source-matched specification. The three-concept path applies to new development and explicit redesign. Retain each required control, its destinations and its matched-state checks.
 
+Use the coordinator’s [browser QA handoff](../omni-artifact-accelerator/references/start-omni.md#optional-migration-setup) only for opted-in migrations. A preference grants no access. Confirm the host allows observation of each selected tab, the accounts, roles and revisions still match, and any interactive checks are authorized. Compare the same filters and visible totals on both sides at default, after each change and after reset. Also compare layout, tooltips and navigation within scope. Restore the initial view without saving. Stop on an unexpected write, identity change or out-of-scope navigation. Keep independent evidence per state and side. If access was skipped or unavailable, use approved evidence and mark any missing checks unverified. Never infer rendered totals from query rows.
+
 For an OAA-authored or standalone reused Topic, apply [semantic access verification](references/semantic-access.md) at model validation and again on the exact artifact draft.
 
 For a preserved Looker dashboard, compare every scoped placement at both review widths, exercise applicable controls and reconcile the saved queries against the exact target revision. Attach the [render review](../omni-artifact-accelerator/references/dashboard-visual-parity.md) to the existing migration QA evidence.

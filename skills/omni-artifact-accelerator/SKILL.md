@@ -9,6 +9,8 @@ Use [Start Omni](references/start-omni.md) for first contact, shared setup and r
 
 For a new migration or refactor before migration, offer the full source catalog if needed. Inspect both the source and Omni MCP connections and confirm the accounts before read-only checks. If a capability is missing, explain the gap and offer [guided API setup](references/api-setup.md). Help the user open the private template after opt-in. Never ask for credentials in chat.
 
+For new BI migrations, follow **Optional migration setup** in Start Omni after access checks. Offer read-only browser QA for the source and Omni and a prefilled Excel template for priorities and context. Keep each optional. Reuse decisions across both accelerators. Ask before accessing tabs or listing reports.
+
 For new artifact work, use [work intent](references/work-intent.md). Ask only missing questions about migration or net-new, then preservation or redesign if needed. Preserve a named source in one spec, and carry its controls into implementation and QA. Three concepts apply to net-new or explicit redesign. A saved route or clear original request answers its question. For a build from scratch, choose the surface from the user’s task and design brief.
 
 For batch migrations, run the [migration preflight and sign-off workflow](references/migration-batches.md) before scoping. Bind source and target identities, visible populations and the selected asset IDs. Reuse its receipts across model and artifact work. Verify the scoped branch and post-merge results before updating a tracker.
