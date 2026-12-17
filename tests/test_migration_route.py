@@ -108,7 +108,7 @@ class MigrationRoute(unittest.TestCase):
         for mode in ('net-new', 'enhancement', 'migration'):
             with self.assertRaises(ValueError):
                 P.init(self.root, 'Orders', mode, 'workbook')
-        P.init(self.root, 'Existing', 'migration', migration_treatment='preserve', source_platform='sigma')
+        P.init(self.root, 'Existing', 'migration', 'app', migration_treatment='preserve', source_platform='sigma')
         self.assertEqual(P.load_project(self.root)[1]['surfaces'], ['app'])
         with self.assertRaises(ValueError):
             R.require_operation(self.root, 'import_content', 'omni', 'import-bi-content')
@@ -233,7 +233,22 @@ class MigrationRoute(unittest.TestCase):
         self.assertNotIn('private', (self.root / M.FILE).read_text())
         self.assertTrue(M.report([self.root])['runs'][0]['progress_due'])
         M.record(self.root, 'result_checked', 'query', now=311)
-        self.assertEqual(M.report([self.root])['median_seconds'], 306)
+        report = M.report([self.root])
+        self.assertEqual(report['median_seconds'], 306)
+        self.assertEqual(report['runs'][0]['request_to_result'], 310)
+        self.assertEqual(report['from_request']['outside_target'], 1)
+        route = P.load_project(self.root)[1]['migration_route']
+        timeline = [dict(event='requested', at=1), dict(event='blocked', at=301, fingerprint='gap', code=None),
+                    dict(event='result_checked', at=360)]
+        recovered = M.summarize(timeline, 360, route=route)
+        self.assertEqual(recovered['first_outcome'], 'blocked')
+        self.assertEqual(recovered['request_to_blocker'], 300)
+        self.assertEqual(recovered['request_to_result'], 359)
+        self.assertTrue(recovered['within_target'])
+        unknown = M.summarize(timeline[2:], 360, route=route)
+        self.assertIsNone(unknown['request_to_result'])
+        self.assertIsNone(unknown['within_target'])
+        self.assertNotIn('first_outcome', M.summarize(timeline, 360))
 
     def test_successor_reuses_confirmed_wave_and_work_log_remains_scoped(self):
         self.init('app')

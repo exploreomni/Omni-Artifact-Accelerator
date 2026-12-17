@@ -41,7 +41,7 @@ def states(source):
     return result
 
 
-def baseline(source):
+def baseline(source, *, pilot=False):
     """Derive a single specification from independent source observations only."""
     controls = source['controls']
     persona = source.get('persona')
@@ -62,7 +62,9 @@ def baseline(source):
         rows.append(dict(id=name, controls=list(state), action=name, persona=persona,
                          state=state, context=observed['context'],
                          outputs={source['tile']: {'rows_sha256': R.sha(observed['rows']),
-                                                   'count': len(observed['rows'])}}, evidence=[SOURCE]))
+                                                   'count': len(observed['rows']),
+                                                   **({'totals': observed['totals']}
+                                                      if pilot and 'totals' in observed else {})}}, evidence=[SOURCE]))
     return dict(schema_version=1, source_evidence=[SOURCE, TARGET, 'contracts/migration-route.json'],
                 views=[dict(id=source['page'], title=source.get('title', source['tile']),
                             layout=source.get('layout', 'One analysis'), components=[source['tile']],
@@ -74,7 +76,9 @@ def baseline(source):
 
 def prefill(root, destination):
     root, route, source = context(root)
-    spec = baseline(source)
+    pilot = route.get('pilot_review') == 'sigma-tabs-v1'
+    spec = baseline(source, pilot=pilot)
+    missing_totals = pilot and any(type(c.get('totals')) is not dict for c in source['cases'].values())
     wf = P.routing_helper('visual_workflow')
     if (root / destination).exists():
         need(P.canonical(wf.load(root, destination)) == P.canonical(spec), 'sigma.retain_prior_baseline')
@@ -94,7 +98,9 @@ def prefill(root, destination):
                 baseline_sha256=report['baseline_sha256'], stage=P.stage_status(root)['next_stage'],
                 options_request={'stage': 'options', 'migration_treatment': 'preserve',
                                  'evidence': {'source_baseline': destination}},
-                next_action='Confirm this specification at choice after access, analysis, narrative and brief.',
+                next_action=('Check the displayed totals in every Sigma state before confirming. '
+                             'Update the source assessment if the totals were left out.' if missing_totals else
+                             'Confirm this specification at choice after access, analysis, narrative and brief.'),
                 approvals_recorded=False, authorizes_write=False)
 
 
@@ -105,7 +111,8 @@ def check_query(root, host=None):
         return {'status': 'local_plan', 'next_action': 'Connect an authorized read-only query adapter.',
                 'query_id': source['query_id'], 'destination': route['destination']}
     P.stage_require(root, 'analysis')
-    spec = baseline(source)
+    pilot = route.get('pilot_review') == 'sigma-tabs-v1'
+    spec = baseline(source, pilot=pilot)
     results = []
     for case in spec['cases']:
         request = dict(query_id=source['query_id'], route_id=route['route_id'], revision=route['revision'],
@@ -129,7 +136,10 @@ def check_query(root, host=None):
              result.get('target_revision') == route['target_revision'] and R.text(result.get('execution_ref')),
              'sigma.reassess_changed_binding')
         expected = source['cases'][case['id']]
-        differences = [key for key in ('rows', 'context', 'state') if
+        keys = ['rows', 'context', 'state']
+        if pilot and 'totals' in expected:
+            keys.append('totals')
+        differences = [key for key in keys if
                        P.canonical(result.get(key)) != P.canonical(expected[key])]
         results.append(dict(case_id=case['id'], differences=differences, execution_ref=result['execution_ref'],
                             expected_rows=len(expected['rows']),
@@ -149,7 +159,8 @@ def review(root, project, evidence, artifacts, baseline_path):
     """Recompute the visual ledger. A generic observation cannot replace a numeric comparison."""
     wf = P.routing_helper('visual_workflow')
     source = wf.load(root, SOURCE)
-    need(P.canonical(wf.load(root, baseline_path)) == P.canonical(baseline(source)), 'sigma.source_changed')
+    pilot = project.get('migration_route', {}).get('pilot_review') == 'sigma-tabs-v1'
+    need(P.canonical(wf.load(root, baseline_path)) == P.canonical(baseline(source, pilot=pilot)), 'sigma.source_changed')
     report = wf.load(root, evidence['sigma_coverage']['path'])
     pins = {row['path']: row['sha256'] for row in artifacts}
     candidate = report['candidate']

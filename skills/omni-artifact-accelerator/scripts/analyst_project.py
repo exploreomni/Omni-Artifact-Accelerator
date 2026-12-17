@@ -298,8 +298,14 @@ def migration_design_step(project, legacy_step):
     return legacy_step
 
 
+def sigma_preservation(treatment, source_platform):
+    return treatment == 'preserve' and (source_platform or '').strip().casefold() == 'sigma'
+
+
 def migration_surface(surface, treatment, source_platform, source_kind, requires_app, dashboard_fit):
     """Resolve a new migration from the identified source and requested target."""
+    if sigma_preservation(treatment, source_platform):
+        need(surface, 'migration.confirm_destination_before_init')
     if surface is not None:
         return surface, 'selected_target'
     if requires_app:
@@ -316,7 +322,6 @@ def init(output, name, mode, surface=None, branding=None, website=None, selectio
          context_policy=None, modeling_lane=None, migration_treatment=None, *, source_platform=None,
          source_kind=None, requires_app=False, dashboard_fit=None, assessment=None, method='accelerator',
          prepared_route=None):
-    root = no_links(output)
     routing = None
     if assessment or prepared_route:
         need(mode == 'migration' and migration_treatment in TREATMENTS, 'migration.assessment_requires_treatment')
@@ -324,7 +329,7 @@ def init(output, name, mode, surface=None, branding=None, website=None, selectio
         if not prepared_route:
             records = helper.read_capture(assessment)
             if not surface:
-                observed = helper.assess(records, migration_treatment, method)
+                observed = helper.assess(records, migration_treatment, method, requires_app=requires_app)
                 return dict(observed, initialized=False, **migration_reviews(observed))
             prepared_route = (helper.decision(records, migration_treatment, method, surface, source_platform,
                                               source_kind, requires_app), records)
@@ -333,6 +338,18 @@ def init(output, name, mode, surface=None, branding=None, website=None, selectio
         source_platform, source_kind = route['source_platform'], route['source_kind']
     else:
         need(method == 'accelerator' and surface != 'workbook', 'migration.assessment_required')
+        if mode == 'migration' and sigma_preservation(migration_treatment, source_platform):
+            if not surface:
+                # An unassessed page is a request for discovery. It never commits the user to an App.
+                step = ('Check the selected Sigma page and matching Omni data, then confirm the destination. '
+                        'If access is missing, ask for the page definition or an approved export.')
+                return dict(initialized=False, next_action='resolve_evidence', coordinator='oaa',
+                            method='accelerator', treatment='preserve', recommendation=None, choices=[],
+                            summary='No destination selected yet. I will check what this page needs in Omni.',
+                            reason=step, next_step=step, questions=[step], express_eligible=False,
+                            authorizes_write=False, agents_dispatched=False)
+            need(not requires_app or surface in ('app', 'both'), 'migration.resolve_required_app_behavior')
+    root = no_links(output)
     if mode == 'migration':
         if dashboard_fit is not None:
             need(isinstance(dashboard_fit, str) and dashboard_fit.strip(), "supply the observed dashboard fit")
@@ -776,7 +793,7 @@ def migration_reviews(route):
     return {'joint_assessment': review}
 
 
-def plan(root, scope_ids=None):
+def plan(root, scope_ids=None, *, plan_batch=False):
     root, obj = load_project(root)
     product = routing_helper('product_intent').check(root)
     state = intent_helper().check(root)
@@ -891,7 +908,26 @@ def plan(root, scope_ids=None):
         if not focused and scope_ids is None and gates.get('next_stage') in {'options', 'design'}:
             roles = list(dict.fromkeys([*roles, 'bi-engineer']))
     route = routing_helper('migration_route').summary(root, obj) if obj['mode'] == 'migration' else None
+    pilot = {}
+    if (route and not route['superseded'] and not focused and scope_ids is None and
+            obj.get('migration_route', {}).get('pilot_review') == 'sigma-tabs-v1'):
+        source = read_json(relative_file(root, 'inputs/route-source.json'))[0]
+        review = None
+        if gates.get('migration_parity') in ('matched', 'partial'):
+            qa = gates['reviews']['qa']
+            parity = routing_helper('migration_fidelity').parity(
+                root, gates['migration_baseline']['path'], qa['evidence']['migration_observations']['path'],
+                gates['candidate_sha256'])
+            need(all(pin in qa['migration_dependencies'] for pin in parity['pins']), 'sigma.evidence_changed')
+            review = parity['pilot_review']
+        pilot['pilot_review'] = routing_helper('sigma_pilot').plan(source, gates, review)
+        pilot['tracker'] = routing_helper('migration_workbook').pilot_plan(
+            root, obj, requested=plan_batch,
+            passed=gates.get('release_ready') is True and gates.get('migration_parity') == 'matched'
+                   and pilot['pilot_review']['status'] == 'passed')
+    need(not plan_batch or pilot, 'migration.batch_planning_requires_sigma_pilot')
     return {"kind": "suggested_role_plan", "agents_dispatched": False, "mode": obj["mode"],
+            **pilot,
             **({'migration_route': route} if route else {}),
             **(migration_reviews(route) if route and not focused and scope_ids is None else {}),
             **({"surfaces": obj["surfaces"], "surface_routing": obj["surface_routing"]}
@@ -1183,7 +1219,7 @@ def _import_dma(root, existing, output, decision):
 def routing_helper(name='task_routing'):
     import importlib.util
     need(name in {'task_routing', 'task_operations', 'delivery_workflow', 'product_intent', 'stage_gates', 'experience_contract', 'report_contract', 'visual_workflow',
-                  'accelerator_start', 'migration_route', 'analytical_workbook', 'bi_import_handoff', 'sigma_express', 'migration_progress', 'migration_work_log',
+                  'accelerator_start', 'migration_route', 'analytical_workbook', 'bi_import_handoff', 'sigma_express', 'sigma_pilot', 'migration_progress', 'migration_work_log',
                   'context_packets', 'execution_efficiency', 'incremental_review', 'execution_bridge',
                   'execution_runtime', 'execution_qualification', 'assembly_provenance', 'analytical_evidence',
                   'execution_contracts', 'execution_observability', 'execution_preparation', 'selective_reads',
@@ -1639,6 +1675,7 @@ def main():
         elif command == "product-brief":
             cmd.add_argument("--output", required=True, help="new engagement-relative North Star Markdown path")
         elif command == "plan":
+            cmd.add_argument("--plan-batch", action="store_true", help="Offer optional batch planning for a Sigma pilot")
             cmd.add_argument("--scope-id", action="append", help="affected existing requirement ID; repeat for focused work")
         elif command in ("design-freeze", "intent-select"):
             cmd.add_argument("--spec", required=True)
@@ -1680,7 +1717,9 @@ def main():
             need(args.migration_treatment is None or args.mode == "migration", "migration treatment requires --mode migration")
             result = intake_question(args.mode, args.migration_treatment)
             if result is None:
-                need(args.output and args.name, "supply --output and --name to initialize the selected work")
+                preview = (args.mode == 'migration' and not args.surface and args.method == 'accelerator'
+                           and sigma_preservation(args.migration_treatment, args.source_platform))
+                need(preview or (args.output and args.name), "supply --output and --name to initialize the selected work")
                 need(args.mode == 'migration' or args.surface, "supply --surface for net-new or enhancement work")
                 result = init(args.output, args.name, args.mode, args.surface, args.branding, args.website,
                               args.selection_policy, args.context_policy, args.modeling_lane, args.migration_treatment,
@@ -1761,7 +1800,7 @@ def main():
         elif args.command == "experience-check":
             result = experience_check(args.project)
         elif args.command == "plan":
-            result = plan(args.project, args.scope_id)
+            result = plan(args.project, args.scope_id, plan_batch=args.plan_batch)
         elif args.command == "verify":
             result = project_check(args.project)
         elif args.command == "design-freeze":

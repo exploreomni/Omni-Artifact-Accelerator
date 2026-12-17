@@ -108,6 +108,8 @@ def plan(root, specification, destination):
                   'options': {'include_contents_beta': False}}
         ap.need(type(spec.get('include_contents_beta', False)) is bool, 'sigma.beta_option_required')
         for operation in ('check', 'inventory', 'snapshot'):
+            if operation == 'inventory' and decision and decision.get('pilot_review') == 'sigma-tabs-v1':
+                continue  # The report is already identified. Batch inventory is a separate opt-in.
             if operation == 'snapshot' and not common['scope']['workbook_ids']:
                 continue
             request = {**common, 'operation': operation,

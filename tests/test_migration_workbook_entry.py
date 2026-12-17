@@ -53,8 +53,73 @@ class IntakeTest(unittest.TestCase):
         return self.lifecycle('observe', access='read_only_listing', source=self.save('inputs/list.json', self.inventory()),
                               reference='approved source read')
 
+    def test_sigma_pilot_plans_only_selected_report_and_keeps_skip_on_resume(self):
+        fixture = W.module('pilot_fixture', BASE / 'tests/migration_route_fixture.py')
+        workflow = W.module('pilot_workflow', SCRIPT.with_name('sigma_workflow.py'))
+        assessment, _, _ = fixture.capture(self.root.parent)
+        P.init(self.root, 'Sales', 'migration', 'dashboard', 'none', migration_treatment='preserve', assessment=assessment)
+        source = dict(api_base_url='https://example.invalid', approved_api_host='example.invalid',
+                      expected_organization_id='org', expected_user_id='user', principal_ref='principal-ref://test',
+                      authorization_ref='human-authorization-ref://test')
+        intake = self.save('inputs/intake.json', dict(schema_version='oaa-sigma-intake.v1', source=source,
+                           include_contents_beta=True, evidence_mode='synthetic_fixture'))
+        workflow.plan(self.root, intake, 'contracts/plan.json')
+        requests = workflow.wf.load(self.root, 'contracts/plan.json')['requests']
+        self.assertEqual([req['operation'] for req in requests], ['check', 'snapshot'])
+        self.assertTrue(all(req['scope']['workbook_ids'] == ['orders-book'] for req in requests))
+        inventory = dict(self.inventory(), platform='sigma',
+                         assets=[dict(asset_type='workbook', asset_id='orders-book', title='Sales')])
+        self.cli('observe', access='read_only_listing', source=self.save('inputs/list.json', inventory),
+                 reference='approved read')
+        self.cli('continue')
+        self.assertEqual(P.plan(self.root, plan_batch=True)['tracker']['status'], 'continued')
+
+    def test_sigma_pilot_defers_tracker_until_explicit_planning_and_resumes_scope(self):
+        fixture = W.module('pilot_fixture', BASE / 'tests/migration_route_fixture.py')
+        assessment, _, _ = fixture.capture(self.root.parent)
+        P.init(self.root, 'Sales', 'migration', 'dashboard', 'none', migration_treatment='preserve', assessment=assessment)
+        _, project = P.load_project(self.root)
+        route = P.routing_helper('migration_route')
+        self.assertIsNone(route.check_scope(self.root, project))
+        first = W.pilot_plan(self.root, project)
+        self.assertEqual(first['status'], 'pilot_only')
+        for opts in ({'passed': True}, {'requested': True}):
+            plan = W.pilot_plan(self.root, project, **opts)
+            self.assertTrue(plan['offer_batch'])
+            self.assertFalse(plan['authorizes_read'] or plan['authorizes_write'] or plan['starts_work'])
+            self.assertNotIn('assets', plan)
+        inventory = dict(self.inventory(), platform='sigma', assets=[
+            dict(asset_type='workbook', asset_id=key, title=key) for key in ('orders-book', 'other')])
+        listing = self.save('inputs/list.json', inventory)
+        request = dict(operation='inventory', evidence_mode='live_tenant', authorization_ref='approved read')
+        self.assertEqual(W.connected_listing(self.root, W.pin(self.root, listing), request), {'pilot_plan': first})
+        self.assertFalse((self.root / W.STATE).exists())
+
+        self.cli('observe', access='read_only_listing', source=listing, reference='approved read')
+        tracker = self.root / 'inputs/priority.csv'
+        tracker.write_text('Asset type,Source ID,Scope decision,Priority tier,Priority order,Business owner,Date migrated\n'
+                           'workbook,orders-book,Migrate,Tier 1,1,Owner,\nworkbook,other,Defer,Tier 1,2,Owner,\n')
+        self.cli('use_existing', tracker='inputs/priority.csv',
+                 config=self.save('contracts/config.json', {'instance': 'dev.example'}))
+        self.assertEqual(W.pilot_plan(self.root, project, passed=True)['status'], 'selected')
+        with self.assertRaisesRegex(ValueError, 'migration.confirm_current_wave'):
+            route.check_scope(self.root, project)
+        preview = self.cli('preview')
+        self.assertEqual(W.pilot_plan(self.root, project, requested=True)['status'], 'preview')
+        with self.assertRaisesRegex(ValueError, 'migration.confirm_current_wave'):
+            route.check_scope(self.root, project)
+        result = self.cli('confirm', digest=preview['preview_sha256'], confirmation_ref='owner approved')
+        self.assertEqual([item['asset_id'] for item in result['assets']], ['orders-book'])
+        self.assertEqual(route.check_scope(self.root, project), result['wave']['sha256'])
+        self.assertEqual(W.pilot_plan(self.root, project, passed=True)['status'], 'confirmed')
+        tracker.write_text(tracker.read_text().replace('Defer', 'Migrate'))
+        self.assertEqual(W.pilot_plan(self.root, project, passed=True)['status'], 'review_required')
+        with self.assertRaisesRegex(ValueError, 'migration.confirm_current_wave'):
+            route.check_scope(self.root, project)
+
     def test_preserve_create_skip_and_resume(self):
         self.init()
+        self.assertIsNone(W.pilot_plan(self.root, P.load_project(self.root)[1], requested=True))
         self.assertNotIn('migration_workbook', P.stage_status(self.root))
         self.assertEqual(self.offer()['choices'], ['create', 'use_existing', 'continue'])
         created = self.cli('create', tracker='deliverables/scope.xlsx')

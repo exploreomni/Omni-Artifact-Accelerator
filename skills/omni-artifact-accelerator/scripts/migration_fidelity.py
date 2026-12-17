@@ -2,6 +2,7 @@
 import argparse
 import importlib.util
 import json
+import os
 from pathlib import Path
 
 
@@ -244,17 +245,40 @@ def frozen_visual_builds(fd, artifacts):
 def parity(project_root, baseline_relpath, observations_relpath, candidate_sha256, *, dashboard_visuals=None,
            frozen_artifacts=None):
     """The integrating gate supplies the current frozen candidate's digest."""
-    with G._root_fd(project_root, P) as (_, fd):
+    with G._root_fd(project_root, P) as (root, fd):
         base = _baseline(fd, baseline_relpath, visual=dashboard_visuals is None)
+        pilot = None
+        if os.path.lexists(root / 'contracts/migration-route.json'):
+            _, project = P.load_project(root)
+            route = project.get('migration_route', {})
+            if route.get('pilot_review') == 'sigma-tabs-v1':
+                guard = P.routing_helper('migration_route')
+                guard.active(root, project, 'accelerator')
+                # A saved comparison stays readable during batch planning. The stage
+                # gate checks current scope before recording QA or releasing a build.
+                path = 'inputs/route-source.json'
+                raw = G._read(fd, path, P.MAX_BYTES)
+                source_hash = P.digest(raw)
+                need(source_hash == route['evidence']['source'] and
+                     any(p['path'] == path and p['sha256'] == source_hash for p in base['pins']),
+                     'pilot_source_required')
+                pilot = G._json(raw, P)
         evidence = Evidence(fd)
         observed = evidence.capture(observations_relpath, document=True)
         fields(observed, ('schema_version', 'baseline_sha256', 'candidate_sha256', 'controls', 'cases'),
-               ('dashboard_render_specs',))
+               ('dashboard_render_specs', 'views') if pilot else ('dashboard_render_specs',))
         need(type(observed['schema_version']) is int and observed['schema_version'] == 1, 'observation_version')
         need(G._hash(candidate_sha256) and observed['candidate_sha256'] == candidate_sha256, 'stale_candidate')
         need(observed['baseline_sha256'] == base['baseline_sha256'], 'stale_source')
         controls = rows(observed['controls'])
         cases = rows(observed['cases'])
+        tabs = rows(observed.get('views', []))
+        for tab in tabs.values():
+            fields(tab, ('id', 'target_locator', 'components', 'evidence'))
+            need(G._text(tab['target_locator']), 'target_tab_locator')
+            names(tab['components'], empty=True)
+            evidence.references(tab['evidence'])
+        need(len({v['target_locator'] for v in tabs.values()}) == len(tabs), 'duplicate_target_tab')
         need(controls.keys() <= set(base['control_ids']) and cases.keys() <= set(base['case_ids']), 'unexpected_observation')
         omitted = {d['control_id'] for d in base['deviations'] if d['disposition'] == 'omit'}
         findings = [{'kind': 'source_unresolved', 'id': row['id']} for row in base['unresolved']]
@@ -262,12 +286,15 @@ def parity(project_root, baseline_relpath, observations_relpath, candidate_sha25
         for key in sorted(set(base['control_ids']) - controls.keys() - omitted):
             findings.append({'kind': 'missing_control', 'id': key})
         for control in controls.values():
-            fields(control, ('id', 'target_locator', 'evidence'), ('source_views',))
+            fields(control, ('id', 'target_locator', 'evidence'),
+                   ('source_views', 'affected') if pilot else ('source_views',))
+            if 'affected' in control:
+                names(control['affected'], empty=True)
             need(G._text(control['target_locator']), 'target_control_locator')
             required_views = {v['id'] for v in base['views'] if control['id'] in v['controls']}
             observed_views = (names(control['source_views'], empty=True) if 'source_views' in control
                               else required_views if len(required_views) == 1 else set())
-            need(observed_views <= required_views, 'unexpected_control_view')
+            need(pilot or observed_views <= required_views, 'unexpected_control_view')
             for view_id in sorted(required_views - observed_views):
                 findings.append({'kind': 'missing_control_in_view', 'id': control['id'], 'view_id': view_id})
             evidence.references(control['evidence'])
@@ -308,7 +335,7 @@ def parity(project_root, baseline_relpath, observations_relpath, candidate_sha25
             findings.append({'kind': 'no_compared_case', 'id': 'candidate'})
         source_paths = {pin['path'] for pin in base['pins']}
         target_paths = set(evidence.pins)
-        target_refs = [ref for row in [*controls.values(), *cases.values()] for ref in row['evidence']]
+        target_refs = [ref for row in [*tabs.values(), *controls.values(), *cases.values()] for ref in row['evidence']]
         need(not source_paths & target_paths and observations_relpath not in target_refs, 'independent_target_evidence')
         # Older journal entries replay their original checks. Newly scoped preserve-dashboard
         # offers bind the source inventory before building any destination.
@@ -351,8 +378,13 @@ def parity(project_root, baseline_relpath, observations_relpath, candidate_sha25
         for pin in evidence.manifest():
             need(all_pins.setdefault(pin['path'], pin) == pin, 'inconsistent_evidence_pin')
         pins = sorted(all_pins.values(), key=lambda pin: pin['path'])
+        if pilot:
+            report = P.routing_helper('sigma_pilot').compare(pilot, base, tabs, controls, cases, findings)
+            if report['status'] != 'passed':
+                findings.append({'kind': 'sigma_pilot_incomplete', 'id': 'pilot', 'status': report['status']})
         return {'schema_version': 1, 'baseline_sha256': base['baseline_sha256'], 'candidate_sha256': candidate_sha256,
                 'status': 'partial' if findings else 'matched', 'findings': findings, 'cases': dispositions,
+                **({'pilot_review': report} if pilot else {}),
                 'deviations': base['deviations'], 'pins': pins, 'qualification': 'supplied_observations_only',
                 **({'visual_reviews': visual_reports} if visual_sources else {}),
                 'native_verified': False, 'acceptance_authority': False}

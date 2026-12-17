@@ -227,6 +227,35 @@ def status(root, project=None):
     return result
 
 
+def pilot_plan(root, project, *, passed=False, requested=False):
+    """Advise a single Sigma pilot without creating a tracker, listing assets or approving work."""
+    route = project.get('migration_route') or {}
+    if (route.get('pilot_review') != 'sigma-tabs-v1' or route.get('destination_policy') != 'sigma-preserve-v2'
+            or route.get('source_platform') != 'sigma' or route.get('treatment') != 'preserve'
+            or route.get('method') != 'accelerator' or len(route.get('source_ids', [])) != 1
+            or not eligible(root, project) or os.path.lexists(root / P.routing_helper('migration_route').SUCCESSOR)):
+        return None
+    saved = status(root, project)
+    if saved:
+        step = saved['status']
+    elif passed is True or requested is True:
+        step = 'offer_batch'
+    else:
+        step = 'pilot_only'
+    guidance = {
+        'pilot_only': 'Start with this report. You can plan a larger migration later.',
+        'offer_batch': 'Would you like to plan more reports? Choose a folder to list, use an existing tracker or stop here.',
+        'continued': 'Continue with the selected report without a tracker.',
+        'offered': 'Create a tracker, use your own or continue without one.',
+        'selected': 'Review your tracker and preview the rows marked Migrate.',
+        'preview': 'Confirm the proposed Migrate rows before starting a batch.',
+        'review_required': 'The saved inputs changed. Review the updated selection and confirm it again.',
+        'confirmed': 'Resume the confirmed Migrate rows within the agreed scope.',
+    }
+    return {'status': step, 'offer_batch': step == 'offer_batch', 'next_step': guidance[step],
+            'authorizes_read': False, 'authorizes_write': False, 'starts_work': False}
+
+
 def apply(root, request):
     root, project = P.load_project(root)
     action = request.get('action') if isinstance(request, dict) else None
@@ -348,6 +377,9 @@ def connected_listing(root, evidence, request):
     current = status(root, project)
     if current:
         return {'migration_workbook': current}
+    pilot = pilot_plan(root, project)
+    if pilot is not None:
+        return {'pilot_plan': pilot}
     try:
         check_pin(root, evidence)
         return {'migration_workbook': apply(root, {'action': 'observe', 'access': access,

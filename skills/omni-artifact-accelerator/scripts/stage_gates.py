@@ -1692,7 +1692,8 @@ def record(root, request, *, P=None, provider=None):
                     express = P.routing_helper('sigma_express')
                     approved = _json(_read(fd, payload['evidence']['source_baseline']['path'], P.MAX_BYTES), P)
                     source = _json(_read(fd, express.SOURCE, P.MAX_BYTES), P)
-                    _need(P.canonical(approved) == P.canonical(express.baseline(source)), 'sigma.baseline_changed')
+                    pilot = project['migration_route'].get('pilot_review') == 'sigma-tabs-v1'
+                    _need(P.canonical(approved) == P.canonical(express.baseline(source, pilot=pilot)), 'sigma.baseline_changed')
                 payload['baseline_sha256'] = baseline['baseline_sha256']
                 payload['migration_dependencies'] = baseline['pins']
                 if 'dashboard_ids' in baseline:
@@ -1752,6 +1753,8 @@ def record(root, request, *, P=None, provider=None):
                 payload['review_context'].update(_incremental().freeze_context(
                     fd, payload['iteration_id'], payload['review_dependencies'], P.routing_helper('stage_gates'), P))
         if stage == 'review' and payload['scope'] == 'qa':
+            if project.get('migration_route', {}).get('pilot_review') == 'sigma-tabs-v1':
+                _check_owner(root, project, P)
             observations = payload['evidence'].get('migration_observations')
             extra = set(payload['evidence']) - {'review', 'migration_observations'}
             expected = set()

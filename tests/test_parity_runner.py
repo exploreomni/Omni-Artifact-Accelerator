@@ -40,14 +40,17 @@ class RunnerTests(unittest.TestCase):
             for native in (False, True):
                 suites = runner.cases(native)
                 self.assertEqual(suites.count((repo, 'test_accelerator_interview', 8)), 1)
-                self.assertEqual(suites.count((repo, 'test_api_setup', 13)), 1)
+                self.assertEqual(suites.count((repo, 'test_api_setup', 20)), 1)
+                self.assertEqual(suites.count((repo, 'test_migration_environment', 8)), 1)
+                self.assertEqual(suites.count((repo, 'test_sigma_interview', 11)), 1)
+                self.assertEqual(suites.count(('oaa', 'test_sigma_pilot', 10)), 1)
                 private = [count for package, name, count in suites
                            if package == repo and name == 'test_windows_private_credentials']
-                self.assertEqual(private, [6] if native else [])
+                self.assertEqual(private, [9] if native else [])
 
     def test_partial_setup_evidence_never_matches(self):
-        log = 'Ran 6 tests in 0.01s\n\nOK (skipped=4)\n'
-        row = runner.summary('test_windows_private_credentials', 0, log, 6, True)
+        log = 'Ran 9 tests in 0.01s\n\nOK (skipped=5)\n'
+        row = runner.summary('test_windows_private_credentials', 0, log, 9, True)
         self.assertEqual(row['status'], 'INCOMPLETE')
         for repo in ('dma', 'oaa'):
             for native in (False, True):

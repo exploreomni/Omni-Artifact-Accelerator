@@ -56,7 +56,7 @@ class WorkIntentTests(unittest.TestCase):
             (None, None, 'preserve', (), 'app'),
         ]
         # A source dashboard, even with dashboard-compatible interactions, cannot opt another tool into Looker routing.
-        for platform in ('tableau', 'powerbi', 'domo', 'sigma', 'hex', 'qlik', 'thoughtspot', 'metabase',
+        for platform in ('tableau', 'powerbi', 'domo', 'hex', 'qlik', 'thoughtspot', 'metabase',
                          'microstrategy', 'cognos', 'businessobjects', 'ssrs', 'powerbi_paginated', 'crystal',
                          'webfocus', 'periscope', 'looker_studio'):
             cases.append((platform, 'dashboard', 'preserve', ('--dashboard-fit', 'Controls fit'), 'app'))
@@ -74,6 +74,12 @@ class WorkIntentTests(unittest.TestCase):
                 if expected == 'dashboard':
                     self.assertEqual(plan['surface_routing']['dashboard_fit'], extra[1])
                 self.assertEqual('app_release_policy' in P.load_project(root)[1], expected == 'app')
+        sigma = self.cli('init', '--mode', 'migration', '--migration-treatment', 'preserve',
+                         '--source-platform', 'sigma', '--source-kind', 'dashboard',
+                         '--dashboard-fit', 'Controls fit', '--name', 'Sigma page', '--output', self.root)
+        self.assertFalse(sigma['initialized'])
+        self.assertEqual(sigma['next_action'], 'resolve_evidence')
+        self.assertFalse(self.root.exists())
 
     def test_selected_targets_override_source_defaults(self):
         for i, (vendor, target, surfaces) in enumerate([

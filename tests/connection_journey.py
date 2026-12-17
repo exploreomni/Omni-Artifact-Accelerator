@@ -1,5 +1,6 @@
 """Offline paired interview and private profile round trip. No live host or credentials."""
 import argparse
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -77,6 +78,58 @@ class ConnectionJourney(unittest.TestCase):
                 if expected == 'verify_identity':
                     observations[side]['accounts'][0]['identity'] = 'verified'
         self.assertFalse(list(self.home.iterdir()))
+
+    def test_sigma_report_assessment_and_scoped_model_return(self):
+        spec = importlib.util.spec_from_file_location('fixture', Path(__file__).with_name('migration_route_fixture.py'))
+        fixture = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fixture)
+        index, source, target = fixture.capture(self.home)
+        project = self.home / 'local review'
+        analyst = OAA / 'analyst_project.py'
+        report = dict(scope_sha256='b'*64, requested_at='2025-01-01T12:00:00Z',
+                      custom_sql=True, hidden_dependencies=True, input_tables='read_only',
+                      input_source='governed', preference='dashboard',
+                      checks={k:'export' for k in ['source-read','omni-read','source-definition','source-lineage']})
+        for entry, expected in [(self.dma, 'request_evidence'), (OAA, 'assess_destination')]:
+            peer = self.dma if entry == OAA else OAA
+            guide = self.invoke(entry / 'accelerator_start.py', '--host','codex','--companion-root',peer.parents[1],
+                                '--work-parent',self.home,'--intent','migration','--source','Sigma',
+                                '--connections-stdin','--route','offline', stdin=json.dumps({'report': report}).encode())
+            self.assertEqual(guide['interview']['step'], expected)
+            self.assertFalse(guide['authorizes_write'])
+            self.assertFalse(guide['interview']['progress']['result_checked'])
+            if 'resume' in report:
+                self.assertEqual(guide['interview']['resume']['first_blocked_at'], report['resume']['first_blocked_at'])
+            report['resume'] = guide['interview']['resume']
+            report['checks']['source-sql'] = 'export'
+            report.pop('preference', None)
+        self.assertEqual(report['resume']['preference'], 'dashboard')
+        args = ['--assessment', index, '--migration-treatment', 'preserve']
+        self.assertEqual(self.invoke(analyst, 'migration-assess', *args)['recommendation'], 'workbook')
+        source.update(tabs=2, placements=2, visible_tiles=2)
+        source['behavior'].update(hidden_dependencies=True, input_tables='read_only', unresolved_sql=False)
+        fixture.save(self.home, source, target)
+        review = self.invoke(analyst, 'migration-assess', *args)
+        self.assertEqual((review['recommendation'],review['model_fit']), ('dashboard','verified'))
+        self.assertFalse(project.exists() or review['authorizes_write'])
+        target['semantics']['joins'] = ['customer_id']
+        fixture.save(self.home, source, target)
+        self.invoke(analyst, 'init', '--mode','migration','--surface','dashboard','--name','Sales',
+                    '--output',project,*args)
+        route = self.invoke(analyst, 'migration-gap', '--project',project)
+        self.assertEqual(route['gap_ids'], ['joins'])
+        self.assertEqual(route['pilot_review'], 'sigma-tabs-v1')
+        self.assertEqual(self.invoke(analyst, 'plan', '--project', project)['tracker']['status'], 'pilot_only')
+        offer = self.invoke(analyst, 'plan', '--project', project, '--plan-batch')['tracker']
+        self.assertTrue(offer['offer_batch'])
+        self.assertFalse(offer['authorizes_read'] or offer['starts_work'])
+        path = self.home / 'review.json'
+        path.write_text(json.dumps(route), encoding='utf-8')
+        response = self.invoke(self.dma / 'guided_workflow.py', 'assess-migration', '--document',path)
+        self.assertEqual((response['status'],response['destination']), ('model_changes_restricted','dashboard'))
+        self.assertFalse(response['model_intake'] or response['authorizes_target_write'])
+        self.assertEqual(response['decision_sha256'], route['decision_sha256'])
+        self.assertEqual(response['pilot_review'], route['pilot_review'])
 
 
 if __name__ == '__main__':

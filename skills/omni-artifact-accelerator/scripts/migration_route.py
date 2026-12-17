@@ -122,10 +122,77 @@ def read_capture(path):
     return records
 
 
-def assess(records, treatment='preserve', method='accelerator'):
+def _sigma_control(control, source, multiple):
+    if not multiple:
+        return 'targets' not in control and control.get('target') == source.get('tile')
+    # A control can affect several placements. A one-query shortcut cannot use this form.
+    if 'targets' not in control:
+        return text(control.get('target'))
+    targets = control['targets']
+    return ('target' not in control and type(targets) is list and bool(targets)
+            and all(map(text, targets)) and len(targets) == len(set(targets)))
+
+
+def _sigma_needs_app(behavior, requires_app):
+    return (requires_app or behavior.get('custom_workflow') or behavior.get('writeback')
+            or behavior.get('input_tables') == 'editable')
+
+
+def _sigma_destination(s, t, missing, express, requires_app):
+    """Recommend a destination. Standard review is independent of which surface fits."""
+    behavior = s.get('behavior', {})
+    capabilities = t.get('capabilities', {})
+    tables = behavior.get('input_tables', 'none')
+    if tables not in ('none', 'read_only', 'editable'):
+        missing.append('Do people edit the input tables here or only read existing values?')
+    if behavior.get('unresolved_sql', False) is not False:
+        missing.append('Get the missing SQL or its approved definition and verify the calculation against Omni.')
+    if behavior.get('unresolved_calculations'):
+        missing.append('Check the unresolved Sigma calculations and their results against Omni.')
+    counts = [s.get(k) for k in ('queries', 'visible_tiles', 'placements')] + [s.get('tabs', 1)]
+    if not all(type(n) is int and n > 0 for n in counts):
+        missing.append('Check how many tabs, queries and chart placements are in scope.')
+    elif counts[-1] > 1:
+        express.append('Verify each tab, including which controls affect it and which leave it unchanged.')
+    if tables == 'read_only':
+        express.append('Verify where the read-only input values come from and who can see them.')
+    if missing:
+        return None, missing[0]
+    if _sigma_needs_app(behavior, requires_app):
+        if capabilities.get('app') is False:
+            missing.append('This workflow needs an App. Check whether the selected Omni workspace supports Apps.')
+            return None, missing[0]
+        why = ('I recommend an Omni App for editing rows. Confirm where changes go and who may save them.'
+               if tables == 'editable' or behavior['writeback'] else
+               'An Omni App is the best fit for the required custom workflow.')
+        express.append('Review the workflow and its permissions before enabling any actions.')
+        return 'app', why
+    if not express and workbook_fit(s, t):
+        return 'workbook', 'An Omni workbook keeps this single query editable with its original filters.'
+    if capabilities.get('dashboard') is not True:
+        missing.append('Check whether the selected Omni workspace supports a dashboard for this layout and its filters.')
+        return None, missing[0]
+    if counts[-1] > 1:
+        why = 'I recommend an Omni dashboard to keep the tabs and their filters together.'
+    elif behavior['pivots']:
+        why = 'I recommend an Omni dashboard. Check pivot groupings, totals and filters before building.'
+    elif behavior['hidden_dependencies']:
+        why = 'I recommend an Omni dashboard. Verify the hidden calculations and dependencies behind the visible charts.'
+    elif tables == 'read_only':
+        why = 'I recommend an Omni dashboard. This page reads input values without editing them.'
+    elif behavior['shared_controls'] or behavior['layout_required'] or any(n > 1 for n in counts):
+        why = 'I recommend an Omni dashboard to preserve the page layout and how its filters work.'
+    else:
+        why = 'I recommend an Omni dashboard. This analysis needs more than the verified single-query workbook supports.'
+    return 'dashboard', why
+
+
+def assess(records, treatment='preserve', method='accelerator', *, requires_app=False, _legacy=False):
     need(method in ('accelerator', 'importer') and treatment in P.TREATMENTS, 'migration.invalid_choice')
     s = records.get('source', ({},))[0]
     t = records.get('target', ({},))[0]
+    sigma = s.get('platform') == 'sigma' and treatment == 'preserve' and method == 'accelerator'
+    guided = sigma and not _legacy
     ids = s.get('source_ids')
     target = {key: t.get(key) for key in ('tenant', 'model', 'connection', 'topic')}
     gaps, missing = [], []
@@ -134,15 +201,17 @@ def assess(records, treatment='preserve', method='accelerator'):
             and text(s.get('asset_type')) and text(s.get('platform'))
             and re.fullmatch('[a-z0-9_-]{1,64}', s['platform'])
             and type(ids) is list and 0 < len(ids) <= 512 and all(map(text, ids)) and len(ids) == len(set(ids))):
-        missing.append('Capture the authorized source definition, selected IDs and revision. A link or result set alone is insufficient.')
+        missing.append('Get read access to the selected Sigma page or an approved export with its definition and version.'
+                       if guided else 'Capture the authorized source definition, selected IDs and revision. A link or result set alone is insufficient.')
     if not (t.get('via') in ('api', 'cli', 'mcp', 'export') and text(t.get('authorization_ref'))
             and text(target['tenant']) and re.fullmatch(r'https://[a-zA-Z0-9.-]+(?::\d+)?', target['tenant'])
             and urlsplit(target['tenant']).hostname and text(target['model']) and ID.fullmatch(target['model'])
             and text(target['connection']) and text(t.get('revision'))):
-        missing.append('Verify the target tenant, connection and model revision.')
+        missing.append('Check the selected Omni workspace, data connection and current model version.'
+                       if guided else 'Verify the target tenant, connection and model revision.')
     ready = not missing
     if not text(target['topic']):
-        missing.append('Identify the governed Topic.')
+        missing.append('Check which existing Omni data matches this page.' if guided else 'Identify the governed Topic.')
     # Values are normalized semantic evidence, not a single caller-supplied fit flag.
     need(all(type(x.get('semantics', {})) is dict for x in (s, t)), 'migration.invalid_semantics')
     for key in SEMANTICS:
@@ -150,13 +219,12 @@ def assess(records, treatment='preserve', method='accelerator'):
         if any(value is None or value == '' or value == 'unknown' or
                (key in ('fields', 'grain', 'nulls', 'dates', 'access') and not value)
                or (key == 'fields' and (type(value) is not list or not all(map(text, value)))) for value in (left, right)):
-            missing.append('Verify ' + key)
+            missing.append('Compare ' + key + ' in Sigma and Omni.' if guided else 'Verify ' + key)
         elif P.canonical(left) != P.canonical(right):
             gaps.append(key)
     reuse = 'mismatch' if gaps else 'incomplete' if missing else 'verified'
     if gaps:
         missing.append('Resolve only these semantic differences — ' + ', '.join(gaps))
-    sigma = s.get('platform') == 'sigma' and treatment == 'preserve' and method == 'accelerator'
     rec, why = None, 'Retain the existing surface policy.'
     express = []
     capable = t.get('capabilities', {})
@@ -167,11 +235,14 @@ def assess(records, treatment='preserve', method='accelerator'):
         behavior = s.get('behavior', {})
         need(type(behavior) is dict, 'migration.behavior')
         if not all(type(behavior.get(k)) is bool for k in BEHAVIOR):
-            missing.append('Inventory the selected behavior and dependencies.')
+            missing.append('Check the Sigma page for hidden data, interactions and values people can change.'
+                           if guided else 'Inventory the selected behavior and dependencies.')
+        multiple = any(type(s.get(k)) is int and s[k] > 1 for k in ('tabs', 'visible_tiles', 'placements'))
         controls = s.get('controls')
         if not (type(controls) is list and (controls or text(s.get('no_controls_evidence')))
                 and all(type(c) is dict and text(c.get('id')) and ID.fullmatch(c['id'])
-                        and text(c.get('kind')) and text(c.get('label')) and c.get('target') == s.get('tile')
+                        and text(c.get('kind')) and text(c.get('label'))
+                        and (c.get('target') == s.get('tile') if _legacy else _sigma_control(c, s, multiple))
                         and {'default', 'changed', 'reset'} <= c.keys()
                         and c['default'] == c['reset'] and c['default'] != c['changed'] for c in controls)
                 and len(controls) == len({c['id'] for c in controls})):
@@ -187,7 +258,14 @@ def assess(records, treatment='preserve', method='accelerator'):
             express.append('Use standard review for nontrivial behavior, calculations or access.')
         if type(controls) is list and len(controls) > 1 and not s.get('combination_cases'):
             express.append('Capture material control combinations.')
-        if behavior.get('custom_workflow') or behavior.get('writeback'):
+        if not _legacy:
+            rec, why = _sigma_destination(s, t, missing, express, requires_app)
+            if reuse == 'verified' and (behavior.get('unresolved_sql', False) is not False or
+                                        behavior.get('unresolved_calculations') is not False or
+                                        behavior.get('input_tables', 'none') not in ('none', 'read_only', 'editable')):
+                reuse = 'incomplete'
+        # Replay the original decision exactly for pinned routes created before explicit Sigma routing.
+        elif behavior.get('custom_workflow') or behavior.get('writeback'):
             rec, why = 'app', 'Custom workflows and writeback require full design and authorization.'
             express.append(why)
         elif not (missing or express):
@@ -204,7 +282,16 @@ def assess(records, treatment='preserve', method='accelerator'):
         choices.insert(0, 'workbook')
     if 'dashboard' in choices and capable.get('dashboard') is not True:
         choices.remove('dashboard')
+    guidance = {}
+    if guided:
+        if capable.get('app') is False:
+            choices.remove('app')
+        guidance['summary'] = why if rec else 'I need more information to recommend an Omni destination.'
+        guidance['next_step'] = 'Would you like to use this destination?' if rec else why
+        if rec and type(ids) is list and len(ids) == 1:
+            guidance['pilot_review'] = P.routing_helper('sigma_pilot').capture_plan(s)
     return {'schema_version': 1, 'method': method, 'coordinator': 'oaa', 'treatment': treatment,
+            **guidance,
             'next_action': ('importer_preflight' if method == 'importer' and ready else
                             'confirm_destination' if rec else 'resolve_evidence' if missing else 'standard_workflow'),
             'choices': choices if sigma and rec else [],
@@ -224,8 +311,9 @@ def workbook_fit(s, t):
                 and s['controls'][0]['kind'] in ('date', 'date_range'))))
 
 
-def decision(records, treatment, method, destination, platform, kind, requires_app, previous=None):
-    info = assess(records, treatment, method)
+def decision(records, treatment, method, destination, platform, kind, requires_app, previous=None, *,
+             _legacy=False, _pilot=True):
+    info = assess(records, treatment, method, requires_app=requires_app, _legacy=_legacy)
     need(info['identity_ready'], 'migration.capture_source_and_target_first')
     s, t = records['source'][0], records['target'][0]
     need(not platform or platform.casefold() == s['platform'], 'migration.platform_changed')
@@ -240,6 +328,20 @@ def decision(records, treatment, method, destination, platform, kind, requires_a
         (destination == 'dashboard' and t.get('capabilities', {}).get('dashboard') is True))
     route = {k: info[k] for k in ('schema_version', 'coordinator', 'method', 'treatment', 'evidence',
                                   'model_fit', 'gap_ids', 'recommendation', 'reason')}
+    if not _legacy and s['platform'] == 'sigma' and treatment == 'preserve' and method == 'accelerator':
+        behavior = s.get('behavior', {})
+        if _sigma_needs_app(behavior, requires_app):
+            need(destination in ('app', 'both'), 'migration.resolve_required_app_behavior')
+        if destination in ('app', 'both'):
+            need(t.get('capabilities', {}).get('app') is not False, 'migration.app_unavailable')
+        if destination in ('dashboard', 'both'):
+            need(t.get('capabilities', {}).get('dashboard') is not False, 'migration.dashboard_unavailable')
+        need(behavior.get('input_tables', 'none') in ('none', 'read_only', 'editable'),
+             'migration.resolve_input_table_usage')
+        need(behavior.get('unresolved_sql', False) is False, 'migration.resolve_source_sql')
+        route['destination_policy'] = 'sigma-preserve-v2'
+        if _pilot and len(s['source_ids']) == 1:
+            route['pilot_review'] = 'sigma-tabs-v1'
     route.update(source_platform=s['platform'], source_kind=s['asset_type'], source_ids=s['source_ids'],
                  revision=s['revision'], target={k: t.get(k) for k in ('tenant', 'model', 'connection', 'topic')},
                  target_revision=t['revision'], destination=destination, selection='explicit',
@@ -270,7 +372,8 @@ def validate(root, project):
     records = {k: P.read_json(P.relative_file(root, 'inputs/route-' + k + '.json')) for k in ('source', 'target')}
     routing = project['surface_routing']
     expected = decision(records, route['treatment'], route['method'], route['destination'],
-                        routing['source_platform'], routing['source_kind'], routing['requires_app'], route['previous'])
+                        routing['source_platform'], routing['source_kind'], routing['requires_app'], route['previous'],
+                        _legacy='destination_policy' not in route, _pilot='pilot_review' in route)
     need(P.canonical(expected) == P.canonical(route), 'migration.stale_assessment')
 
 
@@ -403,6 +506,7 @@ def handoff(root, decision=None):
                 destination='multiple' if route['destination'] == 'both' else route['destination'],
                 treatment=route['treatment'], model_id=route['target']['model'], target_origin=route['target']['tenant'],
                 gap_ids=route['gap_ids'], confirmed_wave_sha256=wave, allow_model_changes=decision is not None,
+                **({'pilot_review': route['pilot_review']} if 'pilot_review' in route else {}),
                 allow_warehouse_changes=False, authorizes_target_write=False)
 
 

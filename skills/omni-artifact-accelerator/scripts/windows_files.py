@@ -85,6 +85,7 @@ class WindowsAPI:
         bind(k, 'GetVolumeInformationW', L32, WP, WP, U32, PTR, PTR, C.POINTER(U32), WP, U32)
         bind(k, 'CreateFileW', PTR, WP, U32, U32, PTR, U32, U32, PTR)
         bind(k, 'GetFinalPathNameByHandleW', U32, PTR, WP, U32, U32)
+        bind(k, 'GetShortPathNameW', U32, WP, WP, U32)
         bind(k, 'GetFileType', U32, PTR)
         bind(k, 'GetFileInformationByHandle', L32, PTR, C.POINTER(FileInfo))
         bind(k, 'CloseHandle', L32, PTR)
@@ -338,6 +339,15 @@ def check_private_project(root):
 
 
 def no_links(path):
+    return _checked_path(path)
+
+
+def directory_spellings(path):
+    """Return both spellings of a local path, with every existing ancestor pinned."""
+    return _checked_path(path, short=True)
+
+
+def _checked_path(path, *, short=False):
     path = canonical_path(path)
     parts = path.parts[1:]
     with ExitStack() as stack:
@@ -346,8 +356,8 @@ def no_links(path):
         for index, part in enumerate(parts, 1):
             try:
                 current = stack.enter_context(_child(current, part,
-                    READ_DIR if index < len(parts) else READ_ATTR,
-                    directory=True if index < len(parts) else None))
+                    READ_DIR if short or index < len(parts) else READ_ATTR,
+                    directory=True if short or index < len(parts) else None))
             except FileNotFoundError:
                 break
             matched = index
@@ -371,7 +381,20 @@ def no_links(path):
         # ordinary long components so previously valid engagements still replay.
         expanded = [given if given.casefold() == actual.casefold() else _component(actual)
                     for given, actual in zip(parts, existing.parts[1:])]
-        return type(path)(path.anchor, *expanded, *parts[matched:])
+        long_path = type(path)(path.anchor, *expanded, *parts[matched:])
+        if not short:
+            return long_path
+        # Compare against configured sync locations without opening their paths.
+        # NTFS can use a mix of short and long names in the same path.
+        alternate = C.create_unicode_buffer(32768)
+        length = api.GetShortPathNameW(name.value, alternate, len(alternate))
+        _ok(length)
+        if length >= len(alternate):
+            raise ValueError('direct_local_windows_drive_required')
+        alias = PureWindowsPath(alternate.value.removeprefix(prefix))
+        if alias.anchor.casefold() != path.anchor.casefold() or len(alias.parts) != matched + 1:
+            raise ValueError('direct_local_windows_drive_required')
+        return long_path, type(path)(alias, *parts[matched:])
 
 
 def mkdir_private(path):
@@ -433,6 +456,29 @@ def read_private(path, maximum):
             _private(handle, False, editor_save=True)
             _private(parent.handle, True)
             return data
+
+
+def fill_private_template(path, expected, data):
+    """Commit a validated prompt only if the protected blank template still matches."""
+    path = canonical_path(path)
+    with pinned_directory(path.parent, private_root=True) as folder:
+        with _child(folder.handle, '.profile-' + secrets.token_hex(16), DELETE | WRITE_DATA | READ_ATTR,
+                    directory=False, disposition=CREATE, private=True, share=0) as staged:
+            try:
+                _write(staged, data)
+                # Pin the exact file without sharing. Discard only the empty file
+                # we inspected, then publish without replacing any competing save.
+                with _child(folder.handle, path.name, DELETE | READ_DATA | READ_ATTR | READ_CONTROL,
+                            directory=False, share=0) as original:
+                    _private(original, False, editor_save=True)
+                    if _read_handle(original, len(expected)) != expected:
+                        raise ReadChanged('template_changed')
+                    _private(folder.handle, True)
+                    _remove(original)
+                _rename(staged, path.name, False)
+            except BaseException:
+                _remove(staged)
+                raise
 
 
 def read_path(path, maximum):

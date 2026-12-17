@@ -39,10 +39,10 @@ def record(root, event, step, *, inputs=None, seconds=0, code=None, now=None):
         key = P.digest(P.canonical([state['route_id'], step, inputs]))
         events.append(dict(event=event, step=step, at=at, seconds=seconds, code=code, fingerprint=key))
         P.write_json(root / FILE, state, replace=(root / FILE).exists())
-        return summarize(events, at)
+        return summarize(events, at, route=project['migration_route'])
 
 
-def summarize(events, now):
+def summarize(events, now, *, route=None):
     first = {}
     failures = {}
     for row in events:
@@ -54,13 +54,28 @@ def summarize(events, now):
     begin = first.get('requested', events[0]['at'] if events else now)
     def elapsed(event, start=begin):
         return first[event] - start if start is not None and event in first and first[event] >= start else None
-    return {'request_to_result': elapsed('result_checked'),
+    result = {'request_to_result': elapsed('result_checked'),
             'qualified_to_result': elapsed('result_checked', first.get('qualified')),
             'saved_after': elapsed('saved_verified'), 'end_to_end': elapsed('finished'),
             'blocked': 'blocked' in first, 'failed': 'failed' in first,
             'progress_due': now - begin >= 300 and 'result_checked' not in first and 'progress' not in first,
             'retries': sum(n - 1 for n in failures.values()),
             **{key: sum(r['seconds'] for r in events if r['event'] == key) for key in ('user_wait', 'tool_wait')}}
+    if (route or {}).get('pilot_review') == 'sigma-tabs-v1':
+        # The first query can follow substantial setup. A missing request time
+        # must never turn that first event into a zero-second success.
+        requested = first.get('requested')
+        outcome = next((r['event'] for r in events if r['event'] in ('blocked', 'result_checked')), None)
+        latency = elapsed(outcome, requested)
+        within_target = latency <= 300 if latency is not None else None
+        if requested is not None and outcome is None and now - requested > 300:
+            within_target = False
+        result.update(request_to_result=elapsed('result_checked', requested),
+                      request_to_blocker=elapsed('blocked', requested), first_outcome=outcome,
+                      within_target=within_target,
+                      progress_due=(requested is not None and now - requested >= 300
+                                    and outcome is None and 'progress' not in first))
+    return result
 
 
 def check_retry(root, step, inputs):
@@ -79,18 +94,35 @@ def check_retry(root, step, inputs):
 
 
 def report(roots):
-    runs, seen = [], set()
+    runs, seen, seconds = [], set(), []
     for root in roots:
         root, project = P.load_project(root)
-        P.need(project.get('migration_route', {}).get('express') and project['id'] not in seen,
-               'migration.unique_express_runs_required')
+        route = project.get('migration_route', {})
+        P.need((route.get('express') or route.get('pilot_review') == 'sigma-tabs-v1')
+               and project['id'] not in seen, 'migration.unique_pilot_runs_required')
         seen.add(project['id'])
-        runs.append(summarize(_state(root, project)['events'], time.time()))
-    seconds = [r['qualified_to_result'] for r in runs if r['qualified_to_result'] is not None]
-    return dict(runs=runs, checked=len(seconds), failed=sum(r['failed'] for r in runs),
-                blocked=sum(r['blocked'] for r in runs), pilot_sample=len(seconds) >= 10,
-                median_seconds=median(seconds) if seconds else None, target_seconds=300,
-                evidence='reported timings only')
+        run = summarize(_state(root, project)['events'], time.time(), route=route)
+        runs.append(run)
+        # Keep the existing qualification median comparable for single-query runs.
+        if route.get('express') and run['qualified_to_result'] is not None:
+            seconds.append(run['qualified_to_result'])
+    result = dict(runs=runs, checked=len(seconds), failed=sum(r['failed'] for r in runs),
+                  blocked=sum(r['blocked'] for r in runs), pilot_sample=len(seconds) >= 10,
+                  median_seconds=median(seconds) if seconds else None, target_seconds=300,
+                  evidence='reported timings only')
+    guided = [run for run in runs if 'first_outcome' in run]
+    if guided:
+        result['from_request'] = {
+            'blocked_first': sum(run['first_outcome'] == 'blocked' for run in guided),
+            'checked_first': sum(run['first_outcome'] == 'result_checked' for run in guided),
+            'checked_after_blocker': sum(run['first_outcome'] == 'blocked' and run['request_to_result'] is not None
+                                         for run in guided),
+            'pending': sum(run['first_outcome'] is None for run in guided),
+            'within_target': sum(run['within_target'] is True for run in guided),
+            'outside_target': sum(run['within_target'] is False for run in guided),
+            'unmeasured': sum(run['within_target'] is None for run in guided),
+        }
+    return result
 
 
 if __name__ == '__main__':
