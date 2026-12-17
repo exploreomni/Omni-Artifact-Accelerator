@@ -40,7 +40,7 @@ class RunnerTests(unittest.TestCase):
             for native in (False, True):
                 suites = runner.cases(native)
                 self.assertEqual(suites.count((repo, 'test_accelerator_start', 14)), 1)
-                self.assertEqual(suites.count((repo, 'test_accelerator_tour', 10)), 1)
+                self.assertEqual(suites.count((repo, 'test_accelerator_tour', 12)), 1)
                 self.assertEqual(suites.count((repo, 'test_accelerator_interview', 15)), 1)
                 self.assertEqual(suites.count((repo, 'test_api_setup', 20)), 1)
                 self.assertEqual(suites.count((repo, 'test_migration_environment', 8)), 1)
