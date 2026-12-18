@@ -35,7 +35,12 @@ LOCAL = (
     ('oaa', 'test_sigma_chat_review', 20),
     ('dma', 'test_sigma_chat_review', 15),
     ('oaa', 'test_lightdash_capture', 11),
-    ('dma', 'test_lightdash_model', 16),
+    ('dma', 'test_lightdash_model', 18),
+    ('oaa', 'test_lightdash_content', 11),
+    ('oaa', 'test_lightdash_drift', 15),
+    ('oaa', 'test_migration_chat_review', 12),
+    ('dma', 'test_migration_chat_review', 12),
+    ('oaa', 'lightdash_review_journey', 11),
     ('oaa', 'lightdash_journey', 8),
     ('oaa', 'test_migration_environment', 9),
     ('dma', 'test_migration_environment', 9),
@@ -75,7 +80,8 @@ NATIVE = (
     ('dma', 'native_windows_guided_smoke', 1),
     ('dma', 'native_windows_delivery_smoke', 9),
 )
-JOURNEYS = ('looker_workbook_journey', 'priority_workbook_journey', 'connection_journey', 'lightdash_journey')
+JOURNEYS = ('looker_workbook_journey', 'priority_workbook_journey', 'connection_journey',
+            'lightdash_journey', 'lightdash_review_journey')
 
 
 def isolated_environment(work):
@@ -153,7 +159,8 @@ def entry(roots, env, work):
         peer = roots['dma' if key == 'oaa' else 'oaa']
         script = roots[key] / 'skills' / skill / 'scripts/accelerator_start.py'
         # Check the pilot in the paired rehearsal, keeping ordinary startup independent.
-        implementation = script.with_name('lightdash_migration.py').read_bytes()
+        implementation = tuple(script.with_name(file).read_bytes() for file in
+                               ('lightdash_migration.py', 'migration_chat_review.py', 'lightdash_review.py'))
         if lightdash is not None and lightdash != implementation:
             raise ValueError('different Lightdash handoff implementations')
         lightdash = implementation

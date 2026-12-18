@@ -283,6 +283,8 @@ def assess(records, treatment='preserve', method='accelerator', *, requires_app=
     if 'dashboard' in choices and capable.get('dashboard') is not True:
         choices.remove('dashboard')
     guidance = {}
+    if not _legacy and s.get('platform') == 'lightdash' and method == 'accelerator':
+        guidance['next_step'] = 'Check the model with DMA, then review the private content proposal in chat.'
     if guided:
         if capable.get('app') is False:
             choices.remove('app')
@@ -615,3 +617,43 @@ def successor(root, assessment, destination, method, *, output=None, confirmatio
         P.write_json(root / SUCCESSOR, link)
         P.write_json(output / 'evidence/migration-predecessor.json', link)
         return result
+
+
+def _lightdash_paths():
+    scripts = Path(__file__).resolve().parent
+    return (scripts.parent.parent / 'omni-artifact-translator/scripts/lightdash_content.py',
+            scripts / 'lightdash_drift.py', scripts / 'lightdash_review.py', scripts / 'lightdash_migration.py',
+            scripts / 'migration_chat_review.py', scripts / 'migration_route.py')
+
+
+def lightdash_converter_sha256():
+    """Pin the installed converter and checks, independent of checkout line endings."""
+    return sha([(path.name, path.read_text(encoding='utf-8')) for path in _lightdash_paths()])
+
+
+def lightdash_proposal(current):
+    """Read-only proposal for a confirmed Lightdash wave. Never load a converter from input."""
+    def load(path):
+        spec = importlib.util.spec_from_file_location(path.stem, path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    revision = lightdash_converter_sha256()
+    translator, drift, review = map(load, _lightdash_paths()[:3])
+    wave, recap, bindings = review.evidence(current)
+    comparison = drift.compare(wave, current['live'], current['publication'])
+    content = translator.translate(current['inputs'][1], wave, current['report'], exclusions=current.get('exclusions'))
+    if not comparison['blockers']:
+        need(current['live']['origin'] == bindings['origin'], 'lightdash.destination_changed')
+        destinations = {(r['asset_type'], r['asset_id']): r['destination'] for r in current['live']['documents']}
+        for asset in content['assets']:
+            asset['destination'] = destinations[asset['asset_type'], asset['asset_id']]
+    files = dict(content=content, drift=comparison)
+    result = dict(schema_version='migration-proposal.v1', source_platform='lightdash', route=wave['destination'],
+                  revision=review.REVISION, converter_sha256=revision, bindings=bindings, files=files,
+                  status=review.disposition(wave, recap, bindings, files), production_ready=False,
+                  target_write_authority=False, migration_accepted=False)
+    review.digest(result)
+    need(revision == lightdash_converter_sha256(), 'lightdash.converter_changed')
+    return result

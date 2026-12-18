@@ -49,7 +49,11 @@ class RunnerTests(unittest.TestCase):
                 reviews = 20 if repo == 'oaa' else 15
                 self.assertEqual(suites.count((repo, 'test_sigma_chat_review', reviews)), 1)
                 self.assertEqual(suites.count(('oaa', 'test_lightdash_capture', 11)), 1)
-                self.assertEqual(suites.count(('dma', 'test_lightdash_model', 16)), 1)
+                self.assertEqual(suites.count(('dma', 'test_lightdash_model', 18)), 1)
+                self.assertEqual(suites.count(('oaa', 'test_lightdash_content', 11)), 1)
+                self.assertEqual(suites.count(('oaa', 'test_lightdash_drift', 15)), 1)
+                self.assertEqual(suites.count((repo, 'test_migration_chat_review', 12)), 1)
+                self.assertEqual(suites.count(('oaa', 'lightdash_review_journey', 11)), 1)
                 self.assertEqual(suites.count(('oaa', 'lightdash_journey', 8)), 1)
                 self.assertEqual(suites.count(('oaa', 'test_sigma_pilot', 10)), 1)
                 private = [count for package, name, count in suites
