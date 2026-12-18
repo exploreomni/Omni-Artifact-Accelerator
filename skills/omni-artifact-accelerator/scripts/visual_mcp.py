@@ -1383,8 +1383,15 @@ class Bridge:
             return execution
         values = list(LOCAL_TOOLS)
         if self.sigma_review_host is not None:
+            if callable(getattr(self.sigma_review_host, 'inspect_sigma_review', None)):
+                values.append(tool('sigma_review_status', 'Check the current Sigma review session without showing a form or recording a decision.',
+                                   {}, read=True, external=True))
             values.append(tool('sigma_review_proposal', 'Ask the authenticated reviewer to inspect the current Sigma proposal in chat. Only the host receives the decision. No build or target writes.',
                                {}, external=True))
+            if (callable(getattr(self.sigma_review_host, 'prepare_sigma_package', None))
+                    and callable(getattr(self.sigma_review_host, 'resume_sigma_review', None))):
+                values.append(tool('sigma_prepare_package', 'Prepare or reopen a private local Sigma package after verified chat review and separate host authorization. No publication.',
+                                   {}, external=True))
         if self.domo_operations is not None:
             values.append(tool('domo_source_operation', 'Run or resume one startup-selected Domo read operation with pinned runtime and durable budgets; no target writes.',
                 {'operation_id': {**STRING, 'enum': list(self.domo_operations.entries)}, 'resume': {'type': 'boolean'}}, external=True))
@@ -1529,19 +1536,29 @@ class Bridge:
             return workflow.output(self.root, args['output'], translator.translate(raw, 'domo-agent', args['producer_revision']))
         if name in ('sigma_source_operation', 'sigma_source_doctor'):
             return self.sigma_operations.describe() if name == 'sigma_source_doctor' else self.sigma_operations.run(args['operation_id'], args['resume'])
-        if name in ('sigma_plan_source', 'sigma_materialize_requests', 'sigma_check_capabilities', 'sigma_package_handoff', 'sigma_review_proposal'):
+        if name in ('sigma_plan_source', 'sigma_materialize_requests', 'sigma_check_capabilities', 'sigma_package_handoff', 'sigma_review_status', 'sigma_review_proposal', 'sigma_prepare_package', 'sigma_check_package'):
             spec = importlib.util.spec_from_file_location('host_sigma_workflow', Path(__file__).with_name('sigma_workflow.py'))
             sigma_workflow = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(sigma_workflow)
+            if name == 'sigma_review_status':
+                return sigma_workflow.review_status(self.root, self.sigma_review_host)
             if name == 'sigma_review_proposal':
                 return sigma_workflow.review_proposal(self.root, self.sigma_review_host)
+            if name == 'sigma_prepare_package':
+                return sigma_workflow.prepare_package(self.root, self.sigma_review_host)
+            if name == 'sigma_check_package':
+                source = workflow.ap.relative_file(self.root, args['source'])
+                value, _ = workflow.ap.read_json(source)
+                return sigma_workflow.verify_package(self.root, value, source.parent, self.sigma_review_host)
             if name == 'sigma_check_capabilities':
                 return sigma_workflow.compatibility(workflow.load(self.root, args['source']))
             if name == 'sigma_materialize_requests':
                 return sigma_workflow.materialize(self.root, args['plan'], args['directory'])
-            fn = sigma_workflow.plan if name == 'sigma_plan_source' else sigma_workflow.package_handoff
-            return fn(self.root, args['spec'], args['output'])
-        if name in ('sigma_check_capture', 'sigma_check_package', 'sigma_normalize_results'):
+            if name == 'sigma_plan_source':
+                return sigma_workflow.plan(self.root, args['spec'], args['output'])
+            return sigma_workflow.package_handoff(self.root, args['spec'], args['output'],
+                                                  review_host=self.sigma_review_host)
+        if name in ('sigma_check_capture', 'sigma_normalize_results'):
             sigma_visual = workflow.sigma_module()
             source = workflow.ap.relative_file(self.root, args['source'])
             if name == 'sigma_normalize_results':
@@ -1549,7 +1566,7 @@ class Bridge:
                                                        workflow.load(self.root, args['binding']))
                 return workflow.output(self.root, args['output'], value)
             value, _ = workflow.ap.read_json(source)
-            return (sigma_visual.verify_package_files if name == 'sigma_check_package' else sigma_visual.verify_capture_files)(value, source.parent)
+            return sigma_visual.verify_capture_files(value, source.parent)
         if name in ("report_prepare", "report_qualify", "report_observe", "report_check", "report_coverage", "report_verify_delivery"):
             native = report_host_module("report_native")
             if name == "report_check":

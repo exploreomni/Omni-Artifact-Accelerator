@@ -121,6 +121,32 @@ prematurely choose a product, library, layout or cache policy.
 
 ### Proposal review in chat
 
+If available, use `sigma_review_status` without arguments to check readiness
+without showing a form. The review action also checks readiness automatically.
+
+For a managed MCP session, the embedding can use
+`omni_migrator.prepush.mcp_review.bind_mcp_review_host` with its signed-in
+session, approved private form channel and assigned converter. Keep the
+converter behind the qualified host. Only a client verified to show the full
+proposal as inert text in a private user control is eligible. Never infer
+eligibility from the presence of a connector.
+
+| Status | What to do in chat |
+| --- | --- |
+| `ready_to_review` | Show the private form once when the user is ready. |
+| `review_recorded` | Recover the original decision through the review action. Do not display a second form. |
+| `sign_in_required` | Explain that the current session is signed out. Resume after sign-in with the same assigned account. |
+| `assignment_required` | Keep the proposal pending for the assigned reviewer. |
+| `private_form_unavailable`, `proposal_too_large` | Explain that the full proposal needs a supported private review session. Do not paste or abbreviate it. |
+| `review_in_progress` | Return to the open form. After an interruption, check status again before another attempt. |
+| `review_verification_required` | Keep the run and ask the host operator to reconcile its review record. |
+
+**Accept proposal** records the decision only. **Reject proposal** and
+**Request changes** keep package preparation blocked. Closing the control
+defers the decision. Do not open it again until the user asks. Troubleshoot
+review access in chat. Never ask for another API key, an approval file or a
+terminal command to resolve it.
+
 Use `sigma_review_proposal` with **no arguments** for a current converter proposal.
 The host shows the proposal and the source, target, route and revision in an
 authenticated chat control. The user can accept, reject, request changes or defer.
@@ -129,10 +155,24 @@ receipt or an agent-generated file as authenticated review.
 
 If the tool is missing or returns `review_pending`, preserve the exact proposal
 and run. Explain the gap in chat and continue independent work. Reconcile an
-uncertain receipt with the host before another prompt. The legacy converter
-requires an OS-local review and lacks this operation. Do not emulate it, invoke
-internal Session methods or ask the user to run commands. Source access alone
-cannot enable proposal review.
+uncertain receipt with the host before another prompt. If the control is
+unavailable, say “I saved your proposal. This session can’t verify the reviewer.
+We can return to it in a supported session.” Only claim a save when verified.
+Never invoke internal Session methods or ask the user to run commands. Source
+access alone cannot enable proposal review.
+
+On resume, the converter’s optional `resume_sigma_review(policy)` checks the
+authenticated ledger first. For `review_already_recorded`, summarize
+`review_status` once and honor rejection or requested changes. Never request a
+second decision on the same revision or interpret a saved choice as a build
+approval. If lookup is uncertain, leave the proposal pending.
+
+A qualified host binds `omni_migrator.prepush.review_authority.bind_review_host`
+to the existing signed-in session, approved converter pin, dedicated private
+ledger and assigned run. Only the host supplies the identity and permissions. Windows hosts
+can use a qualified broker to that service. The converter currently uses POSIX
+session storage. Neither discovery of a converter checkout nor the existence of a
+local Python interpreter qualifies the host. Do not import it into the accelerator.
 
 **Host contract.** A qualified embedding injects `sigma_review_host` at startup
 into `visual_mcp.main` or `Bridge`, with project-relative `requirements` and
@@ -158,7 +198,31 @@ The [shared adapter](../scripts/sigma_chat_review.py) performs three checks.
 The result reports only review status and correlation hashes. No review builds
 a package, changes a target, publishes or establishes migration acceptance.
 
+### Prepare the private package
+
+When the user wants a local package, reuse their saved choice. Say “I can
+prepare a private copy for you to inspect. Nothing will be published.” After
+a confirmed design and an accepted proposal, use `sigma_prepare_package` with
+**no arguments**. The host must enable it at startup and authorize this local
+operation. Never ask for a second Sigma decision, a key or a terminal command.
+
+- `package_prepared` means the converter checked the saved files offline. The
+  private package stays with the host. Return its identifier and keep the
+  synthetic label when present. Repeating this action rechecks the same copy.
+- `package_pending` means keep the current run. Explain an outstanding review,
+  a host verification issue or validation findings. Resolve the specific issue
+  before another attempt. A denial or request for changes is binding.
+- A design checkpoint still applies. Resume it in the original engagement.
+  Its receipt is separate from the Sigma decision.
+
 ### Verify the separate package
+
+For a host-provided `sigma-prepush-package.v2`, use `sigma_check_package` and
+the existing guarded handoff. Each checks the supplied directory and rechecks
+the same manifest, identity, scope, decision and permission through the host.
+A copy without the matching private run stays blocked. Never transfer an
+unapproved package or include raw reviewer IDs, file contents or credentials
+in a reply. Preparing the package grants no export or publication permission.
 
 `sigma_check_package` reads every manifested file, rejects extra or changed
 files, and checks source, target and proposal bindings. The v1 manifest's OS

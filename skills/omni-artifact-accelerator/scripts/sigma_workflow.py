@@ -179,12 +179,13 @@ def materialize(root, plan_path, destination):
             'runtime_configuration_required': True, 'target_write_authority': False}
 
 
-def review_proposal(root, review_host=None):
-    """Review only a current host-selected converter proposal. No import, build or handoff."""
+def _coordinator(root, review_host):
+    """Always resolve the same saved inputs for review, preparation and verification."""
     chat = _module('sigma_chat_review', HERE / 'sigma_chat_review.py')
 
     def read_scope():
         directory, project = ap.load_project(root)
+        ap.need(project.get('mode') == 'migration', 'sigma.migration_required')
         guard = ap.routing_helper('migration_route')
         guard.active(directory, project, 'accelerator')
         route = project.get('migration_route')
@@ -204,19 +205,55 @@ def review_proposal(root, review_host=None):
                 'scope_sha256': chat.digest([guard.summary(directory, project), wave, requirements]),
                 'source_sha256': chat.digest(source), 'target_sha256': chat.digest(target)}
 
+    return chat, read_scope
+
+
+def review_status(root, review_host):
+    chat, read_scope = _coordinator(root, review_host)
+    return chat.review_status(review_host, read_scope)
+
+
+def review_proposal(root, review_host=None):
+    chat, read_scope = _coordinator(root, review_host)
     return chat.review_proposal(review_host, read_scope)
 
 
-def package_handoff(root, specification, destination):
+def _require_build(root, review_host):
+    # Recheck the design choice with its own binding, never with the Sigma receipt.
+    provider = getattr(review_host, 'stage_provider', None)
+    if provider is None:
+        return ap.stage_require(root, 'build')
+    with ap.trusted_stage_provider(provider):
+        return ap.stage_require(root, 'build')
+
+
+def prepare_package(root, review_host):
+    _require_build(root, review_host)
+    chat, read_scope = _coordinator(root, review_host)
+    return chat.prepare_package(review_host, read_scope)
+
+
+def verify_package(root, value, directory, review_host=None):
+    def verify_current(manifest_sha256):
+        chat, read_scope = _coordinator(root, review_host)
+        result = chat.prepare_package(review_host, read_scope, manifest_sha256=manifest_sha256)
+        return result['package_verified'] and result['synthetic'] == value['synthetic']
+
+    return wf.sigma_module().verify_package_files(value, directory, verify_chat=verify_current)
+
+
+def package_handoff(root, specification, destination, *, review_host=None):
     """Reuse upstream converter outputs; never call Session internals or publish."""
     root, _ = ap.load_project(root)
-    gates = _module('sigma_handoff_gates', HERE / 'stage_gates.py')
-    gates.require_action(root, 'build')
+    _require_build(root, review_host)
     spec = wf.load(root, specification)
     ap.need(spec.get('schema_version') == 'oaa-sigma-package-handoff.v1', 'sigma.handoff_contract')
     package_path = wf.check_pin(root, spec['manifest'])
     value, _ = ap.read_json(package_path)
-    verification = wf.sigma_module().verify_package_files(value, package_path.parent)
+    if value.get('schema_version') == 'sigma-prepush-package.v2':
+        ap.need(review_host is not None and spec['requirements'] == review_host.requirements
+                and spec['target_context'] == review_host.target_context, 'sigma.host_scope_required')
+    verification = verify_package(root, value, package_path.parent, review_host)
     _, requirements = wf.requirements(root, spec['requirements'])
     ap.need(requirements['route'] == value['route'], 'sigma.package_route_mismatch')
     # The exact source and target bindings must be separately retained. Titles,

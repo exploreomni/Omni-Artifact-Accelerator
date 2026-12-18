@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 LEGACY = 'sigma-visual-capture.v1'
 SCHEMA = 'sigma-source-evidence-bundle.v1'
 PACKAGE = 'sigma-prepush-package.v1'
+CHAT_PACKAGE = 'sigma-prepush-package.v2'
 MAX_BYTES = 8 * 1024 * 1024
 MAX_TOTAL = 32 * 1024 * 1024
 MAX_FILES = 512
@@ -774,9 +775,9 @@ def comparison_gaps(capture, asset, case, source, target, normalized=None, colum
     return sorted(set(gaps))
 
 
-def validate_package(value):
+def validate_package(value, *, verify_chat=None):
     _bounded(value)
-    need(type(value) is dict and value.get('schema_version') == PACKAGE, 'package_schema')
+    need(type(value) is dict and value.get('schema_version') in (PACKAGE, CHAT_PACKAGE), 'package_schema')
     _bridge(value, 'sigma_package')
     need(value.get('live_validation') == 'not_performed' and type(value.get('synthetic')) is bool, 'package_status')
     files = value['files']
@@ -786,14 +787,21 @@ def validate_package(value):
     need(type(build) is dict and build.get('schema_version') == 'sigma-prepush-build.v1'
          and build.get('route') == value['route'] and build.get('target_write_authority') is False
          and build.get('production_ready') is False, 'package_build')
+    if value['schema_version'] == CHAT_PACKAGE:
+        review = value['review']
+        need('actor' not in review and review.get('protocol') == 'sigma-chat-review.v1'
+             and all(digest(review.get(key)) for key in ('proposal_sha256', 'receipt_sha256',
+                     'scope_sha256', 'converter_sha256', 'reviewer_sha256', 'revision'))
+             and callable(verify_chat) and verify_chat(sha(value)) is True, 'current_chat_review_required')
+        return value
     actor = value['review'].get('actor')
     need(type(actor) is dict and type(actor.get('uid')) is int and actor['uid'] >= 0 and text(actor.get('name'))
          and digest(value['review'].get('proposal_sha256')), 'package_supplied_os_review')
     return value
 
 
-def verify_package_files(value, root):
-    validate_package(value)
+def verify_package_files(value, root, *, verify_chat=None):
+    validate_package(value, verify_chat=verify_chat)
     root = module("powerbi_capture_files").no_links(root)
     manifest_raw = _read(root, 'manifest.json')
     need(decode(manifest_raw) == value, 'package_manifest_changed')
@@ -822,7 +830,9 @@ def verify_package_files(value, root):
         need(type(parsed.get(name)) is dict and sha(parsed[name]) == value[field], 'package_input_binding')
     proposal = {**value['build'], 'files': {k: v for k, v in contents.items() if k not in {'source.json', 'target.json'}}}
     need(sha(proposal) == value['review']['proposal_sha256'], 'package_proposal_review_binding')
+    authority = ('host_review_reverified' if value['schema_version'] == CHAT_PACKAGE
+                 else 'supplied_os_review_not_authenticated')
     return {'schema_version': 1, 'kind': 'sigma_package_verification', 'manifest_sha256': sha(value),
-            'verified_files': verified, 'route': value['route'], 'review': 'supplied_os_review_not_authenticated',
+            'verified_files': verified, 'route': value['route'], 'review': authority,
             'gaps': ['sigma.package_target_semantics_not_compiled', 'sigma.source_access_and_live_parity_not_verified'],
             'target_write_authority': False, 'migration_accepted': False, 'native_validation': 'not_performed'}

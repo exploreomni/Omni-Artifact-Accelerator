@@ -437,6 +437,28 @@ class SigmaEvidenceTests(unittest.TestCase):
         seal(value)
         self.assertIn('sigma.passive_mcp_not_execution_authority', S.verify_capture_files(value, self.root)['gaps'])
 
+    def test_chat_package_requires_current_host_and_unmodified_bytes(self):
+        manifest = package_fixture(self.root)
+        manifest['schema_version'] = S.CHAT_PACKAGE
+        del manifest['review']['actor']
+        manifest['review'].update(protocol='sigma-chat-review.v1', revision='a' * 64,
+                                  converter_sha256='b' * 64, receipt_sha256='c' * 64,
+                                  scope_sha256='d' * 64, reviewer_sha256='e' * 64)
+        (self.root / 'manifest.json').write_bytes(S.encoded(manifest))
+        expected = S.sha(manifest)
+        for verifier in (None, lambda _: False, lambda _: 1):
+            with self.assertRaisesRegex(ValueError, 'current_chat_review_required'):
+                S.verify_package_files(manifest, self.root, verify_chat=verifier)
+        result = S.verify_package_files(manifest, self.root, verify_chat=expected.__eq__)
+        self.assertEqual(result['review'], 'host_review_reverified')
+        self.assertFalse(result['target_write_authority'] or result['migration_accepted'])
+        (self.root / 'queries/example.sql').write_bytes(b'SELECT 2')
+        with self.assertRaisesRegex(ValueError, 'file_changed'):
+            S.verify_package_files(manifest, self.root, verify_chat=expected.__eq__)
+        manifest['synthetic'] = False
+        with self.assertRaisesRegex(ValueError, 'current_chat_review_required'):
+            S.verify_package_files(manifest, self.root, verify_chat=expected.__eq__)
+
     def test_package_bytes_and_canonical_input_bindings(self):
         manifest = package_fixture(self.root)
         result = S.verify_package_files(manifest, self.root)

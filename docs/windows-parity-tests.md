@@ -34,6 +34,88 @@ Repeat with a clean test account in Claude Code, Codex and Cursor on Windows 11 
 3. Save an incomplete file and reply **Saved**. Reopen from chat and check that edits survived. Finish the file, save, and continue with the companion. Verify the intended account before any read. Switch accounts to check that the old confirmation no longer applies.
 4. Deny an editor launch and confirm that the assistant offers alternatives in chat. Record any app or system permission dialog separately. Any request to run a command, paste a secret into chat or answer a terminal prompt fails this check.
 
+## Check the desktop handoff
+
+Testers use chat and the private editor only. The QA operator handles the checks below.
+Use a clean profile for each combination of Mac or Windows 11, Claude Code, Codex
+or Cursor, and OAA or DMA as the starting folder. That gives **12 sessions**.
+Use the same approved converter, synthetic fixture and assistant version on both
+platforms. A real authenticated test reviewer and a qualified test host must be
+available for the successful path. A mock reviewer, command-line rehearsal or
+missing host cannot count as a desktop pass. Keep customer accounts disconnected.
+
+### Tester steps
+
+1. **Start in chat.** Open the assigned folder, say “Start Omni” and try the tour.
+   Confirm that the tour needs no connection. Start the Sigma migration and
+   complete the first-visit checks above. Skip the tracker and browser QA.
+   Ensure the private profile survives a restart.
+2. **Interrupt and resume.** Review the exact proposal in the signed-in control.
+   Have the operator interrupt after the service records the choice and before
+   the assistant confirms it. Resume the same engagement from the other folder.
+   Expect the original choice once. Ask to prepare the package locally in chat.
+   Check that preparation used that proposal and needed its own action. No
+   automatic build, credential prompt, terminal step, publication or tenant
+   request is allowed. Preserve required application and system permissions.
+3. **Check boundaries in separate runs.** Reject a proposal, request changes,
+   expire the review, change its inputs, revoke preparation rights and disable the host. Confirm each
+   holds preparation and preserves the work. Resume an existing migration,
+   try a non-Sigma migration, a refactor and a net-new build. Verify the same
+   saved choices, route and next step as before, with no new Sigma prompts.
+
+### Optional paired Sigma rehearsal
+
+A maintainer can use `tests/sigma_package_journey.py` in an isolated,
+network-disabled test home with the approved POSIX converter runtime.
+Run it with the approved OAA interpreter in isolated mode (`-I -S -B`).
+Pass absolute paths for `--dma-checkout`, `--converter-checkout` and
+`--approved-converter-python`. The separate worker uses only its fresh,
+synthetic run. The test checks both entry points, both conversion routes,
+review recovery, permission denial, design gates and file tampering.
+It cannot establish a real user’s identity or supply any desktop observation.
+
+In each native session, check that the host shows the whole sample in a
+private control, displays the correct source and destination and leaves the
+choice blank. Closing the form must leave review pending. Check that changing
+accounts or losing private display support stops the review without disclosing
+the proposal. Never attach the form, sign-in data or a raw response to a report.
+
+### Operator evidence
+
+Run these commands from OAA using the approved interpreter. Use the **native**
+offline report for each platform. The Mac report records a clean rehearsal as
+the baseline. Windows requires a native pass. Neither supplies desktop evidence.
+Retain UTF-8 output without a BOM outside both repositories.
+
+```sh
+python -I -S -B tests/desktop_matrix.py --worksheet OFFLINE_REPORT
+python -I -S -B tests/desktop_matrix.py --event-template
+python -I -S -B tests/desktop_matrix.py --compare MAC_REPORT WIN_REPORT MAC_SHEET WIN_SHEET
+```
+
+- The first command creates six blank observation rows for the current platform.
+  Mark each observed outcome `true` or `false`. Leave unobserved outcomes blank
+  (`null`). A missing result holds the comparison.
+- The second command shows the event fields the controlled host records for each
+  row. Set `origin` to `native_desktop` only for an actual desktop observation.
+  Bind the worksheet’s `platform`, `baseline_sha256`, `host` and `entry`. Record
+  the app version, actual loaded OAA and DMA skill digests, and observed
+  `Notepad` or `TextEdit` editor. Keep SHA-256 values in lowercase hexadecimal.
+  Record only the fixture and converter fingerprints, original and resumed
+  review receipt hashes, accepted and prepared proposal hashes and package hash.
+  Never include raw receipts, credentials, screenshots or chat transcripts.
+- Count steps, retries, review prompts and local preparations on the successful
+  path. Count terminal requests, disclosures, duplicate confirmations and tenant
+  requests across all runs. Record host permission dialogs separately. Require
+  one review and one explicit preparation on the successful path. Confirm the
+  host performed `sigma_prepare_package` only with the current entitlement.
+- Keep each host record as `<sha256>.json` beside its worksheet. Put the SHA-256
+  of the exact file bytes in that row’s `evidence_sha256`. The third command
+  checks all 12 records, their bindings and whether Windows adds steps or retries.
+  `HOLD` means the evidence is incomplete or inconsistent. `OBSERVATIONS_MATCH`
+  means the recorded observations agree. Authenticate both worksheets and the
+  original records independently. The separate release review below still applies.
+
 ## What to review
 
 | Case | Expected observation |
@@ -42,7 +124,7 @@ Repeat with a clean test account in Claude Code, Codex and Cursor on Windows 11 
 | Migration interview | Each checkout runs 15 interview cases and six chat setup cases. Verify the source, destination and account choices agree. A scope change prompts a fresh confirmation. A missing operation offers an optional API route and leaves working connections intact. |
 | One Sigma report | Each side runs nine environment checks and 12 Sigma interview checks. Verify cloud recovery, private credential choices, a paused SQL read and the original request time on resume. Check ten destination cases, ten pilot review cases and the paired CLI handoff for a multi-tab dashboard with one unresolved join. Confirm a skipped tab, wrong filter target, incorrect total or stale evidence holds the review. Batch planning must start no work. |
 | Local API profiles | Each checkout runs 20 profile cases with synthetic values and a simulated editor. An invisible editor offers recovery in chat. Check the paired journey and routing tests too. Cancellation, existing values and competing saves preserve the file. Check secure replacement, origin matching, redacted errors and refusal of remote prompts. Four paired journeys cover profile reuse, the editor and chat handoff, consent for one additional read and a scoped model return. |
-| Sigma proposal review | Ten OAA and seven DMA checks exercise an authenticated host double. Changed proposals, stale receipts and missing converter support must stay pending. Reject agent-supplied decisions. |
+| Sigma proposal review | The paired checks exercise a synthetic host. The desktop handoff needs separate observed evidence. Changed proposals, stale receipts and missing converter support must stay pending. Reject agent-supplied decisions. |
 | Windows files | Each checkout runs nine private-file checks on Windows. Confirm synced ancestors are blocked under both long and short names. An owner-only editor replacement succeeds. Extra grants, hard links, alternate streams, junctions and an unprotected parent fail. The original suite checks two-process locking, interrupted writes, identity, aliases, separate-process resume and short names. DMA runs native guided recovery and delivery. The Mac rehearsal uses a delivery test double. |
 | Workbook | Of ten synthetic assets, two confirmed Migrate rows enter in priority order. Duplicate source IDs remain distinct by type. Both handoff directions preserve the decision. An edited workbook requires review. Excel desktop itself is outside this test. |
 | Read-only Looker pilot | The 83 checks cover impact-scoped regression, OAA audit, DMA review, OAA recap, missing captures, changed audience and file protections. All 83 must run on Windows. |

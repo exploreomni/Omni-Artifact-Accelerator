@@ -61,11 +61,19 @@ Do not default to a route, infer a join, activate disabled AI conversion or flat
 unsupported calculations into plausible SQL.
 
 For a converter proposal, use the [authenticated chat review](../omni-artifact-accelerator/references/sigma-connected-host.md#proposal-review-in-chat)
-once. Only the qualified host can show the proposal and collect the decision.
+once. If available, `sigma_review_status` checks readiness without a prompt.
+Only the qualified host can show the proposal and collect the decision.
+Closing the form defers review. Wait for a request before opening it again.
+On `review_already_recorded`, summarize the saved choice without a new prompt.
 Ordinary chat, agent-supplied approval and local approval files cannot stand in
 for that review. If unavailable or uncertain, retain the run, explain what is
 pending and continue independent work. Never send the user to a terminal, pipe
 an answer or call internal Session methods. A review cannot launch a build.
+
+For requested [private preparation](../omni-artifact-accelerator/references/sigma-connected-host.md#prepare-the-private-package),
+use `sigma_prepare_package` with no arguments after design and review. Reuse
+the saved decision. If the host cannot verify local permission, pause this
+step and keep the run in chat. Never auto-prepare, publish or fall back to a CLI.
 
 Reuse SigmaMigrationAgent's reviewed converter package and preserve its formulas,
 IDs and control mapping. Verify every file, original source and target hashes

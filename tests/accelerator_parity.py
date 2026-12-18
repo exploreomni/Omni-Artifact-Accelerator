@@ -32,8 +32,8 @@ GOVERNANCE = (
 )
 LOCAL = (
     ('oaa', 'connection_journey', 4),
-    ('oaa', 'test_sigma_chat_review', 10),
-    ('dma', 'test_sigma_chat_review', 7),
+    ('oaa', 'test_sigma_chat_review', 20),
+    ('dma', 'test_sigma_chat_review', 15),
     ('oaa', 'test_migration_environment', 9),
     ('dma', 'test_migration_environment', 9),
     ('oaa', 'test_sigma_interview', 12),
@@ -56,6 +56,7 @@ LOCAL = (
     ('dma', 'test_guided_joint_assessment', 6),
     ('oaa', 'priority_workbook_journey', 1),
     ('oaa', 'test_parity_runner', 7),
+    ('oaa', 'test_desktop_matrix', 7),
     ('oaa', 'test_windows_translation', 8),
     ('oaa', 'test_windows_offline_preparation', 2),
     ('oaa', 'test_windows_dashboard_replay', 2),
