@@ -6,6 +6,7 @@ Never copy SQL, custom code, credentials or arbitrary source configurations into
 the proposal. Keep their evidence in the original private snapshot.
 """
 from collections import defaultdict
+from copy import deepcopy
 from hashlib import sha256
 import json
 import math
@@ -156,6 +157,15 @@ class _Proposal:
         return dict(source=ref, source_id=target['source_id'], target_id=target['target_id'],
                     **_take(target, 'topic_id'))
 
+    def bind_target(self, explore, ref, path):
+        """A filter or sort can name its Explore or the mapped table within that Explore."""
+        field = self.bind(explore, _dict(ref).get('fieldId'), path)
+        table = ref.get('tableName')
+        if field and table is not None and table not in (explore, unquote(field['source_id'].split('/')[2])):
+            self.hold('field', 'Resolve the conflicting table and field in DMA.', path)
+            return None
+        return field
+
     def unsupported(self, obj, path):
         for feature, names in _UNSUPPORTED.items():
             if any(obj.get(k) for k in names):
@@ -193,8 +203,20 @@ def _tree(p, node, explore, path):
         key = groups[0]
         return {key: [_tree(p, rule, explore, path + '/' + str(i))
                       for i, rule in enumerate(_list(node[key]))]}
-    return dict(field=p.bind(explore, _dict(node.get('target', {})).get('fieldId'), path),
+    return dict(field=p.bind_target(explore, node.get('target', {}), path),
                 predicate=_rule(p, node, path))
+
+
+def _control_error(rule):
+    """Apply the same cardinality constraints to the saved state, reset and edits."""
+    if rule.get('disabled'):
+        return None
+    values = _list(rule['values'])
+    if rule.get('singleValue') and len(values) > 1:
+        return 'single_value_required'
+    if rule.get('required') and not values and rule['operator'] not in ('isNull', 'notNull'):
+        return 'control_value_required'
+    return None
 
 
 def _controls(p, raw, tiles, aliases):
@@ -213,6 +235,10 @@ def _controls(p, raw, tiles, aliases):
             used.add(ident)
             target = _dict(control['target'])
             default = _rule(p, control, path)
+            if default and (error := _control_error(default)):
+                reason = ('Choose only one default value.' if error == 'single_value_required'
+                          else 'Supply the required default value.')
+                p.hold(error, reason, path)
             explicit = {}
             for key, override in _dict(control.get('tileTargets', {})).items():
                 if key not in aliases or aliases[key] in explicit:
@@ -231,7 +257,9 @@ def _controls(p, raw, tiles, aliases):
                 if _dict(ref).get('sources') or ref.get('isSqlColumn'):
                     p.hold('control_scope', 'Merged source or SQL-column filter needs verification.', path)
                     continue
-                targets[uid] = p.bind(tile.get('explore'), ref.get('fieldId'), path + '/' + uid)
+                field = p.bind_target(tile.get('explore'), ref, path + '/' + uid)
+                if field:
+                    targets[uid] = field
             if not any(targets.values()):
                 p.hold('control_scope', 'No eligible target tile.', path)
             if control.get('requiredGroupId') or control.get('lockedTabUuids'):
@@ -253,14 +281,13 @@ def filter_state(asset, changes=None, *, reset=False):
         rule = _dict(control['reset' if reset else 'default']).copy()
         if not reset and ident in changes:
             rule['values'] = _list(changes[ident])
+        if error := _control_error(rule):
+            raise ValueError('lightdash.' + error)
         if rule.get('disabled'):
             continue
-        _require(not rule.get('singleValue') or len(rule['values']) <= 1, 'single_value_required')
-        _require(not rule.get('required') or rule['values'] or rule['operator'] in ('isNull', 'notNull'),
-                 'control_value_required')
         for tile_id, target in control['targets'].items():
             if target is not False:
-                states[tile_id][ident] = dict(rule, target_id=_dict(target)['target_id'])
+                states[tile_id][ident] = dict(deepcopy(rule), target_id=_dict(target)['target_id'])
     return states
 
 
@@ -309,7 +336,8 @@ def _query(p, row, bind, explore, path):
     for sort in _list(source.get('sorts', [])):
         if type(sort.get('descending')) is not bool or sort.get('pivotValues'):
             p.hold('sort', 'Verify the sort and pivot member order.', path)
-        result['sorts'].append(dict(field=bind(sort.get('fieldId')), **_take(sort, 'descending', 'nullsFirst')))
+        result['sorts'].append(dict(field=p.bind_target(explore, sort, path),
+                                    **_take(sort, 'descending', 'nullsFirst')))
     if 'limit' in source:
         _require(type(source['limit']) is int and source['limit'] > 0, 'invalid_limit')
         result['limit'] = source['limit']

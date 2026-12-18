@@ -52,7 +52,8 @@ class ReviewJourney(unittest.TestCase):
     def setUpClass(cls):
         journey.Journey.setUpClass()
 
-    def prepare(self, coordinator='oaa', destination='dashboard', *, denied=False, unsupported=False, sql=False, alert=False):
+    def prepare(self, coordinator='oaa', destination='dashboard', *, denied=False, unsupported=False,
+                sql=False, alert=False, summary=False, control=None, joined=None):
         j = journey.Journey()
         j.setUp()
         self.addCleanup(j.doCleanups)
@@ -64,22 +65,52 @@ class ReviewJourney(unittest.TestCase):
             j.raw['dashboards'][0]['tiles'].append(dict(uuid='t3', type='sql_chart', properties={'savedSqlUuid':'sq1'}))
             j.sem['sql_charts'] = {'sq1': dict(explore='orders', sql_sha256=digest(query['sql']),
                                                  content_sha256=digest(query))}
+        if joined is not None:
+            explore = j.sem['explores'][0]
+            shop = dict(name='shops', sqlTable='analytics.shops', primaryKey=['id'], metrics={},
+                        dimensions={k: dict(table='shops', name=k, type='string', sql=k) for k in ('region', 'id')})
+            explore['tables']['shops'] = shop
+            explore['joinedTables'] = [dict(table='shops', relationship='many-to-one', sqlOn='orders.id = shops.id')]
+            ref = dict(tableName='shops', fieldId=joined)
+            rule = dict(target=ref, operator='equals', values=['east'])
+            j.raw['dashboards'][0]['filters'] = dict(dimensions=[dict(rule, id='region')])
+            j.raw['charts'][0]['metricQuery'].update(filters=dict(dimensions={'and':[rule]}),
+                                                     sorts=[dict(ref, descending=False)])
+        if control is not None:
+            j.raw['dashboards'][0]['filters'] = dict(dimensions=[dict(
+                id='order', operator='equals', target=dict(tableName='orders', fieldId='orders_id'), **control)])
         if alert:
             j.raw['dashboards'][0]['alerts'] = ['weekly']
         if unsupported:
             j.raw['charts'][0]['chartConfig']['type'] = 'privatePlugin'
         j.inv = j.source.capture(j.raw)
         j.receipt = j.oa.confirm_one(j.context, j.inv, 'dashboard', 'd1', 'owner-message')
-        for row in j.handoff()[1]['mappings']:
+        initial, report, _ = j.handoff()
+
+        def comparison(item, case):
+            subject = 'synthetic-confidential-' + case
+            observed = {'allowed':[1, 2], 'restricted':[1], 'rows':[1, 2]}.get(case, [])
+            pin = digest([item['source_id'], case, observed])
+            result = dict(source_sha256=pin, target_sha256=pin)
+            if not summary:
+                result.update(case=case, ran=True, passed=True, status='passed',
+                              source_subject=subject, target_subject=subject,
+                              expected_rows=len(observed), source_rows=len(observed), target_rows=len(observed))
+                result['scope_sha256'] = j.oa.evidence.comparison_scope(initial, j.target, item, result)
+            return result
+
+        for row in report['mappings']:
             item = dict(source_id=row['source_id'], target_id='omni.' + row['source_id'], kind=row['kind'],
                         definition=row['definition'], evidence_sha256='3'*64, scope='shared')
+            if row['kind'] == 'join':
+                item['fanout_sha256'] = digest('synthetic-many-to-one')
             if row['kind'] in ('sql_chart', 'access'):
-                item['checks'] = {key: dict(source_sha256=digest(key), target_sha256=digest(key))
-                                  for key in ('allowed', 'denied', 'missing_attribute')}
+                item['checks'] = {key: comparison(item, key)
+                                  for key in ('allowed', 'denied', 'missing_attribute', 'restricted')}
                 if denied:
                     item['checks'].pop('missing_attribute')
             if row['kind'] == 'sql_chart':
-                item['row_comparison'] = dict(source_sha256='a'*64, target_sha256='a'*64)
+                item['row_comparison'] = comparison(item, 'rows')
             if row['kind'] == 'access':
                 j.target['access'].append(item)
             else:
@@ -289,6 +320,72 @@ class ReviewJourney(unittest.TestCase):
             wrong = setup.migration_review_actions(dict(ctx, engagement_id='another'), host)
             self.assertEqual(wrong['lightdash_review_proposal']()['status'], 'review_pending')
             self.assertFalse(host.calls)
+
+    def test_summary_only_checks_cannot_open_or_resume_a_private_form(self):
+        for coordinator in ('oaa', 'dma'):
+            current = self.prepare(coordinator, summary=True)
+            host = Host(self.snapshot(current))
+            for side in ('oa', 'da'):
+                for action in self.actions(host, side).values():
+                    result = action()
+                    self.check_safe(result)
+                    self.assertEqual(result['reason'], 'comparison_evidence_required')
+            self.assertFalse(host.calls)
+
+    def test_resume_rechecks_older_dma_success_against_role_and_sql_results(self):
+        for case in ('denied', 'missing_attribute', 'restricted', 'sql', 'replayed_revision'):
+            with self.subTest(case=case):
+                current = self.prepare(sql=True)
+                report = current['report']
+                self.assertFalse(report['blockers'])
+                target = current['inputs'][3]
+                checks = target['access'][0]['checks']
+                if case == 'sql':
+                    query = next(r for r in target['definitions'] if r['kind'] == 'sql_chart')
+                    query['row_comparison']['target_rows'] += 1
+                elif case == 'replayed_revision':
+                    target['revision_sha256'] = digest('new-model')
+                else:
+                    checks[case]['passed'] = False
+                # Reproduce a legacy successful report pinned to these contradictory inputs.
+                wave = journey.Journey.oa.wave(*current['inputs'])
+                current['wave_sha256'] = report['wave_sha256'] = digest(wave)
+                report['target_sha256'] = digest(target)
+                current['report_sha256'] = digest(report)
+                for start in (journey.Journey.oa, journey.Journey.da):
+                    result = start.resume(report, digest(report), digest(wave), *current['inputs'])
+                    self.assertEqual(result['status'], 'resolve_model_gaps')
+                    self.assertGreater(result['blockers'], 0)
+                host = Host(self.snapshot(current))
+                for side in ('oa', 'da'):
+                    answer = self.actions(host, side)['lightdash_resume_review']()
+                    self.check_safe(answer)
+                    self.assertEqual(answer['reason'], 'resolve_model_gaps')
+                self.assertFalse(host.calls)
+
+    def test_invalid_filter_defaults_hold_from_both_starts_before_a_form(self):
+        for control in (dict(required=True, values=[]), dict(singleValue=True, values=[1, 2])):
+            for coordinator, side in (('dma', 'da'), ('oaa', 'oa')):
+                host = Host(self.snapshot(self.prepare(coordinator, control=control)))
+                self.assertEqual(host.proposal['status'], 'resolve_content_gaps')
+                response = self.actions(host, side)['lightdash_review_proposal']()
+                self.check_safe(response)
+                self.assertEqual(response['reason'], 'resolve_content_gaps')
+                self.assertFalse(host.calls)
+
+    def test_joined_filter_and_sort_share_the_base_explore_access_scope(self):
+        current = self.prepare(joined='shops_region', sql=True)
+        proposal = route.lightdash_proposal(current)
+        self.assertEqual(proposal['status'], 'ready_to_review', current['report']['blockers'])
+        asset, = proposal['files']['content']['assets']
+        for tile in asset['tiles'][:2]:
+            self.assertEqual(tile['access_id'], 'omni.orders/access')
+            self.assertEqual(tile['query']['sorts'][0]['field']['source_id'], 'orders/dimension/shops/region')
+            self.assertEqual(asset['filters'][0]['targets'][tile['tile_id']]['source_id'],
+                             'orders/dimension/shops/region')
+        conflict = self.prepare(joined='orders_id')
+        self.assertIn('unresolved_field:orders:orders_id', conflict['report']['blockers'])
+        self.assertEqual(route.lightdash_proposal(conflict)['status'], 'resolve_model_gaps')
 
     def test_governed_sql_chart_uses_only_verified_query_identifier(self):
         proposal = route.lightdash_proposal(self.prepare(sql=True))

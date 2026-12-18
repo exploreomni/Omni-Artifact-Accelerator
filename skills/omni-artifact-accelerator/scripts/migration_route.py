@@ -623,7 +623,7 @@ def _lightdash_paths():
     scripts = Path(__file__).resolve().parent
     return (scripts.parent.parent / 'omni-artifact-translator/scripts/lightdash_content.py',
             scripts / 'lightdash_drift.py', scripts / 'lightdash_review.py', scripts / 'lightdash_migration.py',
-            scripts / 'migration_chat_review.py', scripts / 'migration_route.py')
+            scripts / 'lightdash_evidence.py', scripts / 'migration_chat_review.py', scripts / 'migration_route.py')
 
 
 def lightdash_converter_sha256():

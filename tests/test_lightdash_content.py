@@ -90,6 +90,75 @@ class ContentTests(unittest.TestCase):
         self.assertEqual(initial['t0']['date']['values'], ['2026-08-14'])
         self.assertEqual(doc['tiles'][2]['query']['filters']['dimensions']['and'][0]['predicate']['operator'], 'notNull')
 
+    def test_invalid_control_defaults_block_before_replay_and_reset(self):
+        for values, error in (([], 'control_value_required'), (['a', 'b'], 'single_value_required')):
+            with self.subTest(values=values):
+                control = dict(id='date', target=target('date'), operator='equals', required=True,
+                               singleValue=True, values=values)
+                self.doc['filters'] = {'dimensions': [control]}
+                report = content.translate(*self.inputs())
+                items = [i for i in report['items'] if i['path'] == 'filters/dimensions/0']
+                self.assertEqual([(i['feature'], i['status']) for i in items], [(error, 'blocked')])
+                self.assertIn(items[0]['id'], report['blockers'])
+                doc = report['assets'][0]
+                with self.assertRaisesRegex(ValueError, error):
+                    content.filter_state(doc)
+                with self.assertRaisesRegex(ValueError, error):
+                    content.filter_state(doc, {'date':['ok']}, reset=True)
+                control['values'] = ['ok']
+                doc = content.translate(*self.inputs())['assets'][0]
+                with self.assertRaisesRegex(ValueError, error):
+                    content.filter_state(doc, {'date':values})
+
+    def test_nullary_and_disabled_controls_allow_empty_required_defaults(self):
+        rules = [dict(id=op, target=target('date'), operator=op, required=True, singleValue=True,
+                      disabled=(op == 'equals')) for op in ('equals', 'isNull', 'notNull')]
+        self.doc['filters'] = {'dimensions':rules}
+        report = content.translate(*self.inputs())
+        self.assertFalse(report['blockers'])
+        for reset in (False, True):
+            state = content.filter_state(report['assets'][0], {'equals':['a','b']}, reset=reset)
+            for tile in state.values():
+                self.assertEqual(set(tile), {'isNull', 'notNull'})
+                self.assertEqual(tile['notNull']['values'], [])
+
+    def test_filter_state_isolates_defaults_updates_and_reset_per_placement(self):
+        self.doc['filters'] = dict(dimensions=[dict(id='d', target=target('date'), operator='inThePast',
+                                                   settings={'unitOfTime':'days'}, values=[7])])
+        doc = content.translate(*self.inputs())['assets'][0]
+        saved = deepcopy(doc)
+        for edits, reset, expected in (({}, False, 7), ({'d':[14]}, False, 14), ({'d':[30]}, True, 7)):
+            before = deepcopy(edits)
+            state = content.filter_state(doc, edits, reset=reset)
+            state['t0']['d']['values'][0] = 42
+            state['t0']['d']['settings']['unitOfTime'] = 'weeks'
+            self.assertEqual(state['t1']['d']['values'], [expected])
+            self.assertEqual(state['t1']['d']['settings'], {'unitOfTime':'days'})
+            self.assertEqual(edits, before)
+            self.assertEqual(doc, saved)
+
+    def test_filter_and_sort_tables_match_explore_or_verified_joined_table(self):
+        self.bindings.append(mapping('dimension', 'dimension/shop_locations/region'))
+        joined = dict(tableName='shop_locations', fieldId='shop_locations_region')
+        control = dict(id='region', target=joined, operator='equals', values=['south'],
+                       tileTargets={'t1':dict(tableName='sales', fieldId='shop_locations.region')})
+        self.doc['filters'] = {'dimensions':[control]}
+        self.query['filters'] = {'dimensions':{'and':[dict(target=deepcopy(joined), operator='notNull')]}}
+        self.query['sorts'][0]['tableName'] = 'sales'
+        report = content.translate(*self.inputs())
+        self.assertFalse(report['blockers'])
+        states = content.filter_state(report['assets'][0])
+        self.assertTrue(all(t['region']['target_id'] == 'omni.region' for t in states.values()))
+        for ref in (joined, control['tileTargets']['t1'], self.query['filters']['dimensions']['and'][0]['target'],
+                    self.query['sorts'][0]):
+            with self.subTest(ref=ref):
+                previous = ref['tableName']
+                ref['tableName'] = 'shop'
+                report = content.translate(*self.inputs())
+                self.assertTrue(any(i['feature'] == 'field' and i['id'] in report['blockers']
+                                    for i in report['items']))
+                ref['tableName'] = previous
+
     def test_unknown_override_and_lock_block(self):
         self.doc['filters'] = dict(metrics=[dict(id='n', operator='equals', target=target('count'),
                                                lockedTabUuids=['a'], tileTargets={'unknown': False})])
