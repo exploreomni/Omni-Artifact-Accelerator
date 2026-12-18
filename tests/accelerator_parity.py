@@ -34,6 +34,9 @@ LOCAL = (
     ('oaa', 'connection_journey', 4),
     ('oaa', 'test_sigma_chat_review', 20),
     ('dma', 'test_sigma_chat_review', 15),
+    ('oaa', 'test_lightdash_capture', 11),
+    ('dma', 'test_lightdash_model', 16),
+    ('oaa', 'lightdash_journey', 8),
     ('oaa', 'test_migration_environment', 9),
     ('dma', 'test_migration_environment', 9),
     ('oaa', 'test_sigma_interview', 12),
@@ -72,7 +75,7 @@ NATIVE = (
     ('dma', 'native_windows_guided_smoke', 1),
     ('dma', 'native_windows_delivery_smoke', 9),
 )
-JOURNEYS = ('looker_workbook_journey', 'priority_workbook_journey', 'connection_journey')
+JOURNEYS = ('looker_workbook_journey', 'priority_workbook_journey', 'connection_journey', 'lightdash_journey')
 
 
 def isolated_environment(work):
@@ -145,9 +148,15 @@ def entry(roots, env, work):
     # metadata can establish that an assistant has loaded the selected skills.
     results = {}
     executor = None
+    lightdash = None
     for key, skill in [('oaa', 'omni-artifact-accelerator'), ('dma', 'data-model-accelerator')]:
         peer = roots['dma' if key == 'oaa' else 'oaa']
         script = roots[key] / 'skills' / skill / 'scripts/accelerator_start.py'
+        # Check the pilot in the paired rehearsal, keeping ordinary startup independent.
+        implementation = script.with_name('lightdash_migration.py').read_bytes()
+        if lightdash is not None and lightdash != implementation:
+            raise ValueError('different Lightdash handoff implementations')
+        lightdash = implementation
         # Exercise one native Job Object harness only when both packages
         # contain the very same implementation.
         image = script.with_name('windows_process.py').read_bytes()

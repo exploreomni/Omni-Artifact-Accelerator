@@ -48,6 +48,9 @@ class RunnerTests(unittest.TestCase):
                 self.assertEqual(suites.count((repo, 'test_sigma_interview', 12)), 1)
                 reviews = 20 if repo == 'oaa' else 15
                 self.assertEqual(suites.count((repo, 'test_sigma_chat_review', reviews)), 1)
+                self.assertEqual(suites.count(('oaa', 'test_lightdash_capture', 11)), 1)
+                self.assertEqual(suites.count(('dma', 'test_lightdash_model', 16)), 1)
+                self.assertEqual(suites.count(('oaa', 'lightdash_journey', 8)), 1)
                 self.assertEqual(suites.count(('oaa', 'test_sigma_pilot', 10)), 1)
                 private = [count for package, name, count in suites
                            if package == repo and name == 'test_windows_private_credentials']

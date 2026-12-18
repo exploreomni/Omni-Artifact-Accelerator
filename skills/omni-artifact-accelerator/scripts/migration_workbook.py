@@ -98,7 +98,10 @@ def listing(root, request):
     access = request['access']
     P.need(access in ('read_only_listing', 'approved_export'), 'migration_workbook_source_access_required')
     ignored, missing = 0, 0
-    if value.get('schema_version') == 'sigma-source-operation.v1':
+    if value.get('schema') == 'lightdash-snapshot.v1':
+        inventory = source_module('lightdash_capture').capture(value)
+        P.need(inventory['access'] == access, 'migration_workbook_source_mode_mismatch')
+    elif value.get('schema_version') == 'sigma-source-operation.v1':
         sigma = source_module('sigma_source_contract')
         sigma.envelope(value)
         P.need(value['evidence_mode'] == 'live_tenant' and value['operation'] == 'inventory' and access == 'read_only_listing',
