@@ -53,7 +53,7 @@ class ReviewJourney(unittest.TestCase):
         journey.Journey.setUpClass()
 
     def prepare(self, coordinator='oaa', destination='dashboard', *, denied=False, unsupported=False,
-                sql=False, alert=False, summary=False, control=None, joined=None):
+                sql=False, alert=False, summary=False, control=None, joined=None, table_options=None):
         j = journey.Journey()
         j.setUp()
         self.addCleanup(j.doCleanups)
@@ -77,8 +77,10 @@ class ReviewJourney(unittest.TestCase):
             j.raw['charts'][0]['metricQuery'].update(filters=dict(dimensions={'and':[rule]}),
                                                      sorts=[dict(ref, descending=False)])
         if control is not None:
-            j.raw['dashboards'][0]['filters'] = dict(dimensions=[dict(
-                id='order', operator='equals', target=dict(tableName='orders', fieldId='orders_id'), **control)])
+            rule = dict(id='order', operator='equals', target=dict(tableName='orders', fieldId='orders_id'))
+            j.raw['dashboards'][0]['filters'] = dict(dimensions=[dict(rule, **control)])
+        if table_options:
+            j.raw['charts'][0]['chartConfig']['config'] = table_options
         if alert:
             j.raw['dashboards'][0]['alerts'] = ['weekly']
         if unsupported:
