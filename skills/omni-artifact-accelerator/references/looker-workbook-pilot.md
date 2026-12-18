@@ -22,7 +22,7 @@ python3 -I -S -B "$audit" --project "$project" --captures evidence/captures.json
 python3 -I -S -B "$audit" --project "$project" --captures evidence/captures.json --review evidence/review.json --output evidence/recap.json
 ```
 
-On Windows use PowerShell on a fixed local NTFS drive.
+Only the agent runs these commands. Keep user choices in chat. On Windows the agent can use PowerShell on a fixed local NTFS drive.
 
 ```powershell
 $project = Join-Path -Path $HOME -ChildPath 'Omni\pilot'

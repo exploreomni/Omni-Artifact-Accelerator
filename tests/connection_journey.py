@@ -35,7 +35,7 @@ class ConnectionJourney(unittest.TestCase):
             parent = self.home / 'Library/Application Support'
             parent.mkdir(parents=True, mode=0o700)
         for left, right, provider in ((OAA, self.dma, 'sigma'), (self.dma, OAA, 'omni')):
-            args = ['--provider', provider, '--profile', 'shop', '--origin', 'https://shop.example.invalid']
+            args = ['--environment', 'local', '--provider', provider, '--profile', 'shop', '--origin', 'https://shop.example.invalid']
             path = parent / '.omni-accelerator-credentials' / (provider + '-shop.env')
             plan = self.invoke(left / 'api_setup.py', 'plan', *args)
             self.assertFalse(path.exists())
@@ -51,6 +51,103 @@ class ConnectionJourney(unittest.TestCase):
             self.assertFalse(status['access_verified'] or status['query_authorized'] or status['write_authorized'])
             self.invoke(right / 'api_setup.py', 'prepare', *args)
             self.assertEqual(path.read_bytes(), data)
+
+    def test_editor_only_chat_handoff_from_both_entries(self):
+        from unittest.mock import patch
+
+        def load(path):
+            spec = importlib.util.spec_from_file_location('chat_fixture', path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module
+
+        # Avoid invoking any actual GUI even on Windows CI. Still exercise
+        # account selection, real private storage, parsing and the handoff.
+        entries = [load(root / 'accelerator_start.py') for root in (OAA, self.dma)]
+        scripts = [OAA, self.dma]
+        if sys.platform == 'darwin':
+            (self.home / 'Library/Application Support').mkdir(parents=True, mode=0o700)
+        inventory = dict(selection='later',source={'accounts':[], 'api_available':['source-read']},
+                         omni={'accounts':[], 'api_available':['omni-read']})
+        routes = {}
+        origins = {}
+        def ask(index):
+            return entries[index].start('migration', host='cursor', source='sigma',
+                companion_root=scripts[1-index].parents[1], work_parent=self.home, connections=inventory,
+                operation_route=routes, environment='local')
+
+        def on_import(spec):
+            module = factory(spec)
+            if spec.name == '_entry_api':
+                execute = spec.loader.exec_module
+                def init(value):
+                    execute(value)
+                    if os.name == 'nt':
+                        value._visible_windows_station = lambda: True
+                    elif sys.platform != 'darwin':
+                        value._editor = lambda path: ['editor', str(path)]
+                spec.loader.exec_module = init
+            return module
+
+        factory = importlib.util.module_from_spec
+        with patch.dict(os.environ,self.env,clear=True), patch('builtins.input',side_effect=AssertionError), \
+                patch.object(importlib.util,'module_from_spec',side_effect=on_import), \
+                patch.object(subprocess,'Popen') as launch:
+            launch.return_value.wait.return_value = 0
+            for index, (side, fields) in enumerate([
+                    ('source',['SIGMA_CLIENT_ID','SIGMA_CLIENT_SECRET']), ('omni',['OMNI_API_TOKEN'])]):
+                op = side + '-read'
+                self.assertEqual(ask(index)['interview']['step'], 'offer_api')
+                routes[op] = 'api'
+                current = ask(index)
+                self.assertEqual(current['interview']['step'], 'prepare_api')
+                origins[op] = 'https://' + side + '.example.invalid'
+                opts = dict(account='demo-' + side, profile='shop', origin=origins[op],environment='local')
+                step = entries[index].private_profile_step
+                opened = step(current, inventory, 'open', **opts)
+                self.assertEqual(opened['status'], 'template_created')
+                self.assertFalse(launch.call_args.kwargs['shell'])
+                command = launch.call_args.args[0]
+                if os.name == 'nt':
+                    self.assertEqual(Path(command[0]).name.lower(), 'notepad.exe')
+                elif sys.platform == 'darwin':
+                    self.assertEqual(command[:-1], ['/usr/bin/open', '-a', '/System/Applications/TextEdit.app'])
+                path = Path(command[-1])
+                self.assertEqual(path.suffix, '.env')
+                blank = step(current, inventory, 'saved', **opts)
+                self.assertFalse(blank['credentials_checked'])
+                self.assertFalse(inventory[side]['accounts'])
+                text = path.read_bytes()
+                for name in fields:
+                    key = name.encode() + b'='
+                    text = text.replace(key, key + b'synthetic-fixture-value')
+                path.write_bytes(text)
+                saved = step(current, inventory, 'saved', **opts)
+                self.assertTrue(saved['credentials_checked'])
+                self.assertFalse(saved['access_verified'])
+                # Another accelerator can continue with the same inventory and
+                # the ordinary auto route. No environment variables are set.
+                routes.clear()
+                before = ask(1-index)
+                with self.assertRaises(ValueError):
+                    entries[index].profile_arguments(before,{op:origins[op]})
+                row = before['interview']['operations'][op]
+                self.assertEqual(row['status'],'confirm_read')
+                inventory[side]['consent'] = {op:row['consent_key']}
+                self.assertEqual(ask(index)['interview']['operations'][op]['status'],'verify_identity')
+                inventory[side]['accounts'][0]['identity'] = 'verified'
+                self.assertNotIn('synthetic-fixture-value', json.dumps([saved,inventory,before]))
+            self.assertEqual(launch.call_count, 2)
+            for index, entry in enumerate(entries):
+                result = ask(index)
+                self.assertEqual(result['interview']['step'], 'scope')
+                args = entry.profile_arguments(result,origins)
+                self.assertEqual(args,['--source-api-profile','sigma=shop','--omni-api-profile','shop'])
+                self.assertNotIn('example.invalid',json.dumps(entry.diagnostic(result)))
+                with self.assertRaises(ValueError):
+                    entry.profile_arguments(result,{'omni-read':origins['source-read']})
+                self.assertNotIn('synthetic-fixture-value',json.dumps(result))
+                self.assertFalse(result['authorizes_write'])
 
     def test_only_add_source_sql_on_explicit_request(self):
         observations = {

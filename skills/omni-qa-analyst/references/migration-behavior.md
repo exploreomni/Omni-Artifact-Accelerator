@@ -45,7 +45,7 @@ If that choice is missing, continue authorized source inspection and route-neutr
 
 For chosen existing-Topic reuse, require exact model/connection/topic/field identities and revisions, grain, metric/filter definitions, joins, security visibility and compatibility evidence. The inspected bounded reuse path is a reviewed single-base-view inventory; do not infer multi-view/join compatibility or widen scope to make it work.
 
-API model/dataset metadata is not a complete workbook UX. Carry source-bound layout/control supplements and per-object blockers; do not invent absent layout. Preserve `offline_preflight_passed` and `blocked` as upstream local statuses. They do not establish native behavior, effective access, business acceptance, or target-write authority. The originating runtime owns its terminal review. A chat decision, imported JSON, or peer receipt here cannot impersonate that review; use its documented operator workflow when running it.
+API model/dataset metadata is not a complete workbook UX. Carry source-bound layout/control supplements and per-object blockers. Preserve `offline_preflight_passed` and `blocked` as upstream local statuses. They do not establish native behavior, effective access, business acceptance or target-write authority. The originating runtime owns proposal review. Verify the [authenticated chat review](../../omni-artifact-accelerator/references/sigma-connected-host.md#proposal-review-in-chat) against the exact current proposal through its host. Keep unsupported or uncertain review pending. Ordinary chat, imported JSON and peer receipts cannot replace the authenticated event or the separate package checks.
 
 ## Periscope / Sisense CDT
 

@@ -1325,7 +1325,7 @@ class Bridge:
                  export_candidate=None, export_request=None, export_state=None, export_authorization_reference=None, powerbi=None,
                  looker=None, app=None, allowed_app_candidate=None, app_authorization_reference=None, hex_source=None,
                  allowed_app_initial_candidate=None, app_initial_authorization_reference=None, periscope=None, metabase=None, webfocus=None, thoughtspot=None, qlik=None, microstrategy=None, businessobjects=None, sigma_operations=None, domo_operations=None,
-                 tool_profile='legacy', enabled_tools=None, execution_runtime=None):
+                 tool_profile='legacy', enabled_tools=None, execution_runtime=None, *, sigma_review_host=None):
         self.root, _ = workflow.ap.load_project(project)
         workflow.need(tool_profile in {'legacy', 'execution', 'selected'}, 'host.invalid_tool_profile')
         workflow.need(enabled_tools is None or (type(enabled_tools) in (list, tuple) and all(type(t) is str for t in enabled_tools)), 'host.invalid_tool_allowlist')
@@ -1340,6 +1340,7 @@ class Bridge:
         self.authorization_reference = authorization_reference
         self.sigma = sigma
         self.sigma_operations = sigma_operations
+        self.sigma_review_host = sigma_review_host
         self.domo_operations = domo_operations
         self.tableau = tableau
         self.powerbi = powerbi
@@ -1381,6 +1382,9 @@ class Bridge:
         if self.tool_profile == 'execution':
             return execution
         values = list(LOCAL_TOOLS)
+        if self.sigma_review_host is not None:
+            values.append(tool('sigma_review_proposal', 'Ask the authenticated reviewer to inspect the current Sigma proposal in chat. Only the host receives the decision. No build or target writes.',
+                               {}, external=True))
         if self.domo_operations is not None:
             values.append(tool('domo_source_operation', 'Run or resume one startup-selected Domo read operation with pinned runtime and durable budgets; no target writes.',
                 {'operation_id': {**STRING, 'enum': list(self.domo_operations.entries)}, 'resume': {'type': 'boolean'}}, external=True))
@@ -1525,10 +1529,12 @@ class Bridge:
             return workflow.output(self.root, args['output'], translator.translate(raw, 'domo-agent', args['producer_revision']))
         if name in ('sigma_source_operation', 'sigma_source_doctor'):
             return self.sigma_operations.describe() if name == 'sigma_source_doctor' else self.sigma_operations.run(args['operation_id'], args['resume'])
-        if name in ('sigma_plan_source', 'sigma_materialize_requests', 'sigma_check_capabilities', 'sigma_package_handoff'):
+        if name in ('sigma_plan_source', 'sigma_materialize_requests', 'sigma_check_capabilities', 'sigma_package_handoff', 'sigma_review_proposal'):
             spec = importlib.util.spec_from_file_location('host_sigma_workflow', Path(__file__).with_name('sigma_workflow.py'))
             sigma_workflow = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(sigma_workflow)
+            if name == 'sigma_review_proposal':
+                return sigma_workflow.review_proposal(self.root, self.sigma_review_host)
             if name == 'sigma_check_capabilities':
                 return sigma_workflow.compatibility(workflow.load(self.root, args['source']))
             if name == 'sigma_materialize_requests':
@@ -2152,7 +2158,7 @@ def serve(bridge, incoming, outgoing):
             outgoing.flush()
 
 
-def main(argv=None, *, managed_host=None):
+def main(argv=None, *, managed_host=None, sigma_review_host=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", type=Path, required=True)
     parser.add_argument('--tool-profile', choices=('legacy', 'execution', 'selected'), default='legacy',
@@ -2408,7 +2414,7 @@ def main(argv=None, *, managed_host=None):
                     allowed_app_candidate=args.allow_app_candidate, app_authorization_reference=args.app_authorization_reference,
                     hex_source=hex_source, allowed_app_initial_candidate=args.allow_app_initial_candidate,
                     app_initial_authorization_reference=args.app_initial_authorization_reference, periscope=periscope, metabase=metabase, webfocus=webfocus, thoughtspot=thoughtspot, qlik=qlik, microstrategy=microstrategy, sigma_operations=sigma_operations, domo_operations=domo_operations,
-                    tool_profile=args.tool_profile, enabled_tools=args.enable_tool)
+                    tool_profile=args.tool_profile, enabled_tools=args.enable_tool, sigma_review_host=sigma_review_host)
     serve(bridge, sys.stdin.buffer, sys.stdout)
 
 

@@ -20,14 +20,9 @@ For a new 1:1 Sigma analysis use the [same starter request](../README.md#try-a-s
 
 ## What the assistant checks
 
-Follow [Start Omni](../skills/omni-artifact-accelerator/references/start-omni.md) first. The commands below are for assistant diagnostics. Use the approved local parent for `$workspace` and adjust the checkout location if it differs.
+Follow [Start Omni](../skills/omni-artifact-accelerator/references/start-omni.md). Answer setup questions in chat. If you choose [private API setup](../skills/omni-artifact-accelerator/references/api-setup.md), the assistant opens Notepad for you. Save the file and reply **Saved**. If you do not see it, say **It didn’t open**.
 
-Run the helper from the checkout. In PowerShell, use `Get-Command py,python -ErrorAction SilentlyContinue` to locate installed interpreters. Use the approved local Python for this workspace. For a Windows Python launcher the equivalent PowerShell command is:
-
-```powershell
-Set-Location -LiteralPath (Join-Path $workspace 'Omni-Artifact-Accelerator')
-py -3 -I -S -B skills/omni-artifact-accelerator/scripts/analyst_project.py workspace-setup --workspace "$workspace"
-```
+**Assistant diagnostics only.** Locate the approved local Python interpreter and run `analyst_project.py workspace-setup` with the selected parent as `--workspace` under isolated Python.
 
 The result reports the interpreter platform, the local workflow and the connection separately. An assistant with access to an Omni MCP registry passes the observed tool name with `--mcp-tool` or records an inventory with no matching tool using `--mcp-checked`. A user-selected CLI, API or offline route can be supplied with `--route`. The setup check reads existing configuration and filesystem capabilities. It creates no project and has no publication authority. If Python is unavailable, continue the interview and explain which prerequisite is missing before proposing any installation.
 

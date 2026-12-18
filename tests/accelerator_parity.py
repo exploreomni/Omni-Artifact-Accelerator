@@ -31,9 +31,11 @@ GOVERNANCE = (
     ('dma', 'test_looker_promotion', 12),
 )
 LOCAL = (
-    ('oaa', 'connection_journey', 3),
-    ('oaa', 'test_migration_environment', 8),
-    ('dma', 'test_migration_environment', 8),
+    ('oaa', 'connection_journey', 4),
+    ('oaa', 'test_sigma_chat_review', 10),
+    ('dma', 'test_sigma_chat_review', 7),
+    ('oaa', 'test_migration_environment', 9),
+    ('dma', 'test_migration_environment', 9),
     ('oaa', 'test_sigma_interview', 12),
     ('dma', 'test_sigma_interview', 12),
     ('oaa', 'test_sigma_destination', 10),
@@ -47,6 +49,8 @@ LOCAL = (
     ('dma', 'test_accelerator_setup', 11),
     ('oaa', 'test_accelerator_interview', 15),
     ('dma', 'test_accelerator_interview', 15),
+    ('oaa', 'test_chat_setup', 6),
+    ('dma', 'test_chat_setup', 6),
     ('oaa', 'test_api_setup', 20),
     ('dma', 'test_api_setup', 20),
     ('dma', 'test_guided_joint_assessment', 6),

@@ -11,7 +11,7 @@ For “Show me around” or a sample, follow the interactive tour in Start Omni.
 
 For “I’m not sure,” ask what the team wants to do and recommend one next step in chat. For a new single-report migration, ask for its name or link first if missing. Reuse any supplied selection. Never ask the user to choose a repository.
 
-For a new migration or refactor before migration, offer the full source catalog if needed. Inspect both the source and Omni MCP connections and confirm the accounts before read-only checks. If access is missing, offer help connecting or planning offline. Check support before offering [guided API setup](references/api-setup.md). Help the user open the private template after opt-in. Never ask for credentials in chat.
+For a new migration or refactor before migration, offer the full source catalog if needed. Inspect both the source and Omni MCP connections and confirm the accounts before read-only checks. If access is missing, offer help connecting or planning offline. Check support before offering [guided API setup](references/api-setup.md). Keep all setup choices and recovery in chat. Check the operation before asking for consent. After opt-in open the private .env in Notepad or TextEdit yourself, wait for “Saved” and verify without revealing values. Never ask users to run commands, enter credentials in chat or fix permissions. Preserve required host approvals.
 
 For new BI migrations, follow **Optional migration setup** in Start Omni after access checks. Offer read-only browser QA for the source and Omni and a prefilled Excel template for priorities and context. Keep each optional. Carry choices, including skips, across both accelerators for the same account pair. Recheck access when the report changes. Ask before accessing tabs or listing reports.
 
@@ -151,7 +151,7 @@ For Sigma migrations, assign the [Sigma specialist](../omni-sigma-migrator/SKILL
 and use the [connected source workflow](references/sigma-visual-run.md). Reuse the
 reviewed Sigma runtime and converter outputs; capture original definitions, page
 and element visuals and results before preserving behavior through A–F. Runtime
-activation, Sigma terminal review and Omni writes remain separately qualified.
+activation, authenticated Sigma proposal review and Omni writes remain separately qualified.
 
 For BusinessObjects migrations, assign the [source specialist](../omni-businessobjects-migrator/SKILL.md)
 and use the [WebI and Universe workflow](references/businessobjects-visual-run.md).

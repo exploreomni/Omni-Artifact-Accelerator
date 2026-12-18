@@ -23,8 +23,9 @@ another person's access, target-write authority or migration acceptance.
 Recover the Sigma API region, organization, actual principal, workbook/page IDs,
 selected tag/version/state and requested Omni destination. Use the local intake
 helper to identify missing facts and generate bounded requests. Offer [guided API setup](../omni-artifact-accelerator/references/api-setup.md)
-after runtime and capability checks. Accept a host secret channel or help open the
-private local template on request. Keep credentials out of chat and project files.
+after runtime and capability checks. Reuse approved connections. When local API
+setup is needed, help open the private `.env` on request. Keep credentials out
+of chat and project files. Handle all tools and setup steps for the user.
 After exact runtime review, use startup-selected check, inventory, snapshot and
 capture operations. Discovery can precede workbook selection; workbook capture
 does not require an unrelated data model. Preserve actual model dependencies when
@@ -59,12 +60,16 @@ reviewed backend work through the existing
 Do not default to a route, infer a join, activate disabled AI conversion or flatten
 unsupported calculations into plausible SQL.
 
-Reuse SigmaMigrationAgent's reviewed converter package instead of reimplementing
-its formulas, IDs or control mapping. Verify the entire package directory, original
-source/target hashes and proposal binding. Preserve its interactive human terminal
-review: never fabricate, pipe or replace that review with a chat selection or call
-internal Session methods. If a trusted terminal handoff is unavailable, retain the
-prepared work and exact next command; do not claim autonomous review completion.
+For a converter proposal, use the [authenticated chat review](../omni-artifact-accelerator/references/sigma-connected-host.md#proposal-review-in-chat)
+once. Only the qualified host can show the proposal and collect the decision.
+Ordinary chat, agent-supplied approval and local approval files cannot stand in
+for that review. If unavailable or uncertain, retain the run, explain what is
+pending and continue independent work. Never send the user to a terminal, pipe
+an answer or call internal Session methods. A review cannot launch a build.
+
+Reuse SigmaMigrationAgent's reviewed converter package and preserve its formulas,
+IDs and control mapping. Verify every file, original source and target hashes
+and the proposal binding separately before handoff.
 
 The BI/App engineers prepare owned candidates through existing guarded adapters.
 Named-draft changes, initial creation, App actions and publication retain their

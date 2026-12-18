@@ -57,7 +57,7 @@ Frontend and backend each return versioned files, current bindings, unresolved d
 
 Run `migration.py check` before returning frontend evidence. Candidate coverage counts retained files within declared scope; it does not verify their behavior. Changed source/domain/model inputs require a fresh scoped handoff and affected checks. Record results with `dma_frontend.py record` only against the current frontend project and DMA context; ordinary evidence revisions are allowed, material scope drift is not. DMA still uses its normal finalizer and assurance gates. Retain App source in the frontend package and provide inert summary/hash/dependency records to DMA.
 
-Source registries, Domo control-plane policy, Sigma terminal review, DMA design gates and target publication controls remain with their owning runtimes. Do not emulate or bypass them in this bridge.
+Source registries, Domo control-plane policy, authenticated Sigma proposal review, DMA design gates and target publication controls remain with their owning runtimes. Do not emulate or bypass them in this bridge.
 
 For standalone `reuse_existing`, follow the [typed existing-Omni baseline and return](../omni-artifact-accelerator/references/tableau-visual-run.md#standalone-existing-topic-path). `standalone.py` supports a separate `analyst_standalone_migration_return` through the existing migration CLI without inventing a DMA catalog. It recomputes source scope, definitions, candidate/readback and coverage; recorded remote inspection is not current remote freshness. Missing backend catalogs retain the previous assessment-only behavior unless this explicit standalone contract is selected. Genuine semantic changes still use real DMA or model-owner collaboration.
 

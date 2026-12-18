@@ -179,6 +179,34 @@ def materialize(root, plan_path, destination):
             'runtime_configuration_required': True, 'target_write_authority': False}
 
 
+def review_proposal(root, review_host=None):
+    """Review only a current host-selected converter proposal. No import, build or handoff."""
+    chat = _module('sigma_chat_review', HERE / 'sigma_chat_review.py')
+
+    def read_scope():
+        directory, project = ap.load_project(root)
+        guard = ap.routing_helper('migration_route')
+        guard.active(directory, project, 'accelerator')
+        route = project.get('migration_route')
+        wave = guard.check_scope(directory, project)
+        _, requirements = wf.requirements(directory, review_host.requirements)
+        source, _ = ap.read_json(wf.check_pin(directory, requirements['source_files'][0]))
+        target = wf.load(directory, review_host.target_context)
+        marker = source.get('snapshotContract') or source.get('_omnikit_acquisition', {}).get('contract')
+        ap.need(marker == 'sigma-api-v2' and source.get('workbooks')
+                and type(target) is dict and target, 'sigma.converter_inputs_required')
+        if route:
+            workbooks = [w.get('workbookId', w.get('id')) for w in source['workbooks']]
+            ap.need(route['source_platform'] == 'sigma' and not route['express'] and
+                    sorted(workbooks) == sorted(route['source_ids']),
+                    'sigma.converter_scope_changed')
+        return {'engagement_id': project['id'], 'route': requirements['route'],
+                'scope_sha256': chat.digest([guard.summary(directory, project), wave, requirements]),
+                'source_sha256': chat.digest(source), 'target_sha256': chat.digest(target)}
+
+    return chat.review_proposal(review_host, read_scope)
+
+
 def package_handoff(root, specification, destination):
     """Reuse upstream converter outputs; never call Session internals or publish."""
     root, _ = ap.load_project(root)

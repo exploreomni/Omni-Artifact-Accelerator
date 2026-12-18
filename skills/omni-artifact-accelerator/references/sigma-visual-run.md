@@ -18,17 +18,12 @@ Optional workbook contents are Beta current-definition evidence, not tagged data
 
 ## Prepare requirements and design
 
-After creating an engagement with `analyst_project.py init` and retaining original/inventory JSON under `inputs/`:
+Keep the conversation in chat. Use the existing private engagement and retain the
+original and inventory under `inputs/`. The agent calls `visual_prepare` with
+those two paths, the customer's website when known and a fresh output path.
+Use `visual_check` on the saved requirements before design.
 
-```sh
-python3 scripts/visual_workflow.py --project /private/run prepare \
-  --original inputs/source.json --inventory inputs/source-inventory.json \
-  --website https://customer.example --output contracts/visual.json
-python3 scripts/visual_workflow.py --project /private/run check \
-  --requirements contracts/visual.json
-```
-
-Fill the explicit route and its existing decision reference before target design. Choose `reuse_existing` only when no model changes are allowed, or retain the selected Sigma semantic/warehouse route. Capture the customer's website URL when missing; `prepare` records that question rather than silently guessing a brand. The helper does not scrape or download website assets.
+Fill the explicit route and its existing decision reference before target design. Choose `reuse_existing` only when no model changes are allowed, or retain the selected Sigma semantic/warehouse route. Ask for a missing website URL when `visual_prepare` flags the gap. The helper does not scrape or download website assets.
 
 Designers fill each business question, target binding, parity and design changes from source evidence. Preserve `source_*` fields. Use [chart mapping](../../omni-dashboard-designer/references/migration-chart-mapping.md), [dashboard patterns](../../omni-dashboard-designer/references/dashboard-patterns.md) and [brand contract](../../omni-branding/references/brand-contract.md). `native`, `custom` and `app` are implementation routes; `exact`, `adapted`, `unsupported` and `unknown` are parity outcomes. A screenshot cannot supply a missing formula, security rule or control binding.
 
@@ -41,6 +36,10 @@ Use the existing [cowork contract](../../omni-backend-handoff/references/cowork-
 `omni_semantic_reconstruction` does not authorize dbt/warehouse work. `reuse_existing` does not authorize semantic changes. A received candidate remains a candidate. Recheck affected visual requirements and queries after selecting a new backend version; preserve unaffected brand decisions. Full engagements use the existing migration scope and candidate-bound frontend return, including the original nonvisual/control obligations.
 
 ## Native construction
+
+If a converter proposal needs [authenticated chat review](sigma-connected-host.md#proposal-review-in-chat),
+request that action through the qualified host. Keep an unavailable review pending.
+The agent verifies the separate converter package and design gates before handoff.
 
 Follow [Omni build/export](../../omni-bi-engineer/references/omni-build-export.md). The bounded adapter edits an **existing named development draft**. New-document creation publishes immediately in the inspected CLI, so creation/publication remains a separate, explicit operation through qualified tools. An unavailable draft is a target prerequisite, not permission to publish a replacement.
 
@@ -75,14 +74,9 @@ definition fingerprint, state and attachment. See the [evidence contract](../../
 Page PNGs never become numerical result evidence. Neither a passed comparison nor
 a supplied principal reference authenticates effective access or business acceptance.
 
-```sh
-python3 scripts/visual_workflow.py --project /private/run compare \
-  --spec contracts/numeric-default.json --output evidence/numeric-default.json
-python3 scripts/visual_workflow.py --project /private/run coverage \
-  --requirements contracts/visual.json --candidate evidence/native-candidate.json \
-  --evidence evidence/numeric-default.json evidence/allowed-viewer.json \
-  --output evidence/visual-coverage.json
-```
+Use `numeric_compare` for each pinned specification and retain the evidence
+under `evidence/`. Then call `coverage_report` with the current requirements,
+candidate and complete list of numerical and observed evidence files.
 
 For human/tool-observed cases, retain an `analyst_observed_case` object with `schema_version: 1`, `case_id`, `lane`, pinned `requirements`/`candidate`, `status`, `observer`, `expected`, `observed`, `execution_reference` and nonempty `files` pins. `not_applicable` additionally requires `decision_reference`. These are recorded observations, not authenticated approvals. Coverage recomputes numerical comparisons and checks current pins; stale or edited summary results reject. Other lanes remain independently reviewable evidence. Business acceptance and published-state verification are separate records.
 

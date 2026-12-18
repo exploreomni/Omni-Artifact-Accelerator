@@ -1,13 +1,8 @@
 # Sigma migration-agent bridge
 
-SigmaMigrationAgent has a current local `sigma-migrate` prepush workflow and a retained advanced Phase-0 specialist workflow. They are separate runtimes with related evidence; do not report an integrated autonomous deployment path. The dedicated Sigma specialist coordinates their explicit saved artifacts and the new bounded source-operation extension within the existing OAA engagement. The reviewed converter session and terminal review remain owned by that package.
+SigmaMigrationAgent has a local prepush workflow and a separate advanced Phase-0 specialist workflow. The Sigma specialist coordinates their saved artifacts and bounded source operations in the existing OAA engagement. The converter owns its review. Use [authenticated chat review](../../omni-artifact-accelerator/references/sigma-connected-host.md#proposal-review-in-chat) only with a qualified host and compatible converter. Otherwise preserve the proposal as pending. Never redirect the user to a terminal or infer approval from a translated artifact.
 
-```sh
-python3 scripts/translate_artifact.py /absolute/private/sigma-source.json \
-  --format sigma-agent \
-  --producer-revision f4eda45b0f49dc7335496d028665f7339ed82e8f \
-  --output /absolute/private/new/source-inventory.json
-```
+Use `sigma_translate` with the retained source, its verified producer revision and a fresh inventory output. For the inspected legacy producer the revision was `f4eda45b0f49dc7335496d028665f7339ed82e8f`.
 
 The revision is the inspected repository HEAD; the visual-capture extension was qualified from local unpublished working-tree code on 2026-10-21. The pin does not authenticate production of the file or imply that extension exists at the committed revision. The pure translator imports no Sigma client or source engine. The local host and workflow additionally verify original attachment/package bytes through bounded file readers. The connected source extension requires its own reviewed runtime; see the [host guide](../../omni-artifact-accelerator/references/sigma-connected-host.md).
 

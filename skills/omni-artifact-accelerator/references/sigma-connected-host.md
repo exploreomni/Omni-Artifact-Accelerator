@@ -1,5 +1,7 @@
 # Connected Sigma source host
 
+Keep setup and decisions in chat. The agent handles tools, private project files
+and host configuration. Only the user fills any required private `.env` values.
 The specialist and local tools prepare work without installing or importing the
 Sigma runtime. Actual source operations require a separately reviewed runtime and
 a host that keeps secrets out of agent context and generated artifacts. The source
@@ -37,15 +39,8 @@ With source identity supplied, the plan contains check/inventory requests. Selec
 workbook IDs enable snapshot. Optional `capture_requests` are exact inspected
 v1/v2 visual requests; no tag, page, element, model or persona is guessed. Use
 `sigma_materialize_requests` with `plan` and a new `directory` to write pinned
-requests and return operation entries. Changing intake needs a new plan; reusing
-an existing request directory is rejected. CLI equivalents:
-
-```sh
-python3 -I -S -B scripts/sigma_workflow.py --project /private/run plan \
-  --spec inputs/sigma-intake.json --output contracts/sigma-plan.json
-python3 -I -S -B scripts/sigma_workflow.py --project /private/run materialize \
-  --spec contracts/sigma-plan.json --output inputs/sigma-requests
-```
+requests and return operation entries. Changing intake needs a new plan and a
+fresh request directory.
 
 ## 2. Review the exact source runtime
 
@@ -84,22 +79,15 @@ host owns those boundaries. Local stdio is not a remote multi-tenant service.
 
 ## 3. Activate only the selected source operations
 
-After runtime approval, offer [guided API setup](api-setup.md). The user can
-enter `SIGMA_CLIENT_ID` and `SIGMA_CLIENT_SECRET` in a private profile and
-the host adds `--source-api-profile sigma=retail` with the chosen nickname
-to the command below. An approved host secret store can supply those same
-variables directly without the profile flag. Run the configured check once
-after a correction. Preserve the existing operation journal and grants.
+After runtime approval, reuse existing credentials or offer [guided API setup](api-setup.md).
+For a new local profile, open the private `.env` for the user to fill
+`SIGMA_CLIENT_ID` and `SIGMA_CLIENT_SECRET`. The host selects the matching
+profile nickname, project and pinned operations manifest at startup. Check once
+after a correction and preserve the existing operation journal and grants.
 
-```sh
-python3 -I -S -B scripts/visual_mcp.py --project /private/run \
-  --sigma-operations inputs/sigma-host.json --enable-sigma-source-operations
-```
-
-Add `--enable-sigma-source-query` only for the separately authorized render/result
-capture scope. Source capture can execute warehouse queries. Neither flag grants
-Omni writes or dependency approval. The earlier `--enable-sigma-capture` wrapper
-is disabled; migrate its request into the new pinned operation contract.
+The host must enable source reads separately from render/result capture, which
+can execute warehouse queries. Neither grants Omni writes or dependency approval.
+Use the pinned operation contract for all captures.
 
 `sigma_source_doctor` checks pins without executing the source runtime.
 `sigma_source_operation` accepts only a configured operation ID and `resume`.
@@ -131,11 +119,51 @@ Proceed through [A–F](stage-gates.md). An independent full source inventory co
 scope, including unsupported and non-query objects. Source discovery must not
 prematurely choose a product, library, layout or cache policy.
 
-Reuse upstream deterministic converters through their existing local terminal
-review/build workflow. Preserve that human review; no host-authenticated review
-adapter is enabled by this release. `sigma_check_package` reads every manifested
-file, rejects extras/changed files, and checks source, target and proposal bindings.
-It reports supplied OS review rather than authenticating the person who approved it.
+### Proposal review in chat
+
+Use `sigma_review_proposal` with **no arguments** for a current converter proposal.
+The host shows the proposal and the source, target, route and revision in an
+authenticated chat control. The user can accept, reject, request changes or defer.
+Only the host receives that decision. Never interpret ordinary chat, an uploaded
+receipt or an agent-generated file as authenticated review.
+
+If the tool is missing or returns `review_pending`, preserve the exact proposal
+and run. Explain the gap in chat and continue independent work. Reconcile an
+uncertain receipt with the host before another prompt. The legacy converter
+requires an OS-local review and lacks this operation. Do not emulate it, invoke
+internal Session methods or ask the user to run commands. Source access alone
+cannot enable proposal review.
+
+**Host contract.** A qualified embedding injects `sigma_review_host` at startup
+into `visual_mcp.main` or `Bridge`, with project-relative `requirements` and
+`target_context` paths. Use the selected tool profile with `sigma_review_proposal`
+allowed or the legacy tool profile. No command flag grants review authority.
+The [shared adapter](../scripts/sigma_chat_review.py) performs three checks.
+
+1. `qualify_sigma_review(policy)` verifies the selected engagement, reviewer,
+   converter pin and explicit `sigma-chat-review.v1` support. Return the
+   converter's current unrevoked proposal and revision bound to the exact policy,
+   source, target and route. Only the two explicit converter routes apply.
+2. `present_sigma_review(challenge, proposal)` displays the full proposal as
+   inert data in the authorized session. Bind the actual user event to the
+   displayed hash, reviewer, ten-minute challenge, one-use nonce and choice.
+   Return an opaque host receipt reference with those bindings or defer.
+3. After rechecking the converter and local inputs, `verify_and_consume_sigma_review(claim)`
+   must independently authenticate the event and atomically enforce the current
+   scope, reviewer, expiry, revocation and one-use receipt across restarts.
+   The host retains the private audit record and returns proof bound to the
+   full claim. See the [synthetic contract tests](../../../tests/test_sigma_chat_review.py)
+   for field shapes. Host qualification remains external.
+
+The result reports only review status and correlation hashes. No review builds
+a package, changes a target, publishes or establishes migration acceptance.
+
+### Verify the separate package
+
+`sigma_check_package` reads every manifested file, rejects extra or changed
+files, and checks source, target and proposal bindings. The v1 manifest's OS
+review declaration remains supplied evidence. Never turn a chat receipt into
+a v1 OS identity or waive these checks.
 
 After actual E selection/design, `sigma_package_handoff` accepts a spec with
 `schema_version: oaa-sigma-package-handoff.v1`, the exact `manifest` pin,

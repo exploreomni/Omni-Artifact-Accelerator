@@ -10,7 +10,9 @@ Honor a user-selected connection, including on resume. For automatic setup, use 
 
 Discovery identifies a candidate connection. Verify the intended identity, instance, Topic access and any DMA handoff through the existing Stage A workflow. Use the existing publication and access approvals for writes. If the operation or target changes, check coverage again.
 
-## Use the setup helper in a shell
+## Agent and host diagnostics
+
+Keep decisions and recovery in chat. Never ask the user to run these checks, set variables or type a key into a prompt. For a migration, check each operation first. Prefer an existing working MCP. A Windows CLI candidate needs a qualified runner for the requested operation before asking for read consent. Offer [private API setup](api-setup.md) only when a supported adapter covers the gap.
 
 The host owns MCP discovery. Pass the exact matching identifier from the configured Omni connector. When the host completed discovery and found no matching operation, use the second invocation instead. Omitting both discovery flags leaves MCP availability unknown.
 
@@ -32,7 +34,7 @@ Use `--route mcp` for an explicit MCP choice. An explicit API or offline route s
 
 ## Preview a Windows CLI version check
 
-Native Windows x64 setup reports `version_check: host_preview_only`. After confirming the official origin of an existing `omni.exe`, have the host supply its absolute path as `OAA_OMNI_CLI_PATH` and its independently verified **installed binary** digest as `OAA_OMNI_CLI_SHA256`. Use a direct executable on a local fixed NTFS volume. The file reader rejects reparse points and files with multiple hard links. From the checkout in PowerShell, run
+Native Windows x64 setup reports `version_check: host_preview_only`. After confirming the official origin of an existing `omni.exe`, have the host supply its absolute path as `OAA_OMNI_CLI_PATH` and its independently verified **installed binary** digest as `OAA_OMNI_CLI_SHA256`. Use a direct executable on a local fixed NTFS volume. The file reader rejects reparse points and files with multiple hard links. The operator host can preview the check from the checkout.
 
 ```powershell
 py -3 -I -S -B skills/omni-artifact-accelerator/scripts/omni_cli_setup.py --route cli --preview-windows-version
@@ -109,4 +111,4 @@ if hashlib.sha256(destination.read_bytes()).hexdigest() != binary_sha256:
 5. Run the **absolute, verified executable** with `--version` using the host's clean environment without credentials, with `OMNI_NO_UPDATE_NOTIFIER=1`. Compare the reported version with the selected tag. Report the installed path and version, or the precise verification failure. Using the absolute path also works when the user's bin directory is off PATH.
 6. For the accelerator's bounded POSIX transport, supply the canonical executable path as `OAA_OMNI_CLI_PATH` and its **installed binary** SHA-256 as `OAA_OMNI_CLI_SHA256` through the approved host configuration. This native binary runs directly. Use a clean host configuration with `OAA_OMNI_RUNTIME_PATH` and `OAA_OMNI_RUNTIME_SHA256` absent. An existing interpreter configuration needs owner review before switching. The official Windows binary supports direct CLI use. Use the managed path above on Windows.
 
-**Connecting Omni comes next.** Verify the intended instance and identity separately at Stage A. For direct interactive use, the user can configure a profile privately with `omni config init`. For bounded adapters, use the host's approved secret mechanism. A successful version check establishes local execution only. Leave shell profiles, saved credentials and tenant resources under their own permissions. [Official CLI quick start](https://github.com/exploreomni/cli#quick-start)
+**Connecting Omni comes next.** Verify the intended instance and identity separately at Stage A. For bounded adapters, use the host's approved secret mechanism or a supported private profile after opt-in. A successful version check establishes local execution only. Leave shell profiles, saved credentials and tenant resources under their own permissions. [Official CLI quick start](https://github.com/exploreomni/cli#quick-start)

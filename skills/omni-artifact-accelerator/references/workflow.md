@@ -176,4 +176,4 @@ inside the current engagement. Register the Sigma intake for discovery routing,
 then register original evidence and its checked inventory. Use the
 [connected workflow](sigma-visual-run.md) for runtime recognition, source operations,
 complete attachment verification, explicit routes, reviewed converter reuse and
-native candidate handoff. Source operations do not waive A–F or terminal review.
+native candidate handoff. Source operations do not waive A–F or authenticated proposal review.
