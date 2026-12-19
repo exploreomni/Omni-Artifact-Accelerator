@@ -29,7 +29,7 @@ Use `execution_lifecycle` with operation `migration_workbook`, or `analyst_proje
 
 Keep a viable destination the user already requested or confirmed in a handoff. On resume, read the saved surfaces and continue with that decision. A source dashboard identifies what to migrate. It leaves the destination open.
 
-If the destination is missing, ask **“What should people be able to do with the result in Omni?”** Use known needs and observed behavior to recommend a fit. Explain one meaningful tradeoff and ask whether to use the recommendation. Wait for the answer before creating a project. If an explicit choice cannot preserve a required behavior, explain the gap and ask before changing it.
+If the destination is missing, ask **“What should people be able to do with the result in Omni?”** Use known needs and observed behavior to recommend a fit. Explain one meaningful tradeoff and ask whether to use the recommendation. Wait for the answer before creating a project. When asked to pause, [save the interview](interview-decisions.md#save-before-a-project-exists) with that question open. If an explicit choice cannot preserve a required behavior, explain the gap and ask before changing it.
 
 | Source and intent | How to recommend a destination |
 | --- | --- |

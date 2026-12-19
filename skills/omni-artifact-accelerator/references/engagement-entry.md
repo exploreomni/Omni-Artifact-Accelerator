@@ -6,7 +6,7 @@ Use [Start Omni](start-omni.md) before project setup. Apply this entry only for 
 
 For a new migration, follow [migration routing](migration-routing.md) before choosing a surface. Resume the saved coordinator, scope and method across workers and connection changes. Assess a new 1:1 Sigma analysis before initialization. An available BI Importer never changes the selected workflow.
 
-Use a selected local checkout and an initialized sibling engagement. The package
+If the user wants to save before choosing a format, use the [saved interview](interview-decisions.md#save-before-a-project-exists) first. An interview is separate from a runnable project. On continuation, pass its folder and reviewed revision to the normal initialization command. Use a selected local checkout and an initialized sibling engagement. The package
 stays in its repository; private briefs, contracts, entry records and delivery
 evidence stay in the engagement. This route does not install a skill, configure a
 host, clone/update a checkout or edit existing instruction files.

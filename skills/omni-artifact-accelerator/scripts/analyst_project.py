@@ -2,7 +2,7 @@
 """Offline analyst engagement helpers; no network, source execution or approvals."""
 import argparse
 import copy
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 import hashlib
 import json
@@ -291,7 +291,12 @@ def interview(root, document=None, *, refresh=False):
             write_json(root / 'project.json', project, replace=True)
         elif not refresh:
             interview_context(root, project)
+            prior_questions = helper.open_questions(project['interview_log'])
             helper.revise(project, document)
+            if project.get('interview_policy') == 'resumed-v1':
+                retained = [q for q in project['open_questions'] if q not in prior_questions]
+                project['open_questions'] = list(dict.fromkeys([
+                    *helper.open_questions(project['interview_log']), *retained]))
             helper.render(project)
             write_json(root / 'project.json', project, replace=True)
         write_interview(root, project)
@@ -384,7 +389,7 @@ def migration_destination_question(basis, capabilities=None):
 def init(output, name, mode, surface=None, branding=None, website=None, selection_policy='host-verified-v1',
          context_policy=None, modeling_lane=None, migration_treatment=None, *, source_platform=None,
          source_kind=None, requires_app=False, dashboard_fit=None, assessment=None, method='accelerator',
-         prepared_route=None):
+         prepared_route=None, from_interview=None, interview_revision=None):
     routing = None
     need(migration_treatment is None or (mode == "migration" and migration_treatment in TREATMENTS),
          "migration treatment applies only to migrations")
@@ -446,6 +451,25 @@ def init(output, name, mode, surface=None, branding=None, website=None, selectio
     intent = intent_helper().starter(selected_surfaces,
         branding if branding is not None else ("requested" if website else "unknown"), website)
     need(not root.exists() and root.parent.is_dir(), "use a new directory with an existing parent")
+    adoption = nullcontext([])
+    if from_interview is not None or interview_revision is not None:
+        package = routing_helper('delivery_workflow').source_root()
+        if (package / 'package.json').is_file():
+            need(root.resolve().parent == package.parent, 'Use a new project beside the checkout before starting.')
+        need(mode != 'migration' or migration_treatment in TREATMENTS,
+             'Confirm the migration approach before continuing the interview.')
+        choices = dict(work_type='refactor' if mode == 'enhancement' else mode, destination=surface,
+                       source_platform=source_platform, treatment=migration_treatment)
+        adoption = routing_helper('interview_draft').transfer(
+            from_interview, interview_revision, root, 'oaa', choices)
+    with adoption as interview_log:
+        return _create_project(root, intent, name, mode, surface, selected_surfaces, selection_policy,
+                               context_policy, modeling_lane, migration_treatment, routing, prepared_route,
+                               interview_log)
+
+
+def _create_project(root, intent, name, mode, surface, selected_surfaces, selection_policy,
+                    context_policy, modeling_lane, migration_treatment, routing, prepared_route, interview_log):
     if os.name == 'nt':
         win = routing_helper('windows_files')
         win.check_workspace(root.parent)
@@ -455,7 +479,7 @@ def init(output, name, mode, surface=None, branding=None, website=None, selectio
         win.mkdir_private(staging)
         try:
             result = _populate_project(staging, intent, name, mode, surface, selected_surfaces,
-                                       selection_policy, context_policy, modeling_lane, migration_treatment, routing, prepared_route)
+                                       selection_policy, context_policy, modeling_lane, migration_treatment, routing, prepared_route, interview_log)
             win.publish_directory(staging, root)
         except (OSError, ValueError) as exc:
             raise ValueError(f"Windows initialization stopped. Inspect private staging at {staging}. {exc}") from exc
@@ -463,7 +487,7 @@ def init(output, name, mode, surface=None, branding=None, website=None, selectio
     else:
         root.mkdir(mode=0o700)
         result = _populate_project(root, intent, name, mode, surface, selected_surfaces,
-                                   selection_policy, context_policy, modeling_lane, migration_treatment, routing, prepared_route)
+                                   selection_policy, context_policy, modeling_lane, migration_treatment, routing, prepared_route, interview_log)
     if selection_policy == 'conversation-evidence-v1':
         try:
             stage_record(root, {'stage': 'selection_policy', 'selection_policy': selection_policy,
@@ -480,7 +504,7 @@ def init(output, name, mode, surface=None, branding=None, website=None, selectio
 
 
 def _populate_project(root, intent, name, mode, surface, selected_surfaces, selection_policy,
-                      context_policy, modeling_lane, migration_treatment, routing, prepared_route):
+                      context_policy, modeling_lane, migration_treatment, routing, prepared_route, interview_log):
     for directory in ("inputs", "contracts", "tasks", "requests", "evidence", "deliverables"):
         if os.name == 'nt':
             routing_helper('windows_files').mkdir_private(root / directory)
@@ -489,12 +513,15 @@ def _populate_project(root, intent, name, mode, surface, selected_surfaces, sele
     project = {
         "schema_version": 1, "kind": "omni_analyst_project",
         "id": str(uuid.uuid4()), "name": name,
-        "interview_log": [],
+        "interview_log": interview_log,
         "mode": mode, "surfaces": selected_surfaces,
         "design_intent_draft": "contracts/design-intent.json",
         "audience": None, "decision": None, "sources": [], "artifacts": [], "decisions": [],
         "open_questions": list(STARTER_QUESTIONS), "open_questions_kind": "starter_prompts",
     }
+    if interview_log:
+        project['interview_policy'] = 'resumed-v1'
+        project['open_questions'] = routing_helper('interview_decisions').open_questions(interview_log)
     # Every new engagement is gated. A caller-controlled mode is not an exemption.
     if mode == "migration":
         project["migration_treatment"] = migration_treatment or "pending"
@@ -1293,7 +1320,7 @@ def _import_dma(root, existing, output, decision):
 def routing_helper(name='task_routing'):
     import importlib.util
     need(name in {'task_routing', 'task_operations', 'delivery_workflow', 'product_intent', 'stage_gates', 'experience_contract', 'report_contract', 'visual_workflow',
-                  'accelerator_start', 'interview_decisions', 'migration_route', 'analytical_workbook', 'bi_import_handoff', 'sigma_express', 'sigma_pilot', 'migration_progress', 'migration_work_log',
+                  'accelerator_start', 'interview_decisions', 'interview_draft', 'migration_route', 'analytical_workbook', 'bi_import_handoff', 'sigma_express', 'sigma_pilot', 'migration_progress', 'migration_work_log',
                   'context_packets', 'execution_efficiency', 'incremental_review', 'execution_bridge',
                   'execution_runtime', 'execution_qualification', 'assembly_provenance', 'analytical_evidence',
                   'execution_contracts', 'execution_observability', 'execution_preparation', 'selective_reads',
@@ -1683,6 +1710,8 @@ def main():
     cmd.add_argument("--name")
     cmd.add_argument("--mode", choices=("net-new", "migration", "enhancement"))
     cmd.add_argument("--migration-treatment", choices=TREATMENTS)
+    cmd.add_argument("--from-interview", type=Path, help="Saved interview folder to continue once")
+    cmd.add_argument("--interview-revision", help="Revision reviewed with the current answers")
     cmd.add_argument("--surface", choices=("dashboard", "app", "report", "both", "workbook"),
                      help="selected destination. Omit for a migration question without creating a project")
     cmd.add_argument("--assessment", type=Path)
@@ -1806,7 +1835,8 @@ def main():
                 result = init(args.output, args.name, args.mode, args.surface, args.branding, args.website,
                               args.selection_policy, args.context_policy, args.modeling_lane, args.migration_treatment,
                               source_platform=args.source_platform, source_kind=args.source_kind, requires_app=args.requires_app,
-                              dashboard_fit=args.dashboard_fit, assessment=args.assessment, method=args.method)
+                              dashboard_fit=args.dashboard_fit, assessment=args.assessment, method=args.method,
+                              from_interview=args.from_interview, interview_revision=args.interview_revision)
         elif args.command == 'interview':
             result = interview(args.project, read_json(args.document)[0] if args.document else None,
                                refresh=args.refresh)

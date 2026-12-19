@@ -52,15 +52,21 @@ LOCAL = (
     ('dma', 'test_sigma_interview', 12),
     ('oaa', 'test_sigma_destination', 10),
     ('oaa', 'test_sigma_pilot', 10),
-    ('dma', 'test_migration_routing', 10),
-    ('oaa', 'test_accelerator_start', 14),
-    ('dma', 'test_accelerator_start', 14),
+    ('dma', 'test_migration_routing', 11),
+    ('oaa', 'test_accelerator_start', 16),
+    ('dma', 'test_accelerator_start', 16),
+    ('oaa', 'test_accelerator_workspace', 6),
+    ('dma', 'test_accelerator_workspace', 6),
     ('oaa', 'test_accelerator_tour', 12),
     ('dma', 'test_accelerator_tour', 12),
     ('oaa', 'test_accelerator_setup', 11),
     ('dma', 'test_accelerator_setup', 11),
-    ('oaa', 'test_accelerator_interview', 15),
-    ('dma', 'test_accelerator_interview', 15),
+    ('oaa', 'test_accelerator_interview', 20),
+    ('dma', 'test_accelerator_interview', 20),
+    ('oaa', 'test_interview_draft', 8),
+    ('dma', 'test_interview_draft', 8),
+    ('oaa', 'test_interview_decisions', 4),
+    ('dma', 'test_interview_decisions', 4),
     ('oaa', 'test_chat_setup', 6),
     ('dma', 'test_chat_setup', 6),
     ('oaa', 'test_api_setup', 20),
@@ -180,14 +186,15 @@ def entry(roots, env, work):
         for intent, action in [('migration', 'assess_together'), ('pre-migration-refactor', 'assess_together'),
                                ('refactor', 'assess_together'),
                                ('net-new', 'existing_workflow'), ('resume', 'resume_existing')]:
+            parent = roots['oaa'].parent if intent in ('migration', 'net-new') else work
             p = subprocess.run(PY + [str(script), '--companion-root', str(peer / 'skills'), '--intent', intent,
-                                     '--work-parent', str(work), '--route', 'offline'],
+                                     '--work-parent', str(parent), '--route', 'offline'],
                                cwd=roots[key], env=env, stdin=subprocess.DEVNULL, capture_output=True,
                                timeout=120, check=True)
             response = json.loads(p.stdout)
             if (response['next_action'] != action or response['authorizes_write'] or response['created_project']
                     or response['paired_assessment'] != (action == 'assess_together')
-                    or response['setup']['pair'] != 'compatible_entry' or not response['setup']['task']['work_parent']
+                    or response['setup']['pair'] != 'compatible_entry' or response['setup']['task']['work_parent'] != str(parent)
                     or response != results.setdefault(intent, response)):
                 raise ValueError('inconsistent entry')
     return {k: results['migration']['setup'][k]['identity_sha256'] for k in roots}
