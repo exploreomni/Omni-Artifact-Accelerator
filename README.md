@@ -25,13 +25,20 @@ Use your AI coding assistant to build native Omni Apps and dashboards, prepare n
 
    > Clone `https://github.com/exploreomni/Omni-Artifact-Accelerator.git` and `https://github.com/exploreomni/Data-Model-Accelerator.git` side by side here. Leave existing copies alone. Read either checkout’s AGENTS.md and follow the shared guide once. Start Omni.
 
-3. **Choose a goal or say “I’m not sure.”** Try “Show me around” for a sample with no sign-in. Or say “Move one report,” “Clean up our numbers before we move” or “Build a new dashboard.” You can switch from the tour to your own report at any time.
+3. **Describe your goal** or say **“I’m not sure.”** You can skip the menu by starting with a request.
 
-For one report, start with its name or link. The assistant will guide you through connecting the right accounts. Keep passwords and API keys out of chat.
+| I want to | Try saying |
+| --- | --- |
+| Explore with sample data | “Show me around.” |
+| Move a report | “Move my Monthly Revenue report to Omni and keep the filters.” |
+| Improve existing work | “Our two sales reports disagree. Help me find out why.” |
+| Build something new | “Build a report that helps store managers spot falling margins.” |
+
+For a move, share the report name or link if you have it. If several tools could be involved, the assistant asks which one to focus on first. You can ask for the [full source list](skills/omni-artifact-accelerator/references/source-catalog.md). If cleanup is part of a planned move, say so. Keep passwords and API keys out of chat.
+
+**Switch from a sample** by describing your own goal. Your choices in the example stay in the tour. To continue real work, reopen the original project so the assistant can [review your saved decisions](skills/omni-artifact-accelerator/references/interview-decisions.md) and ask only about missing or conflicting details.
 
 **Two optional migration choices** appear after account setup. You can sign in to your source tool and Omni for a read-only comparison of filters, layout and totals. You can also request a prefilled Excel template for the reports you select. Use the yellow cells to tell the team what to migrate first, who owns it and what matters. You can skip either or both.
-
-**Trying one Sigma report?** Say “Move my Monthly Revenue report from Sigma into Omni so my team can edit it.” The assistant will confirm the exact report and accounts before reading it. You can skip the Excel tracker.
 
 **No access yet?** Say “Plan without connecting.” Start with what your team looks at first. The assistant can outline what to compare, including the main calculation, starting filters and displayed totals, using your description or an approved export.
 
@@ -68,16 +75,6 @@ The assistant uses your goal or offers the guided choices. It handles the projec
 
 For sign-off driven migrations, the [batch migration guide](skills/omni-artifact-accelerator/references/migration-batches.md) covers preflight, scoped parity and verified tracker updates.
 
-### Try a small Sigma migration
-
-In Claude Code, Cursor or Codex, start from the same parent folder.
-
-> Read `Omni-Artifact-Accelerator/AGENTS.md`. Migrate this Sigma page 1:1. Check my existing Topic and recommend where to put the analysis before building. Here's the page link and the date range I use.
-
-A link starts discovery. If the agent cannot read the definition, it will identify the missing input. An editable **Omni workbook** holds the analysis. The optional **Excel tracker** records priorities and sign-off. A shared date control may favor a dashboard. Live workbook writes require a qualified host and separate authorization.
-
-To resume, name the saved engagement in the same workspace. To evaluate an import instead, ask explicitly for “BI Importer preflight only.” [Routing, checks and recovery](skills/omni-artifact-accelerator/references/migration-routing.md)
-
 ## What to expect
 
 Start with an existing Omni model, bring an exported BI experience, or continue from the companion [Data Model Accelerator](https://github.com/exploreomni/Data-Model-Accelerator). Use only the specialists the task needs.
@@ -94,9 +91,9 @@ local helpers.
 
 When DMA has already built the Topic, [start the artifact from that Topic](skills/omni-backend-handoff/references/topic-first.md). The accelerator verifies the user and destination, maps supported panels to saved workbook queries and returns missing measures to the model owner.
 
-For migrations, keep the selected coordinator and destination on resume. Follow [migration routing](skills/omni-artifact-accelerator/references/migration-routing.md) before initialization. An available connector never selects the BI Importer. Use it only on explicit request with separate operation approval. For a new 1:1 Sigma analysis, assess the source and Topic first, then offer an editable workbook or dashboard when qualified. Honor a viable explicit choice. Otherwise keep the App default and the existing dashboard default for a one-for-one Looker dashboard whose controls, visuals and interactions fit. For a build from scratch, choose the surface from the user’s task and design brief. On a preserved Looker dashboard, ordinary KPIs and charts use editable native visuals. A source plugin keeps a custom visualization and its behavior.
+For a new migration, the assistant [checks how your report works](skills/omni-artifact-accelerator/references/migration-routing.md) before recommending a destination. If you already chose a suitable format, it uses that choice. Otherwise it asks you to confirm the recommendation before saving a destination. When you resume, the original coordinator and your saved destination carry forward. The BI Importer requires an explicit request and separate approval for the operation.
 
-**For an artifact migration** For an existing artifact, choose **preserve** to review one source-matched specification, or **redesign** to compare three concepts that retain its required behavior. Net-new work also gets three concepts after data discovery. A clear opening request supplies the answer, and a returning engagement resumes its recorded choice. [Start or resume the right workflow](skills/omni-artifact-accelerator/references/work-intent.md)
+**For an artifact migration**, choose **preserve** to review one source-matched specification, or **redesign** to compare three concepts that retain its required behavior. Net-new work also gets three concepts after data discovery. A clear opening request supplies the answer, and a returning engagement resumes its recorded choice. [Start or resume the right workflow](skills/omni-artifact-accelerator/references/work-intent.md)
 
 **New to the tool? [Take the self-guided introduction](docs/training/README.md)** — six short lessons covering setup, the agent workflow, design choices, delivery review and migrations. Each lesson ends with an observable checkpoint; you can start learning without installing anything.
 
@@ -366,6 +363,7 @@ For migrations, choose the documented source path before exporting or running an
 | Platform | Supported starting point | Guide |
 | --- | --- | --- |
 | Hex | Supplied native exports, bounded definition/existing-run image capture, transferred results and DMA producer evidence | [Hex dashboard and App workflow](skills/omni-artifact-accelerator/references/hex-visual-run.md) |
+| Lightdash | Read-only model and content review with an optional comparison of the private proposal | [Lightdash pilot](skills/omni-artifact-accelerator/references/lightdash-migration.md) |
 | Looker | BI Archive or dashboard IDs, state-specific generated SQL, supplied LookML, DMA Topic handoff and source-to-Omni render checks | [Looker workflow](skills/omni-artifact-accelerator/references/looker-visual-run.md#when-authored-lookml-is-unavailable) · [Dashboard parity and rebuilds](skills/omni-artifact-accelerator/references/dashboard-visual-parity.md) |
 | Power BI | Supplied PBIR/Fabric definitions, bounded source capture and DMA evidence | [Power BI workflow](skills/omni-artifact-accelerator/references/powerbi-visual-run.md) |
 | Tableau | Supplied definitions, bounded REST or official-MCP evidence and DMA enrichment | [Tableau workflow](skills/omni-artifact-accelerator/references/tableau-visual-run.md) |
@@ -410,6 +408,16 @@ plus the [OAA visual-capture contract](skills/omni-artifact-translator/reference
 not arbitrary DMA adapter output. Preserve Beast Mode, filter and security
 requirements with the visual scope; route warehouse transformations and physical
 model gaps to the backend owner instead of rebuilding them in App code.
+
+### Try a small Sigma migration
+
+For a [single Sigma report](skills/omni-artifact-accelerator/references/sigma-interview.md), start in the folder containing both accelerators.
+
+> Read `Omni-Artifact-Accelerator/AGENTS.md`. Migrate this Sigma page 1:1. Check my existing Topic and recommend where to put the analysis before building. Here's the page link and the date range I use.
+
+A link starts discovery. If the agent cannot read the definition, it will identify the missing input. An editable **Omni workbook** holds the analysis. The optional **Excel tracker** records priorities and sign-off. A shared date control may favor a dashboard. Live workbook writes require a qualified host and separate authorization.
+
+To resume, name the saved engagement in the same workspace. To evaluate an import instead, ask explicitly for “BI Importer preflight only.” [Routing, checks and recovery](skills/omni-artifact-accelerator/references/migration-routing.md)
 
 ## Specialist roles
 

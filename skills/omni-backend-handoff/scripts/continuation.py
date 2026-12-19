@@ -406,6 +406,11 @@ def _packet_files(project, obj, packet, raw, captured, catalog, run_dir, dma_scr
     dma.need(all(r['id'] not in ids and r['path'] not in paths for r in registrations), 'existing source registration conflicts with packet')
     obj['sources'].extend(registrations)
     obj['dma_continuation'] = {'id': packet['continuation_id'], 'packet_sha256': packet['sha256']}
+    domain = next(f for f in packet['files'] if f['purpose'] == 'domain_context')
+    shared = json.loads(captured[domain['path']], object_pairs_hook=dma._pairs).get('interview')
+    if shared:
+        ap.routing_helper('interview_decisions').check_handoff(shared, packet['engagement_id'])
+        obj['upstream_interview'] = shared
     route = _route(packet, captured)
     if route:
         dma.need(obj.get('migration_treatment') == route['treatment'], 'migration treatment changed')
@@ -459,6 +464,7 @@ def _adopt_existing(project, existing, decision, packet_path, packet, raw, captu
         if current.get('dma_continuation') == updated['dma_continuation'] and current.get('semantic_continuation_adoption') == decision_pin:
             return initiate(packet_path, project, run_dir=run_dir, dma_scripts=dma_scripts, decision=decision)
         dma.need(current == existing and not topics.bound(current, project), 'existing project changed during adoption')
+        ap.interview_context(project, current)
         for name, body in files.items():
             dest = ap.no_links(project / name)
             dma.need(not dest.exists() or dest.is_file() and ap.read_bytes(dest, MAX_TOTAL) == body,
@@ -483,6 +489,7 @@ def _adopt_existing(project, existing, decision, packet_path, packet, raw, captu
                         dma.need(ap.read_bytes(dest, MAX_TOTAL) == body, 'concurrent adoption input changed')
         dma.need(ap.load_project(project)[1] == existing, 'existing project changed during adoption')
         ap.write_json(project / 'project.json', updated, replace=True)
+        ap.write_interview(project, updated)
     return _response(receipt, project, False)
 
 
@@ -562,6 +569,7 @@ def initiate(packet_path, project, *, run_dir=None, dma_scripts=None, decision=N
         receipt, files = _packet_files(project, obj, packet, raw, captured, catalog, run_dir, dma_scripts, ap)
         _write_files(staged, files, ap, win)
         ap.write_json(staged / "project.json", obj, replace=True)
+        ap.write_interview(staged, obj)
         _current(packet, run_dir, dma_scripts)
         dma.need(validate_packet(packet_path)[1] == raw, 'incoming packet changed during initiation')
         return receipt

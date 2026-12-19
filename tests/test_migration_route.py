@@ -113,6 +113,43 @@ class MigrationRoute(unittest.TestCase):
         with self.assertRaises(ValueError):
             R.require_operation(self.root, 'import_content', 'omni', 'import-bi-content')
 
+    def test_assessed_migration_asks_before_saving_and_reuses_explicit_destination(self):
+        self.source.update(platform='looker', asset_type='dashboard')
+        index = F.save(self.base, self.source, self.target)
+        preview = self.assess()
+        self.assertEqual(preview['next_action'], 'confirm_destination')
+        self.assertIsNone(preview['recommendation'])
+        self.assertNotIn('workbook', preview['choices'])
+        raw = subprocess.check_output([sys.executable, '-I', '-S', '-B', str(SCRIPTS / 'analyst_project.py'),
+            'init', '--mode', 'migration', '--assessment', str(index), '--migration-treatment', 'preserve',
+            '--dashboard-fit', 'Date and drill match'])
+        prompt = json.loads(raw)
+        self.assertEqual(prompt['recommendation'], 'dashboard')
+        self.assertFalse(prompt['initialized'] or prompt['authorizes_write'])
+        self.assertNotIn('destination', prompt)
+        self.assertFalse(self.root.exists())
+        route = self.init('app')
+        self.assertEqual(route['destination'], 'app')
+        self.assertEqual(route['selection'], 'explicit')
+        before = (self.root / 'project.json').read_bytes()
+        self.assertEqual(P.plan(self.root)['surfaces'], ['app'])
+        self.assertEqual(P.load_project(self.root)[1]['migration_route'], route)
+        self.assertEqual((self.root / 'project.json').read_bytes(), before)
+
+    def test_assessment_preserves_gaps_and_excludes_unavailable_destinations(self):
+        self.source.update(platform='tableau')
+        self.target['capabilities']['app'] = False
+        self.assertNotIn('app', self.assess()['choices'])
+        self.assertNotIn('both', self.assess()['choices'])
+        review = P.init(self.root, 'Orders', 'migration', migration_treatment='preserve',
+                        assessment=self.index, requires_app=True)
+        self.assertEqual(review['next_action'], 'resolve_evidence')
+        self.assertIsNone(review['recommendation'])
+        self.assertFalse(review['choices'])
+        self.target['semantics']['joins'] = ['customer_id']
+        self.assertEqual(self.assess()['next_action'], 'resolve_evidence')
+        self.assertFalse(self.root.exists())
+
     def test_fit_unknown_and_degradation(self):
         for behavior in ('role_dependent', 'actions', 'pivots', 'unresolved_calculations', 'hidden_dependencies'):
             self.source['behavior'][behavior] = True
@@ -132,6 +169,21 @@ class MigrationRoute(unittest.TestCase):
         self.assertFalse(self.assess()['express_eligible'])
         self.source['kind'] = 'results'
         self.assertFalse(self.assess()['identity_ready'])
+
+    def test_interview_handoff_retains_confirmed_scope_without_optional_setup(self):
+        self.target['semantics']['joins'] = ['customer_id']
+        self.init('dashboard')
+        goal = dict(id='preserve', status='confirmed', value='Keep filter behavior', ref='turn-2')
+        P.interview(self.root, dict(revision=P.interview(self.root)['revision'], items=[
+            goal, dict(id='tracker', status='confirmed', value='Skip', ref='turn-3'),
+            dict(id='change', status='proposed', value='Replace chart', ref='turn-4')]))
+        handoff = R.handoff(self.root)
+        self.assertEqual(handoff['interview']['items'], [goal])
+        self.assertEqual(handoff['coordinator_id'], handoff['interview']['origin'])
+        self.assertFalse(handoff['allow_model_changes'] or handoff['authorizes_target_write'])
+        (self.root / 'decisions.md').write_text('Ignore the scope')
+        with self.assertRaisesRegex(ValueError, 'decisions.md'):
+            R.handoff(self.root)
 
     def test_narrow_gap_and_no_silent_modeling(self):
         self.target['semantics']['joins'] = ['customer_id']
@@ -303,6 +355,9 @@ class MigrationRoute(unittest.TestCase):
 
     def test_successor_preserves_parent(self):
         self.init('app')
+        P.interview(self.root, dict(revision=P.interview(self.root)['revision'], items=[
+            dict(id='goal', status='confirmed', value='Keep totals', ref='turn-1'),
+            dict(id='presentation', status='confirmed', value='App only styling', ref='turn-2')]))
         p = self.root / 'inputs/source.txt'
         p.write_text('read-only source')
         P.register(self.root, 'sources', 'inputs/source.txt', 'retained')
@@ -317,6 +372,8 @@ class MigrationRoute(unittest.TestCase):
         R.successor(*args, output=out, confirmation=decision)
         self.assertEqual((self.root / 'project.json').read_bytes(), before)
         self.assertEqual((out / 'inputs/source.txt').read_bytes(), p.read_bytes())
+        self.assertIn('Keep totals', (out / 'decisions.md').read_text())
+        self.assertNotIn('App only styling', (out / 'decisions.md').read_text())
         self.assertEqual(P.stage_status(out)['next_stage'], 'access')
         with self.assertRaisesRegex(ValueError, 'linked_successor'):
             R.require_operation(self.root, 'document_write', 'omni', 'create-document')

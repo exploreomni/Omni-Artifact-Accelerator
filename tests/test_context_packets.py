@@ -69,6 +69,22 @@ class ContextTests(unittest.TestCase):
     def build(self, name='tasks/context-v1'):
         return C.build(self.root, self.request, name)
 
+    def test_task_keeps_relevant_decisions_and_rejects_a_material_correction(self):
+        def answer(topic, value, ref):
+            return P.interview(self.root, dict(revision=P.interview(self.root)['revision'],
+                items=[dict(id=topic, status='confirmed', value=value, ref=ref)]))
+
+        answer('goal', 'Use weekly totals', 'turn-1')
+        self.save_packet()
+        answer('browser_qa', 'Skip the browser', 'turn-2')
+        report = self.build()
+        task = (self.root / report['task_path']).read_text()
+        self.assertIn('Use weekly totals', task)
+        self.assertNotIn('Skip the browser', task)
+        self.assertEqual(P.packet_check(self.root, self.packet_path)['status'], 'consistent')
+        answer('goal', 'Use monthly totals', 'turn-3')
+        self.assertEqual(P.packet_check(self.root, self.packet_path)['status'], 'inconsistent')
+
     def test_bounded_receipt_reports_only_paths_hashes_and_coverage(self):
         report = self.build()
         self.assertEqual(report['status'], 'consistent')
@@ -90,6 +106,7 @@ class ContextTests(unittest.TestCase):
         project = P.load_project(self.root)[1]
         project['mode'] = 'migration'
         P.write_json(self.root / 'project.json', project, replace=True)
+        P.interview(self.root, refresh=True)
         self.save_packet()
         report = self.build()
         rendered = (self.root / report['task_path']).read_text()

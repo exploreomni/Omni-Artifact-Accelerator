@@ -326,6 +326,8 @@ def prepare(root, request):
             'coverage_owner': 'orchestrator', 'total_requirement_count': len(requirements),
             'disclosure': request['disclosure'], 'classification': request['classification'],
             'external_mutations_authorized': False}
+    if 'interview' in packet:
+        data['interview'] = packet['interview']
     if 'migration_route' in packet:
         data['migration_route'] = packet['migration_route']
     if 'migration_brief' in packet:

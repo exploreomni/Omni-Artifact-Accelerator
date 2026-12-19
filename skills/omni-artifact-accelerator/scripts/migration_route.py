@@ -187,7 +187,22 @@ def _sigma_destination(s, t, missing, express, requires_app):
     return 'dashboard', why
 
 
-def assess(records, treatment='preserve', method='accelerator', *, requires_app=False, _legacy=False):
+def assess(records, treatment='preserve', method='accelerator', *, requires_app=False, dashboard_fit=None,
+           _legacy=False):
+    """Offer the next question without changing the pinned assessment used on resume."""
+    result = _assessment(records, treatment, method, requires_app=requires_app, _legacy=_legacy)
+    if not _legacy and result['next_action'] == 'standard_workflow':
+        source, target = records['source'][0], records['target'][0]
+        _, basis = P.migration_surface(None, treatment, source['platform'], source['asset_type'],
+                                       requires_app, dashboard_fit)
+        prompt = P.migration_destination_question(basis, target.get('capabilities'))
+        if 'next_step' in result:
+            prompt['summary'] = result['next_step'] + ' ' + prompt['summary']
+        result.update(prompt)
+    return result
+
+
+def _assessment(records, treatment, method, *, requires_app, _legacy):
     need(method in ('accelerator', 'importer') and treatment in P.TREATMENTS, 'migration.invalid_choice')
     s = records.get('source', ({},))[0]
     t = records.get('target', ({},))[0]
@@ -315,7 +330,9 @@ def workbook_fit(s, t):
 
 def decision(records, treatment, method, destination, platform, kind, requires_app, previous=None, *,
              _legacy=False, _pilot=True):
-    info = assess(records, treatment, method, requires_app=requires_app, _legacy=_legacy)
+    # Route IDs include the original recommendation and reason. Keep mutable
+    # interview wording out of both new selections and replay of existing ones.
+    info = _assessment(records, treatment, method, requires_app=requires_app, _legacy=_legacy)
     need(info['identity_ready'], 'migration.capture_source_and_target_first')
     s, t = records['source'][0], records['target'][0]
     need(not platform or platform.casefold() == s['platform'], 'migration.platform_changed')
@@ -495,6 +512,8 @@ def handoff(root, decision=None):
     active(root, project, 'accelerator')
     route = project.get('migration_route')
     need(route and route['gap_ids'], 'migration.no_verified_model_gap')
+    P.interview_context(root, project)
+    shared = P.routing_helper('interview_decisions').handoff(project)
     wave = check_scope(root, project)
     if decision is not None:
         need(type(decision) is dict and decision.get('route_id') == route['route_id']
@@ -502,6 +521,7 @@ def handoff(root, decision=None):
              and decision.get('allow_model_changes') is True, 'migration.confirm_model_scope')
         P.routing_helper('migration_workbook').immutable(root, 'model-scope', decision)
     return dict(schema_version=1, coordinator='oaa', coordinator_id=project['id'],
+                **({'interview': shared} if shared else {}),
                 decision_sha256=route['route_id'], method=route['method'], source_platform=route['source_platform'],
                 source_revision=route['revision'], assets=[{'asset_type': route['source_kind'], 'asset_id': key}
                                                           for key in route['source_ids']],
@@ -553,6 +573,7 @@ def _copy_pin(root, output, pin):
 def successor(root, assessment, destination, method, *, output=None, confirmation=None):
     """Preview first. Never re-purpose an old candidate or migrate approvals."""
     root, project = P.load_project(root)
+    current_interview = P.interview_context(root, project)
     old = project.get('migration_route', {})
     with writer(root, old.get('method', 'accelerator')):
         need(not project.get('dma_continuation') and not project.get('dma_import'),
@@ -581,6 +602,8 @@ def successor(root, assessment, destination, method, *, output=None, confirmatio
                    'confirmed_wave': wave, 'prior_stage_tail': state.get('tail_sha256'),
                    'renew': ['destination', 'source_specification', 'design', 'candidate', 'reviews', 'external_writes'],
                    'authorizes_write': False}
+        if current_interview and current_interview['updates']:
+            preview['interview_revision'] = current_interview['revision']
         if output is None:
             return {**preview, 'preview_sha256': sha(preview)}
         need(type(confirmation) is dict and confirmation.get('preview_sha256') == sha(preview)
@@ -591,6 +614,11 @@ def successor(root, assessment, destination, method, *, output=None, confirmatio
         need(not output.exists() and output.parent == root.parent, 'migration.new_sibling_required')
         result = P.init(output, project['name'], 'migration', destination, migration_treatment=treatment,
                         context_policy=project.get('context_policy'), prepared_route=(new, records))
+        # The same report may change output. Retain confirmed goals, never
+        # account choices, approvals, display preferences or pending proposals.
+        retained = P.routing_helper('interview_decisions').handoff(project)
+        if retained and old and old['revision'] == new['revision']:
+            P.interview(output, dict(revision=P.interview(output)['revision'], items=retained['items']))
         # Reuse only immutable, verified inputs, never a prior stage journal or a write authorization.
         for record in project['sources'] if not old or old['revision'] == new['revision'] else []:
             src = record['path']
@@ -609,7 +637,8 @@ def successor(root, assessment, destination, method, *, output=None, confirmatio
             saved = {**saved, 'project_id': P.load_project(output)[1]['id']}
             P.write_json(output / 'contracts/migration-workbook.json', saved)
             need(check_scope(output, P.load_project(output)[1]) == wave, 'migration.scope_changed')
-        need(P.stage_status(root).get('tail_sha256') == preview['prior_stage_tail'] and
+        need(P.interview(root).get('revision') == (current_interview or {}).get('revision') and
+             P.stage_status(root).get('tail_sha256') == preview['prior_stage_tail'] and
              check_scope(root, {**project, 'migration_route': new}) == wave, 'migration.changed_during_transfer')
         link = {**preview, 'successor': output.name, 'successor_id': P.load_project(output)[1]['id'],
                 'decision_ref': confirmation['decision_ref'],

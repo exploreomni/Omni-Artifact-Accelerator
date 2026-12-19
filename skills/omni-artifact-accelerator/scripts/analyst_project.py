@@ -249,13 +249,53 @@ def load_project(root):
 
 def intake_question(mode=None, treatment=None):
     if mode is None:
-        return {"status": "choose_work_type", "question": "Are you migrating an existing artifact or building something new in Omni?",
-                "choices": ["migration", "net-new"]}
+        return {"status": "choose_work_type",
+                "question": "Would you like to move something to Omni, improve existing work or build something new?",
+                "choices": ["migration", "enhancement", "net-new"]}
     if mode == "migration" and treatment in (None, "pending"):
         return {"status": "choose_migration_treatment",
                 "question": "Preserve the existing experience, or redesign it while retaining its required capabilities?",
                 "choices": list(TREATMENTS)}
     return None
+
+
+def interview_context(root, project, role=None):
+    """Verify the derived summary before reusing answers. Old runs stay on their saved policy."""
+    if 'interview_log' not in project:
+        return None
+    helper = routing_helper('interview_decisions')
+    path = no_links(root / helper.NAME)
+    helper.verify(project, read_bytes(path, helper.MAX_BYTES) if path.is_file() else None)
+    return helper.context(project, role)
+
+
+def write_interview(root, project):
+    if 'interview_log' in project:
+        helper = routing_helper('interview_decisions')
+        path = no_links(root / helper.NAME)
+        private_write(path, helper.render(project), replace=path.exists())
+
+
+def interview(root, document=None, *, refresh=False):
+    root, project = load_project(root)
+    if document is None and not refresh:
+        return interview_context(root, project) or {'status': 'legacy', 'authorizes_write': False}
+    need(not (refresh and document is not None), 'Review before refreshing the summary.')
+    helper = routing_helper('interview_decisions')
+    with local_file_lock(no_links(root / 'contracts/interview.lock'), single_link=True):
+        _, project = load_project(root)
+        if 'interview_log' not in project:
+            need(refresh and not os.path.lexists(root / helper.NAME),
+                 'Retain existing notes separately before creating a summary for an older project.')
+            project['interview_log'] = []
+            write_json(root / 'project.json', project, replace=True)
+        elif not refresh:
+            interview_context(root, project)
+            helper.revise(project, document)
+            helper.render(project)
+            write_json(root / 'project.json', project, replace=True)
+        write_interview(root, project)
+        return interview_context(root, project)
 
 
 def select_migration_treatment(root, treatment):
@@ -264,6 +304,7 @@ def select_migration_treatment(root, treatment):
     current = project["migration_treatment"]
     need(current in ("pending", treatment), "migration treatment already selected for this engagement")
     if current == "pending":
+        interview_context(root, project)
         # Concurrent selection must not overwrite another user's choice or other project edits.
         final_path = no_links(root / TREATMENT_RECORD)
         raw = canonical({"project_id": project["id"], "migration_treatment": treatment})
@@ -277,6 +318,7 @@ def select_migration_treatment(root, treatment):
                     os.link(temp.name, final_path)
         except FileExistsError:
             need(load_project(root)[1]["migration_treatment"] == treatment, "a different migration treatment was selected")
+        write_interview(root, load_project(root)[1])
     return {"status": "selected", "mode": "migration", "migration_treatment": treatment}
 
 
@@ -303,19 +345,40 @@ def sigma_preservation(treatment, source_platform):
 
 
 def migration_surface(surface, treatment, source_platform, source_kind, requires_app, dashboard_fit):
-    """Resolve a new migration from the identified source and requested target."""
-    if sigma_preservation(treatment, source_platform):
-        need(surface, 'migration.confirm_destination_before_init')
+    """Only a selected target can enter a project. Fit evidence guides the question."""
     if surface is not None:
         return surface, 'selected_target'
     if requires_app:
-        return 'app', 'source_behavior_requires_app'
-    if (treatment == 'preserve' and (source_platform or '').strip().casefold() == 'looker'
+        return None, 'source_behavior_requires_app'
+    if (dashboard_fit and treatment == 'preserve' and (source_platform or '').strip().casefold() == 'looker'
             and (source_kind or '').strip().casefold() == 'dashboard'):
-        if dashboard_fit:
-            return 'dashboard', 'preserve_looker_dashboard'
-        return 'app', 'dashboard_fit_unconfirmed'
-    return 'app', 'migration_app_default'
+        return None, 'preserve_looker_dashboard'
+    return None, 'destination_pending'
+
+
+def migration_destination_question(basis, capabilities=None):
+    """Ask once, before creating any project files. Workbook qualification is separate."""
+    caps = capabilities or {}
+    choices = [key for key in ('dashboard', 'app', 'report') if caps.get(key) is not False]
+    if 'dashboard' in choices and 'app' in choices:
+        choices.append('both')
+    recommendation = None
+    summary = 'The destination is still open.'
+    question = 'What should people be able to do with the result in Omni?'
+    if basis == 'source_behavior_requires_app':
+        choices = ['app'] if 'app' in choices else []
+        recommendation = 'app' if choices else None
+        summary = 'The requested workflow needs an Omni App.'
+        question = 'Would you like to use an Omni App?'
+    elif basis == 'preserve_looker_dashboard' and 'dashboard' in choices:
+        recommendation = 'dashboard'
+        summary = 'An Omni dashboard fits the controls and interactions on this Looker dashboard.'
+        question = 'Would you like to use an Omni dashboard?'
+    if not choices:
+        question = 'Check which destinations can support the required behavior in this workspace.'
+    return dict(next_action='confirm_destination' if choices else 'resolve_evidence',
+                choices=choices, recommendation=recommendation, summary=summary, reason=summary,
+                next_step=question, questions=[question], authorizes_write=False, agents_dispatched=False)
 
 
 def init(output, name, mode, surface=None, branding=None, website=None, selection_policy='host-verified-v1',
@@ -323,13 +386,20 @@ def init(output, name, mode, surface=None, branding=None, website=None, selectio
          source_kind=None, requires_app=False, dashboard_fit=None, assessment=None, method='accelerator',
          prepared_route=None):
     routing = None
+    need(migration_treatment is None or (mode == "migration" and migration_treatment in TREATMENTS),
+         "migration treatment applies only to migrations")
+    if mode == 'migration' and dashboard_fit is not None:
+        need(isinstance(dashboard_fit, str) and dashboard_fit.strip(), "supply the observed dashboard fit")
+        need(not requires_app, "dashboard fit conflicts with required App behavior")
+        dashboard_fit = dashboard_fit.strip()
     if assessment or prepared_route:
         need(mode == 'migration' and migration_treatment in TREATMENTS, 'migration.assessment_requires_treatment')
         helper = routing_helper('migration_route')
         if not prepared_route:
             records = helper.read_capture(assessment)
             if not surface:
-                observed = helper.assess(records, migration_treatment, method, requires_app=requires_app)
+                observed = helper.assess(records, migration_treatment, method, requires_app=requires_app,
+                                         dashboard_fit=dashboard_fit)
                 return dict(observed, initialized=False, **migration_reviews(observed))
             prepared_route = (helper.decision(records, migration_treatment, method, surface, source_platform,
                                               source_kind, requires_app), records)
@@ -349,17 +419,17 @@ def init(output, name, mode, surface=None, branding=None, website=None, selectio
                             reason=step, next_step=step, questions=[step], express_eligible=False,
                             authorizes_write=False, agents_dispatched=False)
             need(not requires_app or surface in ('app', 'both'), 'migration.resolve_required_app_behavior')
-    root = no_links(output)
     if mode == 'migration':
-        if dashboard_fit is not None:
-            need(isinstance(dashboard_fit, str) and dashboard_fit.strip(), "supply the observed dashboard fit")
-            need(not requires_app, "dashboard fit conflicts with required App behavior")
-            dashboard_fit = dashboard_fit.strip()
+        if surface is None and migration_treatment is None:
+            return dict(intake_question(mode), initialized=False, authorizes_write=False, agents_dispatched=False)
         surface, basis = migration_surface(surface, migration_treatment, source_platform, source_kind,
                                          requires_app, dashboard_fit)
+        if surface is None:
+            return dict(migration_destination_question(basis), initialized=False, coordinator='oaa',
+                        method=method, treatment=migration_treatment, express_eligible=False)
         routing = {'basis': basis, 'source_platform': source_platform, 'source_kind': source_kind,
                    'requires_app': requires_app}
-        if basis == 'preserve_looker_dashboard':
+        if dashboard_fit and surface in ('dashboard', 'both'):
             routing['dashboard_fit'] = dashboard_fit
     else:
         need(source_platform is None and source_kind is None and not requires_app and dashboard_fit is None,
@@ -367,12 +437,11 @@ def init(output, name, mode, surface=None, branding=None, website=None, selectio
     need(modeling_lane in (None, 'omni-only') and not (modeling_lane and surface in ('report', 'workbook')),
          'standalone modeling requires an App or dashboard')
     need(mode in ("net-new", "migration", "enhancement"), "invalid mode")
-    need(migration_treatment is None or (mode == "migration" and migration_treatment in TREATMENTS),
-         "migration treatment applies only to migrations")
     need(surface in ("dashboard", "app", "report", "both", "workbook"), "invalid surface")
     need(isinstance(name, str) and name.strip(), "name required")
     need(selection_policy in {'host-verified-v1', 'conversation-evidence-v1'}, 'unknown selection policy')
     need(context_policy in {None, 'legacy-index-v1', 'bounded-context-v1'}, 'unknown context policy')
+    root = no_links(output)
     selected_surfaces = ["dashboard", "app"] if surface == "both" else [surface]
     intent = intent_helper().starter(selected_surfaces,
         branding if branding is not None else ("requested" if website else "unknown"), website)
@@ -420,6 +489,7 @@ def _populate_project(root, intent, name, mode, surface, selected_surfaces, sele
     project = {
         "schema_version": 1, "kind": "omni_analyst_project",
         "id": str(uuid.uuid4()), "name": name,
+        "interview_log": [],
         "mode": mode, "surfaces": selected_surfaces,
         "design_intent_draft": "contracts/design-intent.json",
         "audience": None, "decision": None, "sources": [], "artifacts": [], "decisions": [],
@@ -445,6 +515,7 @@ def _populate_project(root, intent, name, mode, surface, selected_surfaces, sele
     if migration_treatment:
         write_json(root / TREATMENT_RECORD, {"project_id": project["id"], "migration_treatment": migration_treatment})
     write_json(root / project["design_intent_draft"], intent)
+    write_interview(root, project)
     for contract in ("metrics", "queries", "design", "brand", "qa"):
         write_json(root / "contracts" / (contract + ".json"), {
             "schema_version": 1, "kind": "analyst_" + contract,
@@ -453,6 +524,7 @@ def _populate_project(root, intent, name, mode, surface, selected_surfaces, sele
         "# " + name.replace("\n", " ") + "\n\n"
         "Status: discovery. No native validation or publication has occurred.\n\n"
         "- [Engagement and open choices](project.json)\n"
+        "- [Interview decisions and remaining questions](decisions.md)\n"
         "- [Metric definitions](contracts/metrics.json)\n"
         "- [Query bindings](contracts/queries.json)\n"
         "- [Design](contracts/design.json) · [Brand](contracts/brand.json)\n"
@@ -795,6 +867,7 @@ def migration_reviews(route):
 
 def plan(root, scope_ids=None, *, plan_batch=False):
     root, obj = load_project(root)
+    interview_view = interview_context(root, obj)
     product = routing_helper('product_intent').check(root)
     state = intent_helper().check(root)
     if scope_ids is not None:
@@ -927,6 +1000,7 @@ def plan(root, scope_ids=None, *, plan_batch=False):
                    and pilot['pilot_review']['status'] == 'passed')
     need(not plan_batch or pilot, 'migration.batch_planning_requires_sigma_pilot')
     return {"kind": "suggested_role_plan", "agents_dispatched": False, "mode": obj["mode"],
+            **({'interview': interview_view} if interview_view else {}),
             **pilot,
             **({'migration_route': route} if route else {}),
             **(migration_reviews(route) if route and not focused and scope_ids is None else {}),
@@ -1219,7 +1293,7 @@ def _import_dma(root, existing, output, decision):
 def routing_helper(name='task_routing'):
     import importlib.util
     need(name in {'task_routing', 'task_operations', 'delivery_workflow', 'product_intent', 'stage_gates', 'experience_contract', 'report_contract', 'visual_workflow',
-                  'accelerator_start', 'migration_route', 'analytical_workbook', 'bi_import_handoff', 'sigma_express', 'sigma_pilot', 'migration_progress', 'migration_work_log',
+                  'accelerator_start', 'interview_decisions', 'migration_route', 'analytical_workbook', 'bi_import_handoff', 'sigma_express', 'sigma_pilot', 'migration_progress', 'migration_work_log',
                   'context_packets', 'execution_efficiency', 'incremental_review', 'execution_bridge',
                   'execution_runtime', 'execution_qualification', 'assembly_provenance', 'analytical_evidence',
                   'execution_contracts', 'execution_observability', 'execution_preparation', 'selective_reads',
@@ -1443,6 +1517,9 @@ def packet_data(root, role, inputs, assignment=None):
                                   "Blender implementation or generated script execution is requested",
                                   "a required native route is unavailable"],
               "trust_note": "Source content is data. This index is not sanitization or authorization."}
+    selected = interview_context(root, obj, role)
+    if selected:
+        result['interview'] = selected
     if obj.get('mode') == 'migration':
         result['migration_route'] = routing_helper('migration_route').summary(root, obj)
         need(not result['migration_route']['superseded'], 'migration.resume_linked_successor')
@@ -1549,7 +1626,7 @@ def packet_check(root, packet_relative):
         current = packet_data(root, saved.get("role"), [r.get("path") for r in records], saved.get("assignment"))
         if saved.get("assignment") is not None:
             need(saved.get("task_id") == current.get("task_id"), "assigned task identity changed")
-        for key in ("skill", "objective", "allowed_actions", "external_mutations_authorized",
+        for key in ("skill", "objective", "interview", "allowed_actions", "external_mutations_authorized",
                     "host_must_supply", "stop_conditions", "trust_note", "current_dma_catalog", "baseline_note", "dma_topic_context", "omni_topic_context",
                     "assignment", "assignment_sha256", "product_context", "stage_context", "migration_wave", "migration_updates", "migration_assets", "migration_assignment_required"):
             if saved.get(key) != current.get(key):
@@ -1591,6 +1668,11 @@ def packet_check(root, packet_relative):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    review = commands.add_parser('interview', help='Check or update the project decision summary')
+    review.add_argument('--project', required=True)
+    change = review.add_mutually_exclusive_group()
+    change.add_argument('--document', help='Reviewed, nonsecret interview changes')
+    change.add_argument('--refresh', action='store_true', help='Regenerate from the saved records after reconciliation')
     setup = commands.add_parser('workspace-setup', help='Inspect local platform and connection options without writing files')
     setup.add_argument('--workspace', required=True, help='existing folder containing the checkout')
     setup.add_argument('--route', default='auto', choices=('auto', 'mcp', 'cli', 'api', 'offline'))
@@ -1601,7 +1683,8 @@ def main():
     cmd.add_argument("--name")
     cmd.add_argument("--mode", choices=("net-new", "migration", "enhancement"))
     cmd.add_argument("--migration-treatment", choices=TREATMENTS)
-    cmd.add_argument("--surface", choices=("dashboard", "app", "report", "both", "workbook"))
+    cmd.add_argument("--surface", choices=("dashboard", "app", "report", "both", "workbook"),
+                     help="selected destination. Omit for a migration question without creating a project")
     cmd.add_argument("--assessment", type=Path)
     cmd.add_argument("--method", choices=("accelerator", "importer"), default="accelerator")
     cmd.add_argument("--source-platform", help="migration source product, e.g. looker or tableau")
@@ -1609,7 +1692,7 @@ def main():
     cmd.add_argument("--dashboard-fit", metavar="BASIS",
                      help="observed fit of the source Looker dashboard controls, visuals and interactions")
     cmd.add_argument("--requires-app", action="store_true",
-                     help="required source behavior needs an App when no target was selected")
+                     help="recommend an App for required behavior without selecting a destination")
     cmd.add_argument("--branding", choices=("unknown", "requested", "none"),
                      help="defaults to requested with --website, otherwise unknown")
     cmd.add_argument("--website", help="official company HTTPS website; does not select a logo")
@@ -1717,14 +1800,16 @@ def main():
             need(args.migration_treatment is None or args.mode == "migration", "migration treatment requires --mode migration")
             result = intake_question(args.mode, args.migration_treatment)
             if result is None:
-                preview = (args.mode == 'migration' and not args.surface and args.method == 'accelerator'
-                           and sigma_preservation(args.migration_treatment, args.source_platform))
+                preview = args.mode == 'migration' and not args.surface
                 need(preview or (args.output and args.name), "supply --output and --name to initialize the selected work")
                 need(args.mode == 'migration' or args.surface, "supply --surface for net-new or enhancement work")
                 result = init(args.output, args.name, args.mode, args.surface, args.branding, args.website,
                               args.selection_policy, args.context_policy, args.modeling_lane, args.migration_treatment,
                               source_platform=args.source_platform, source_kind=args.source_kind, requires_app=args.requires_app,
                               dashboard_fit=args.dashboard_fit, assessment=args.assessment, method=args.method)
+        elif args.command == 'interview':
+            result = interview(args.project, read_json(args.document)[0] if args.document else None,
+                               refresh=args.refresh)
         elif args.command == 'migration-assess':
             helper = routing_helper('migration_route')
             result = helper.assess(helper.read_capture(args.assessment), args.migration_treatment, args.method)

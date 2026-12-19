@@ -107,7 +107,9 @@ class Journey(unittest.TestCase):
             def ask(data, **options):
                 return setup.migration_interview('Lightdash', data, (), (), 'auto', {}, guided=True, **options)[0]
             self.assertEqual(ask({})['step'], 'choose_report')
-            self.assertEqual(ask({}, intent='pre-migration-refactor')['source'], 'other')
+            cleanup = ask({}, intent='pre-migration-refactor')
+            self.assertEqual(cleanup['source'], 'lightdash')
+            self.assertNotIn('pilot', cleanup)
             accounts = {'selection':'batch'}
             for side, platform in [('source','lightdash'), ('omni','omni')]:
                 accounts[side] = dict(accounts=[dict(id=side, platform=platform, label='Sandbox',

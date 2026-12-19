@@ -1,6 +1,6 @@
 # Looker visual migration: operator workflow
 
-Use one captured Looker scope for a native Omni dashboard, an App, or both. A source-faithful Looker dashboard defaults to a native dashboard when the agent records how its controls, visuals, and interactions fit. Other Looker migrations default to an App. An explicit destination takes precedence; `both` needs separate target documents and separate candidate/readback evidence. This guide describes the local v0.10.0 implementation. Live numerical, interaction, access and business qualification remain engagement work.
+Use one captured Looker scope for a native Omni dashboard, an App, or both. Keep the user's selected destination on resume. For a new migration with no selection, recommend a dashboard when the source controls, visuals and interactions fit. If the fit is unclear, ask about the required behavior. Confirm the [destination](work-intent.md#choose-the-migration-target) before initializing. A choice of `both` needs separate target documents and separate candidate/readback evidence. This guide describes the local v0.10.0 implementation. Live numerical, interaction, access and business qualification remain engagement work.
 
 ## Intake and source boundary
 

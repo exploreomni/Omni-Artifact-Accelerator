@@ -30,7 +30,7 @@ class WorkIntentTests(unittest.TestCase):
 
     def test_questions_precede_initialization(self):
         fields = ("--output", self.root, "--name", "Service", "--surface", "app")
-        self.assertEqual(self.cli("init", *fields)["choices"], ["migration", "net-new"])
+        self.assertEqual(self.cli("init", *fields)["choices"], ["migration", "enhancement", "net-new"])
         self.assertEqual(self.cli("init", *fields, "--mode", "migration")["choices"], ["preserve", "redesign"])
         self.assertFalse(self.root.exists())
         self.cli("init", *fields, "--mode", "migration", "--migration-treatment", "preserve")
@@ -40,40 +40,41 @@ class WorkIntentTests(unittest.TestCase):
         self.assertEqual(result["joint_assessment"]["observations"]["model_fit"], "unassessed")
         self.assertEqual(result["migration_treatment"], "preserve")
 
-    def test_default_migration_targets_at_cli_and_on_resume(self):
+    def test_missing_destination_never_creates_an_engagement(self):
         cases = [
             ('Looker', 'Dashboard', 'preserve', ('--dashboard-fit', 'Captured date control and drill'), 'dashboard'),
-            ('Looker', 'Dashboard', 'preserve', (), 'app'),
+            ('Looker', 'Dashboard', 'preserve', (), None),
             ('looker', 'dashboard', 'preserve', ('--requires-app',), 'app'),
-            ('looker', 'dashboard', 'redesign', (), 'app'),
-            ('looker', 'look', 'preserve', (), 'app'),
-            ('Looker Studio', 'dashboard', 'preserve', (), 'app'),
-            ('domo', 'dashboard', 'preserve', (), 'app'),
-            ('domo', 'pro-code-app', 'preserve', (), 'app'),
-            ('tableau', 'workbook', 'preserve', (), 'app'),
-            ('powerbi', 'report', 'redesign', (), 'app'),
-            ('looker', 'dashboard', 'redesign', ('--dashboard-fit', 'Existing controls fit'), 'app'),
-            (None, None, 'preserve', (), 'app'),
+            ('looker', 'dashboard', 'redesign', (), None),
+            ('looker', 'look', 'preserve', (), None),
+            ('Looker Studio', 'dashboard', 'preserve', (), None),
+            ('domo', 'dashboard', 'preserve', (), None),
+            ('domo', 'pro-code-app', 'preserve', (), None),
+            ('tableau', 'workbook', 'preserve', (), None),
+            ('powerbi', 'report', 'redesign', (), None),
+            ('lightdash', 'dashboard', 'preserve', (), None),
+            ('sigma', 'workbook', 'redesign', (), None),
+            ('looker', 'dashboard', 'redesign', ('--dashboard-fit', 'Existing controls fit'), None),
+            (None, None, 'preserve', (), None),
         ]
         # A source dashboard, even with dashboard-compatible interactions, cannot opt another tool into Looker routing.
         for platform in ('tableau', 'powerbi', 'domo', 'hex', 'qlik', 'thoughtspot', 'metabase',
                          'microstrategy', 'cognos', 'businessobjects', 'ssrs', 'powerbi_paginated', 'crystal',
                          'webfocus', 'periscope', 'looker_studio'):
-            cases.append((platform, 'dashboard', 'preserve', ('--dashboard-fit', 'Controls fit'), 'app'))
+            cases.append((platform, 'dashboard', 'preserve', ('--dashboard-fit', 'Controls fit'), None))
         for i, (vendor, kind, treatment, extra, expected) in enumerate(cases):
             with self.subTest(vendor=vendor, kind=kind, treatment=treatment, extra=extra):
                 root = self.root.parent / str(i)
                 args = ['--source-platform', vendor, '--source-kind', kind] if vendor else []
                 result = self.cli('init', '--output', root, '--name', 'Looker dashboard in project title',
                                   '--mode', 'migration', '--migration-treatment', treatment, *args, *extra)
-                self.assertEqual(result['surfaces'], [expected])
-                plan = self.cli('plan', '--project', root)
-                self.assertEqual(plan['surfaces'], [expected])
-                self.assertEqual(plan['surface_routing'], result['surface_routing'])
-                self.assertEqual(plan['migration_treatment'], treatment)
-                if expected == 'dashboard':
-                    self.assertEqual(plan['surface_routing']['dashboard_fit'], extra[1])
-                self.assertEqual('app_release_policy' in P.load_project(root)[1], expected == 'app')
+                self.assertEqual(result['next_action'], 'confirm_destination')
+                self.assertEqual(result['recommendation'], expected)
+                self.assertTrue(result['next_step'].endswith('?'))
+                self.assertNotIn('workbook', result['choices'])
+                self.assertFalse(result['initialized'] or result['agents_dispatched'] or result['authorizes_write'])
+                self.assertNotIn('surfaces', result)
+                self.assertFalse(root.exists())
         sigma = self.cli('init', '--mode', 'migration', '--migration-treatment', 'preserve',
                          '--source-platform', 'sigma', '--source-kind', 'dashboard',
                          '--dashboard-fit', 'Controls fit', '--name', 'Sigma page', '--output', self.root)
@@ -81,7 +82,41 @@ class WorkIntentTests(unittest.TestCase):
         self.assertEqual(sigma['next_action'], 'resolve_evidence')
         self.assertFalse(self.root.exists())
 
-    def test_selected_targets_override_source_defaults(self):
+    def test_direct_init_and_cli_can_ask_before_an_output_folder_exists(self):
+        pending = P.init(self.root, 'Unknown', 'migration')
+        self.assertEqual(pending['status'], 'choose_migration_treatment')
+        self.assertFalse(pending['initialized'])
+        for vendor in (None, 'powerbi', 'tableau', 'lightdash'):
+            with self.subTest(vendor=vendor):
+                direct = P.init(self.root, 'Unknown', 'migration', migration_treatment='preserve',
+                                source_platform=vendor)
+                args = ('--source-platform', vendor) if vendor else ()
+                question = self.cli('init', '--mode', 'migration', '--migration-treatment', 'preserve', *args)
+                self.assertEqual(direct, question)
+                self.assertFalse(question['initialized'])
+                self.assertIsNone(question['recommendation'])
+                self.assertEqual(set(question['choices']), {'dashboard', 'app', 'report', 'both'})
+        self.assertFalse(self.root.exists())
+
+    def test_recommended_dashboard_needs_a_decision_and_reopens_with_the_selected_target(self):
+        args = ('init', '--mode', 'migration', '--migration-treatment', 'preserve', '--source-platform', 'looker',
+                '--source-kind', 'dashboard', '--dashboard-fit', 'Captured date control and drill')
+        self.assertEqual(self.cli(*args)['recommendation'], 'dashboard')
+        for target in ('app', 'dashboard'):
+            root = self.root.parent / target
+            saved = self.cli(*args, '--surface', target, '--output', root, '--name', 'Selected target')
+            self.assertEqual(saved['surface_routing']['basis'], 'selected_target')
+            before = (root / 'project.json').read_bytes()
+            plan = self.cli('plan', '--project', root)
+            self.assertEqual(plan['surfaces'], [target])
+            self.assertEqual(plan['surface_routing'], saved['surface_routing'])
+            self.assertIsNone(plan['intake_question'])
+            self.assertEqual((root / 'project.json').read_bytes(), before)
+            if target == 'dashboard':
+                self.assertEqual(plan['surface_routing']['dashboard_fit'], args[-1])
+            self.assertEqual('app_release_policy' in P.load_project(root)[1], target == 'app')
+
+    def test_selected_targets_override_recommendations(self):
         for i, (vendor, target, surfaces) in enumerate([
             ('looker', 'app', ['app']), ('tableau', 'dashboard', ['dashboard']),
             ('looker', 'both', ['dashboard', 'app']), ('powerbi', 'report', ['report']),
@@ -93,7 +128,7 @@ class WorkIntentTests(unittest.TestCase):
                 self.assertEqual(result['surfaces'], surfaces)
                 self.assertEqual(result['surface_routing']['basis'], 'selected_target')
 
-    def test_defaults_only_apply_to_migrations(self):
+    def test_missing_surface_still_blocks_creation_for_other_work(self):
         for mode in ('net-new', 'enhancement'):
             error = self.cli('init', '--output', self.root, '--name', 'Existing Topic',
                              '--mode', mode, expect_ok=False)

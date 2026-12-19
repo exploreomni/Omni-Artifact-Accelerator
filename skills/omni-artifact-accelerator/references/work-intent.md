@@ -1,6 +1,6 @@
 # Choose the artifact workflow
 
-After [Start Omni](start-omni.md) routes a new artifact request here, resolve only missing intent by asking **“Are you migrating an existing artifact or building something new in Omni?”** Offer **Migrate an existing App, dashboard or report** and **Build a new artifact**. An explicit opening request counts as the answer. If a user names an existing Omni artifact to fix, continue its focused enhancement. On resume read the saved mode, treatment and stage.
+After [Start Omni](start-omni.md) routes a new artifact request here, resolve only missing intent by asking **“Would you like to move something to Omni, improve existing work or build something new?”** Use the joint assessment for a refactor. Keep a focused artifact fix with its current owner. An explicit opening request counts as the answer. If a user names an existing Omni artifact to fix, continue its focused enhancement. On resume read the saved mode, treatment and stage.
 
 For one report, first reuse or ask for its name or link. Then, only if the migration treatment remains unclear, ask **“Should we preserve the existing experience, or redesign it while retaining its required capabilities?”** A request to reproduce the source selects preservation. If “make it better” leaves scope unclear, show the two choices before committing to either. Record the actual answer in the private brief. A source system or a DMA Topic identifies data, not the user's intended artifact. A new App on an existing Topic is net-new development unless the user identifies an artifact to migrate.
 
@@ -27,19 +27,18 @@ Use `execution_lifecycle` with operation `migration_workbook`, or `analyst_proje
 
 ### Choose the migration target
 
-For **a new 1:1 Sigma migration**, follow [migration routing](migration-routing.md) first. Explain the proposed result in everyday language and confirm where to build it. A single editable analysis can fit an Omni workbook. A page with several charts, tabs or shared filters can fit a dashboard. If people need to change input values or follow a custom workflow, explain why an App may be necessary. Asking to edit the analysis and asking to edit its underlying data mean different things. Resolve uncertainty before recommending a destination.
+Keep a viable destination the user already requested or confirmed in a handoff. On resume, read the saved surfaces and continue with that decision. A source dashboard identifies what to migrate. It leaves the destination open.
 
-Keep the user's viable explicit selection. Supply the assessment and confirmed `--surface` together. With no assessment or destination, `init --mode migration --migration-treatment preserve --source-platform sigma` returns the next step without creating a project. An explicit manually scoped dashboard or App can still start standard review. Only a verified assessment can qualify a workbook or the single-query shortcut. Resume a saved project with its original decision.
+If the destination is missing, ask **“What should people be able to do with the result in Omni?”** Use known needs and observed behavior to recommend a fit. Explain one meaningful tradeoff and ask whether to use the recommendation. Wait for the answer before creating a project. If an explicit choice cannot preserve a required behavior, explain the gap and ask before changing it.
 
-For **other migrations**, use a destination the user requested or selected in a handoff. On resume, read the saved surfaces. For a new migration without a selected destination, the host supplies the identified source product and artifact kind to `init`. Check the captured filters, cross-tile actions, custom visual behavior and navigation. When those fit a native Looker-to-Omni dashboard, supply the observed basis using `--dashboard-fit`. An unknown Looker fit keeps the App default. The agent can make this assessment from existing evidence. The helper returns the selected surface and the reason in `surface_routing`.
-
-| Source and intent | Default Omni target |
+| Source and intent | How to recommend a destination |
 | --- | --- |
-| Preserve a Looker dashboard one-for-one, including a supported mix of ordinary charts and custom visualizations | Dashboard. Pass `--source-platform looker --source-kind dashboard --dashboard-fit "Date and region controls filter the bars and the native drill opens detail"` with the preserve treatment, using a short source-based explanation. Map built-ins to native charts and source plugins to reviewed custom visualizations. |
-| The source requires App behavior, such as a multi-step workflow that dashboard controls cannot reproduce | App. Pass `--requires-app` and retain the actual capability gap in the brief. |
-| Redesign a Looker dashboard, migrate a standalone Look or Looker Studio report, or migrate another platform such as Tableau, Domo or Power BI | App. Preserve source obligations and apply the selected treatment on that surface. |
+| Compare shared numbers using charts, tabs or filters | Consider a dashboard. Check filters, cross-tile actions, visual behavior and navigation. For a preserved Looker dashboard, pass `--source-platform looker --source-kind dashboard --dashboard-fit "Date and region controls filter the bars and the native drill opens detail"` only when those observations apply. Map built-ins to native charts and source plugins to reviewed custom visualizations. |
+| Complete a multi-step workflow or edit stored values | Explain why an App may be necessary. Pass `--requires-app` for a known requirement and retain the specific gap in the brief. A custom visual on an App needs its own component and behavior checks. |
+| Distribute a fixed, paginated layout | Consider a report. Check the required page and export behavior. |
+| Edit one compatible analysis | For a new 1:1 Sigma migration, follow [migration routing](migration-routing.md). A verified assessment can qualify an editable Omni workbook or a shorter single-query review. Distinguish editing the analysis from changing the source data. |
 
-If the source is still unidentified, the default is App. Use the user's request or retained evidence for the platform and kind. A dashboard named as the **source** only identifies what to migrate. Supply `--surface` when a **destination** was selected, including an explicit dashboard, App, both, or report. When that destination cannot reproduce required behavior, explain the specific gap before changing the scope. A preserved custom visual on an App needs its own component and behavioral checks. Native dashboards use the placement-level renderer check.
+Without a selected destination, `init` returns a question, recommendation or evidence request and creates no project. An unknown Looker fit or an unidentified source leaves the choice open. Use `--surface` only for a selected dashboard, App, both, report or qualified workbook. Supply the assessment alongside the decision when available. An explicit manually scoped dashboard or App can start standard review.
 
 ### Start or resume
 
@@ -49,13 +48,15 @@ From the selected checkout, use the existing standard-library helper. With missi
 OAA_PROJECT=skills/omni-artifact-accelerator/scripts/analyst_project.py
 python3 -I -S -B "$OAA_PROJECT" init
 python3 -I -S -B "$OAA_PROJECT" init --mode migration
+python3 -I -S -B "$OAA_PROJECT" init --mode migration --migration-treatment preserve
 ```
 
-After the answer, initialize once with a private sibling directory. For redesigned migrations use `--migration-treatment redesign`. For new development use `--mode net-new` and omit the treatment. Under the strict host policy use the qualified verifier. For ordinary chat explicitly configure the conversation-evidence selection policy shown below.
+After the answer, initialize once with a private sibling directory. The example assumes the user chose a dashboard. For redesigned migrations use `--migration-treatment redesign`. For new development use `--mode net-new` and omit the treatment. Under the strict host policy use the qualified verifier. For ordinary chat explicitly configure the conversation-evidence selection policy shown below.
 
 ```sh
 python3 -I -S -B "$OAA_PROJECT" init --output "$OAA_RUN" --name 'Service reporting' \
-  --mode migration --migration-treatment preserve --source-platform tableau --source-kind workbook --selection-policy conversation-evidence-v1
+  --mode migration --migration-treatment preserve --source-platform tableau --source-kind workbook \
+  --surface dashboard --selection-policy conversation-evidence-v1
 ```
 
 A continuation initialized from a handoff may already have a migration project with a pending treatment. From that project, record the user’s answer with `migration-select --project "$OAA_RUN" --migration-treatment preserve` (or `redesign`). Connected hosts can submit the same answer through `execution_lifecycle/migration_select` with a request containing `migration_treatment`. A repeated identical selection is safe. Existing engagements without a treatment keep their recorded workflow. Reuse the selected DMA Topic and the host's [CLI or MCP connection](omni-cli-setup.md) on either route.

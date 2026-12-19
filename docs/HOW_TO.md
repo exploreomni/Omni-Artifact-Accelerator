@@ -192,13 +192,15 @@ Add the alias manifest as another `--input` only when selected for the task. Reg
 
 Begin with a bounded source scope: one report, Page, dashboard, workbook or analytical workflow. Preserve original files and IDs, independently list all selected objects and retain unsupported behavior. An image is useful appearance evidence; configuration, original results, observed state and permissions supply different evidence.
 
-Resume an existing migration by its saved project. For a new 1:1 Sigma analysis, follow [migration routing](../skills/omni-artifact-accelerator/references/migration-routing.md) before initialization. Verify whether an editable workbook or native dashboard can reproduce the selected behavior. Use the BI Importer only on explicit request. The following example uses the unassessed App fallback. For a one-to-one Looker dashboard, add `--source-platform looker --source-kind dashboard --dashboard-fit "Date and region controls filter the bars and the native drill opens detail"` with a short explanation of how its required behavior fits. Supply `--surface` for an explicitly selected destination. [Migration target selection](../skills/omni-artifact-accelerator/references/work-intent.md#choose-the-migration-target)
+Resume an existing migration by its saved project. For new work, follow [migration routing](../skills/omni-artifact-accelerator/references/migration-routing.md). Reuse an explicit destination or ask how people will use the result. For a one-to-one Looker dashboard, observed fit can support a dashboard recommendation. For a 1:1 Sigma analysis, check whether an editable workbook or native dashboard can reproduce the selected behavior. Use the BI Importer only on explicit request.
+
+If the destination is open, omit `--surface` to see the [next question](../skills/omni-artifact-accelerator/references/work-intent.md#choose-the-migration-target) without creating a project. The following example assumes the user already chose an Omni dashboard.
 
 ```sh
 OAA_MIGRATION_RUN="$HOME/omni-artifact-runs/migration-pilot"
 python skills/omni-artifact-accelerator/scripts/analyst_project.py init \
   --output "$OAA_MIGRATION_RUN" --name 'Migration pilot' \
-  --mode migration --migration-treatment preserve
+  --mode migration --migration-treatment preserve --surface dashboard
 ```
 
 Use the [parser coverage matrix](parser-coverage.md) to select the correct reader, then the source-specific guide:

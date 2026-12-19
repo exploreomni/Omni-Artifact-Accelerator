@@ -15,7 +15,7 @@ repair resumes its existing decisions and reopens affected stages.
 
 ```mermaid
 flowchart TD
-    U[Identify migration or net-new development] --> A{A. Data exists and user access verified?}
+    U[Identify migration, improvement or new development] --> A{A. Data exists and user access verified?}
     A -->|No or unknown| H[Resolve source or access gap; hold dependent work]
     H --> A
     A -->|Yes, for the recorded scope| B[B. Profile data, qualify queries and derive insights]

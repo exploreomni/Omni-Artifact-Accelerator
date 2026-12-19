@@ -101,6 +101,17 @@ class ContinuationTests(unittest.TestCase):
         self.packet['files'].append(dict(pin, purpose=purpose))
         self.save()
 
+    def test_dma_interview_survives_an_independent_continuation(self):
+        helper = c._analyst().routing_helper('interview_decisions')
+        self.snapshot['interview'] = helper.handoff(dict(engagement_id='engagement-1', interview_log=[
+            dict(id='goal', status='confirmed', value='Keep weekly totals', ref='turn-1')]))
+        self.packet = self.make_packet()
+        self.initiate()
+        view = c._analyst().interview(self.project)
+        self.assertEqual(view['coordinator'], 'dma')
+        self.assertIn('Keep weekly totals', (self.project / 'decisions.md').read_text())
+        self.assertFalse(view['authorizes_write'])
+
     def test_migration_owner_and_treatment_survive_scoped_context(self):
         route = dict(schema_version=1, method='accelerator', coordinator='dma', coordinator_id='run',
                      authorizes_target_write=False, treatment='preserve', source_platform='sigma',

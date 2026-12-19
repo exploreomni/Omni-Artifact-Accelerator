@@ -178,13 +178,15 @@ class SigmaDestination(unittest.TestCase):
         with self.assertRaises(ValueError):
             P.load_project(self.root)
 
-    def test_other_routes_are_unchanged(self):
+    def test_other_routes_preserve_importer_and_new_builds_and_ask_about_migrations(self):
         self.behavior.update(input_tables='unknown', unresolved_sql=True)
         records = R.read_capture(self.index())
         self.assertEqual(R.assess(records, method='importer')['next_action'], 'importer_preflight')
-        self.assertNotIn('summary', R.assess(records, treatment='redesign'))
+        redesign = R.assess(records, treatment='redesign')
+        self.assertEqual(redesign['next_action'], 'confirm_destination')
+        self.assertIsNone(redesign['recommendation'])
         for platform, treatment in (('sigma', 'redesign'), ('tableau', 'preserve')):
-            self.assertEqual(P.migration_surface(None, treatment, platform, 'workbook', False, None)[0], 'app')
+            self.assertIsNone(P.migration_surface(None, treatment, platform, 'workbook', False, None)[0])
         self.assertEqual(P.init(self.root, 'New', 'net-new', 'dashboard')['mode'], 'net-new')
         self.assertNotIn('migration_route', P.load_project(self.root)[1])
 
