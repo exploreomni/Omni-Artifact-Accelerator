@@ -28,6 +28,29 @@ class WorkIntentTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         return result.stderr
 
+    def test_host_guidance_keeps_unanswered_choices_open(self):
+        root = SCRIPT.parents[3]
+        for entry in (root / "AGENTS.md", root / "CLAUDE.md",
+                      root / ".cursor/rules/omni-artifact-entry.mdc", SCRIPT.parents[1] / "SKILL.md"):
+            with self.subTest(entry=entry.name):
+                guide = " ".join(entry.read_text(encoding="utf-8").casefold().split())
+                self.assertIn("ask how people will use the result", guide)
+                self.assertIn("confirm a recommendation before selecting any new destination", guide)
+                self.assertNotIn("choose the surface from the user", guide)
+                self.assertNotIn("preserve a named source", guide)
+
+    def test_named_source_does_not_choose_work_treatment_or_target(self):
+        args = ("init", "--output", self.root, "--name", "Friday backlog",
+                "--source-platform", "tableau", "--source-kind", "dashboard")
+        self.assertEqual(self.cli(*args)["status"], "choose_work_type")
+        move = (*args, "--mode", "migration")
+        self.assertEqual(self.cli(*move)["status"], "choose_migration_treatment")
+        for treatment in ("preserve", "redesign"):
+            pending = self.cli(*move, "--migration-treatment", treatment)
+            self.assertIsNone(pending["recommendation"])
+            self.assertFalse(pending["initialized"])
+        self.assertFalse(self.root.exists())
+
     def test_questions_precede_initialization(self):
         fields = ("--output", self.root, "--name", "Service", "--surface", "app")
         self.assertEqual(self.cli("init", *fields)["choices"], ["migration", "enhancement", "net-new"])

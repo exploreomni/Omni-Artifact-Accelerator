@@ -1,8 +1,10 @@
 # Choose the artifact workflow
 
-After [Start Omni](start-omni.md) routes a new artifact request here, resolve only missing intent by asking **“Would you like to move something to Omni, improve existing work or build something new?”** Use the joint assessment for a refactor. Keep a focused artifact fix with its current owner. An explicit opening request counts as the answer. If a user names an existing Omni artifact to fix, continue its focused enhancement. On resume read the saved mode, treatment and stage.
+Follow [Start Omni](start-omni.md) for the welcome and reuse the user's answers. A tool, report or Topic name alone gives context. Leave the work type open. If the person needs help deciding, ask **“What would you like to be easier for your team?”** Wait for their answer before suggesting a next step.
 
-For one report, first reuse or ask for its name or link. Then, only if the migration treatment remains unclear, ask **“Should we preserve the existing experience, or redesign it while retaining its required capabilities?”** A request to reproduce the source selects preservation. If “make it better” leaves scope unclear, show the two choices before committing to either. Record the actual answer in the private brief. A source system or a DMA Topic identifies data, not the user's intended artifact. A new App on an existing Topic is net-new development unless the user identifies an artifact to migrate.
+An explicit opening request counts as the answer. Use the joint assessment for a refactor. Keep a focused artifact fix with its current owner. If a user names an existing Omni artifact to fix, continue its focused enhancement. A new App explicitly requested on an existing Topic is net-new development unless the user identifies an artifact to migrate. On resume read the saved mode, treatment and stage.
+
+For a confirmed single-report migration, reuse known answers and ask one missing question at a time. Start with the report name or link, then identify the source tool. A request to reproduce the source selects preservation. If the approach is still open, ask **“What, if anything, would you like to change about the existing report?”** Clarify whether to preserve or redesign if the answer leaves that unclear. Record only the user's choice. Keep the destination open until the user chooses it.
 
 | Work | Stage E decision | Evidence for completion |
 | --- | --- | --- |
