@@ -1698,6 +1698,8 @@ def main():
     review = commands.add_parser('interview', help='Check or update the project decision summary')
     review.add_argument('--project', required=True)
     change = review.add_mutually_exclusive_group()
+    change.add_argument('--recap', metavar='PROJECT_ID', help='Verify the selected project and show a read-only recap')
+    change.add_argument('--update-stdin', action='store_true', help='Read a revision and corrected interview items')
     change.add_argument('--document', help='Reviewed, nonsecret interview changes')
     change.add_argument('--refresh', action='store_true', help='Regenerate from the saved records after reconciliation')
     setup = commands.add_parser('workspace-setup', help='Inspect local platform and connection options without writing files')
@@ -1838,8 +1840,12 @@ def main():
                               dashboard_fit=args.dashboard_fit, assessment=args.assessment, method=args.method,
                               from_interview=args.from_interview, interview_revision=args.interview_revision)
         elif args.command == 'interview':
-            result = interview(args.project, read_json(args.document)[0] if args.document else None,
-                               refresh=args.refresh)
+            draft = routing_helper('interview_draft') if args.recap is not None or args.update_stdin else None
+            document = draft.stdin_document() if args.update_stdin else (
+                read_json(args.document)[0] if args.document else None)
+            result = interview(args.project, document, refresh=args.refresh)
+            if args.recap is not None:
+                result = draft.project_recap(result, args.recap)
         elif args.command == 'migration-assess':
             helper = routing_helper('migration_route')
             result = helper.assess(helper.read_capture(args.assessment), args.migration_treatment, args.method)
