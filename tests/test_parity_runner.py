@@ -51,11 +51,13 @@ class RunnerTests(unittest.TestCase):
                 self.assertEqual(suites.count(('oaa', 'test_lightdash_capture', 11)), 1)
                 self.assertEqual(suites.count(('dma', 'test_lightdash_model', 22)), 1)
                 self.assertEqual(suites.count(('dma', 'test_lightdash_results', 6)), 1)
+                self.assertEqual(suites.count(('dma', 'test_lightdash_coverage', 10)), 1)
                 self.assertEqual(suites.count(('oaa', 'test_lightdash_content', 15)), 1)
                 self.assertEqual(suites.count(('oaa', 'test_lightdash_drift', 15)), 1)
                 self.assertEqual(suites.count((repo, 'test_migration_chat_review', 12)), 1)
                 self.assertEqual(suites.count(('oaa', 'lightdash_review_journey', 15)), 1)
                 self.assertEqual(suites.count(('oaa', 'lightdash_validation_journey', 16)), 1)
+                self.assertEqual(suites.count(('oaa', 'lightdash_desktop_journey', 20)), 1)
                 self.assertEqual(suites.count(('oaa', 'lightdash_journey', 8)), 1)
                 self.assertEqual(suites.count(('oaa', 'test_sigma_pilot', 10)), 1)
                 private = [count for package, name, count in suites

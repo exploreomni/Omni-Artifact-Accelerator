@@ -37,12 +37,14 @@ LOCAL = (
     ('oaa', 'test_lightdash_capture', 11),
     ('dma', 'test_lightdash_model', 22),
     ('dma', 'test_lightdash_results', 6),
+    ('dma', 'test_lightdash_coverage', 10),
     ('oaa', 'test_lightdash_content', 15),
     ('oaa', 'test_lightdash_drift', 15),
     ('oaa', 'test_migration_chat_review', 12),
     ('dma', 'test_migration_chat_review', 12),
     ('oaa', 'lightdash_review_journey', 15),
     ('oaa', 'lightdash_validation_journey', 16),
+    ('oaa', 'lightdash_desktop_journey', 20),
     ('oaa', 'lightdash_journey', 8),
     ('oaa', 'test_migration_environment', 9),
     ('dma', 'test_migration_environment', 9),
@@ -83,7 +85,8 @@ NATIVE = (
     ('dma', 'native_windows_delivery_smoke', 9),
 )
 JOURNEYS = ('looker_workbook_journey', 'priority_workbook_journey', 'connection_journey',
-            'lightdash_journey', 'lightdash_review_journey', 'lightdash_validation_journey')
+            'lightdash_journey', 'lightdash_review_journey', 'lightdash_validation_journey',
+            'lightdash_desktop_journey')
 
 
 def isolated_environment(work):
@@ -163,7 +166,8 @@ def entry(roots, env, work):
         # Check the pilot in the paired rehearsal, keeping ordinary startup independent.
         implementation = tuple(script.with_name(file).read_bytes() for file in
                                ('lightdash_migration.py', 'lightdash_evidence.py', 'migration_chat_review.py',
-                                'lightdash_review.py', 'lightdash_validation.py', 'lightdash_results.py'))
+                                'lightdash_review.py', 'lightdash_validation.py', 'lightdash_results.py',
+                                'lightdash_desktop.py', 'lightdash_coverage.py'))
         if lightdash is not None and lightdash != implementation:
             raise ValueError('different Lightdash handoff implementations')
         lightdash = implementation
