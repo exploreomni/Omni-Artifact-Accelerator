@@ -43,7 +43,7 @@ class RunnerTests(unittest.TestCase):
                 self.assertEqual(suites.count((repo, 'test_accelerator_workspace', 6)), 1)
                 self.assertEqual(suites.count((repo, 'test_accelerator_tour', 12)), 1)
                 self.assertEqual(suites.count((repo, 'test_accelerator_interview', 20)), 1)
-                self.assertEqual(suites.count((repo, 'test_interview_draft', 12)), 1)
+                self.assertEqual(suites.count((repo, 'test_interview_draft', 15)), 1)
                 self.assertEqual(suites.count((repo, 'test_interview_recovery', 9)), 1)
                 self.assertEqual(suites.count((repo, 'test_interview_decisions', 4)), 1)
                 self.assertEqual(suites.count((repo, 'test_api_setup', 20)), 1)
