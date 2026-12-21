@@ -88,7 +88,7 @@ class Parity(unittest.TestCase):
         self.cap=cap['capture']
         self.capfile=Path(cap['output'])
     def pin(self,path):
-        return {'path':str(path.relative_to(self.root)),'sha256':F.raw_sha(path.read_bytes())}
+        return {'path':path.relative_to(self.root).as_posix(),'sha256':F.raw_sha(path.read_bytes())}
     def file(self,name,obj):
         p=self.root/name
         p.write_bytes(F.encoded(obj))
@@ -130,6 +130,23 @@ class Parity(unittest.TestCase):
                 'target':target,'preflight':self.file('access.json',pre),'cases':{self.key:item},
                 'topic_defaults':self.file('defaults.json',{'target':target,'profile':A.PROFILE,'filter_contract':{'version':'fixture-v1','reference':'observed filtered fixture','supported':['boolean','string/EQUALS']},'filters':[
                     {'field':'catalog.ready','type':'boolean','op':'equals','value':True}]})}
+    def test_nested_evidence_pins_are_portable_and_remain_strict(self):
+        folder = self.root / 'nested folder'
+        folder.mkdir()
+        path = folder / 'example file.json'
+        pin = self.file('nested folder/example file.json', {'id':'example'})
+        self.assertEqual(pin['path'],'nested folder/example file.json')
+        self.assertEqual(A.pinned(self.root,pin),(path,path.read_bytes()))
+        for bad in (str(path), '/absolute', '../file', 'a/../file', 'a//file', r'a\file', 'C:/file'):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError,'private_relative_pin_required'):
+                A.pinned(self.root,dict(pin,path=bad))
+        with self.assertRaisesRegex(ValueError,'evidence_pin_changed'):
+            A.pinned(self.root,dict(pin,sha256='0'*64))
+        if sys.platform != 'win32':
+            (folder/'link').symlink_to(path)
+            with self.assertRaisesRegex(ValueError,'symlink_path_rejected'):
+                A.pinned(self.root,dict(pin,path='nested folder/link'))
+
     def test_runner_to_cli_cross_platform_comparison_and_scope_drift(self):
         manifest=self.mapping()
         spec_path=self.root/'compare-spec.json'
@@ -172,9 +189,12 @@ class Parity(unittest.TestCase):
         self.assertEqual(report['cases'][0]['arithmetic']['matched_rows'],3)
         self.assertEqual(report['evidence_mode'],'synthetic_fixture')
         self.assertFalse(report['native_acceptance'])
-        with self.assertRaises(ValueError):
+        original = {p.name:p.read_bytes() for p in out.iterdir()}
+        self.assertIn('execution-intent.json',original)
+        with self.assertRaisesRegex(A.F.CaptureError,'^evidence_already_exists$'):
             A.run_bound(self.root,manifest,self.key,self.host,out)
         self.assertEqual(len(self.host.calls),3)
+        self.assertEqual({p.name:p.read_bytes() for p in out.iterdir()},original)
         saved=(out/'observation.json').read_bytes()
         changed=json.loads(saved); changed['observations']['target']['runtime']['principal_ref']='other'
         item['observation']=self.file('run/observation.json',changed)

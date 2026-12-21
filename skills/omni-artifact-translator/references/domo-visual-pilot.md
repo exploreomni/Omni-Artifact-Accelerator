@@ -132,7 +132,7 @@ Independent QA compares:
 - Values, totals, NULL/empty cases and a dimensional slice against original source expectations under matched filters/timezone/principal/data time.
 - Default, filter/reset and drill scenarios; separate a same-picture state from a working interaction.
 - Labels, scale, sorting, conditional color meaning, responsive layout, customer theme and usability at agreed viewports.
-- Allowed and denied personas, PDP-to-Omni enforcement and possible derived-field leakage.
+- Allowed and denied personas, PDP-to-Omni enforcement and access restrictions on derived fields.
 - Actual query/render performance and any source schedules/exports/app operations selected in scope.
 
 Capture source and target files separately, with hashes and context. Record defects and accepted differences individually. Missing tenant access means `not_run`/`blocked` for affected native tests, never “migrated.” No automatic image-diff implementation is implied.

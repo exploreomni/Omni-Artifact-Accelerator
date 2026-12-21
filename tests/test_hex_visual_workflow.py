@@ -83,7 +83,7 @@ class HexVisualWorkflow(unittest.TestCase):
         (self.root / path).write_text(json.dumps(value))
 
     def refresh(self):
-        self.original = str(Path(self.result['output']).relative_to(self.root))
+        self.original = Path(self.result['output']).relative_to(self.root).as_posix()
         self.capture = self.result['capture']
         raw = (self.root / self.original).read_bytes()
         self.inventory = self.t.translate(raw, 'hex-capture')
@@ -121,7 +121,7 @@ class HexVisualWorkflow(unittest.TestCase):
         return {'schema_version': 1, 'kind': 'analyst_numeric_comparison_spec', 'case_id': self.case['case_id'],
                 'requirements': v.pin(self.root, 'contracts/visual.json'), 'candidate': v.pin(self.root, 'evidence/candidate.json'),
                 'source': {'file': v.pin(self.root, 'inputs/normalized.json'),
-                           'raw_file': v.pin(self.root, str(Path(self.original).parent / attachment['path'])),
+                           'raw_file': v.pin(self.root, (Path(self.original).parent / attachment['path']).as_posix()),
                            'format': 'hex-normalized', 'context': copy.deepcopy(self.context),
                            'complete': True, 'completeness_reference': 'fixture-three-sites'},
                 'target': {'file': v.pin(self.root, 'evidence/target.json'), 'format': 'json',
@@ -183,7 +183,7 @@ class HexVisualWorkflow(unittest.TestCase):
         other_request.update(source_origin='https://other-hex.synthetic.invalid', workspace_id='other-workspace')
         other = self.c.import_local(other_request, self.root / 'inputs/supplied', self.root / 'inputs/other-capture', allow_source_read=True)
         case = next(c for i in frozen['items'] for c in i['required_cases'] if c['case_id'] == self.case['case_id'])
-        case['source_capture'] = v.pin(self.root, str(Path(other['output']).relative_to(self.root)))
+        case['source_capture'] = v.pin(self.root, Path(other['output']).relative_to(self.root).as_posix())
         self.put('contracts/visual.json', frozen)
         with self.assertRaisesRegex(ValueError, 'hex_workspace_mismatch'):
             v.requirements(self.root, 'contracts/visual.json')

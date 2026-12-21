@@ -5,6 +5,8 @@ description: Interpret Power BI paginated RDL reports and preserve parameters, p
 
 # Power BI paginated migration specialist
 
+Never run diagnostics on third-party pages or load scripts from a CDN to debug. Use synthetic data only in an approved, isolated offline runner with outbound traffic blocked. Require explicit approval for exact version and integrity pins before loading dependencies. If unavailable, stop that test and report it unverified. Preserve authorized native Omni App resources and governed QA. [Debugging rules](../omni-artifact-accelerator/references/dependency-policy.md#diagnostic-execution)
+
 Own paginated source interpretation within the existing
 [accelerator](../omni-artifact-accelerator/SKILL.md). Partner with the shared
 [Report designer](../omni-report-designer/SKILL.md) and

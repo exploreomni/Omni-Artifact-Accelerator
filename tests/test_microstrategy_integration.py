@@ -32,7 +32,7 @@ def put(root, path, value):
 def setup_source(root, evidence=False, transform=None):
     request, out = f.prepare(root / 'inputs', transform)
     if evidence: _, out = f.add_results(root / 'inputs', request, out)
-    original = str(Path(out['output']).relative_to(root))
+    original = Path(out['output']).relative_to(root).as_posix()
     inventory = f.T.translate(Path(out['output']).read_bytes(), 'microstrategy-capture')
     inv_path = 'inputs/source-inventory.json'; put(root, inv_path, inventory)
     for path in (original, inv_path): ap.register(root, 'sources', path, path)
@@ -75,7 +75,7 @@ class MicrostrategyWorkflow(unittest.TestCase):
 
     def test_exact_normalization_is_replayed_in_shared_numeric_comparison(self):
         cap = self.out['capture']; pin = cap['attachments'][0]
-        raw_path = str((Path(self.out['output']).parent / pin['path']).relative_to(self.root))
+        raw_path = (Path(self.out['output']).parent / pin['path']).relative_to(self.root).as_posix()
         raw = (self.root / raw_path).read_bytes(); normalized = f.normalized_for(cap, raw)
         put(self.root, 'evidence/normalized.json', normalized)
         record = {'format': 'microstrategy-normalized', 'file': v.pin(self.root, 'evidence/normalized.json'),

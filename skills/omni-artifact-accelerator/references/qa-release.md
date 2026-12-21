@@ -1,5 +1,7 @@
 # Independent QA and delivery evidence
 
+For failed renders, apply [diagnostic execution](dependency-policy.md#diagnostic-execution). Keep governed native checks separate from synthetic offline tests. Verify the tested App retains its approved resources, settings, query bridge and interactions. Report missing observations without substituting a public page or claiming network silence without evidence.
+
 The QA analyst owns expected behavior before seeing implementation output when practical. Freeze source settings, watermark, timezone, populations and personas. A source report is a comparison baseline, not automatic metric authority. Approved business corrections need a separate expected result and difference explanation.
 
 | Lane | Meaningful cases | Evidence limit |

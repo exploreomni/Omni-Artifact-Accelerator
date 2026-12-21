@@ -1,5 +1,7 @@
 # Project execution boundaries
 
+Never run diagnostics on third-party pages or load scripts from a CDN to debug. Use synthetic data only in an approved, isolated offline runner with outbound traffic blocked. Require explicit approval for exact version and integrity pins before loading dependencies. If unavailable, stop that test and report it unverified. Preserve authorized native Omni App resources and governed QA. [Debugging rules](skills/omni-artifact-accelerator/references/dependency-policy.md#diagnostic-execution)
+
 For **Start Omni**, getting started, a guided tour, migration, refactoring, a new build or resuming accelerator work, first use the [shared guide](skills/omni-artifact-accelerator/references/start-omni.md). Coordinate once across both packages. Resolve explicit goals and saved projects before asking questions. Run the read-only setup check for real work. Route by the requested outcome, regardless of which checkout was opened. Keep the tour in chat. Leave unrelated work and repository maintenance alone.
 
 For “Show me around” or a sample, follow the interactive tour in Start Omni. Show one fictional step, wait for a choice, and keep the tour in chat. Leave the tour on request. Discard sample choices before real setup.
@@ -106,4 +108,4 @@ Follow the workspace instructions and the [dependency policy](skills/omni-artifa
 - Keep runtime, security, numerical, visual and native qualification distinct. Source checks and synthetic fixtures cannot certify isolation or visual quality.
 - Honor any CLI/API-only constraint. Never use a browser or headless renderer to bypass restrictions. Optional migration QA may use only the user-approved source and Omni tabs through a permitted host, read-only. No live app changes or push without corresponding authorization.
 
-Planning documents, customer assets, real query results and release archives belong outside this repository. Maintain useful product instructions and original fixtures inside it.
+Planning documents, private assets, real query results and release archives belong outside this repository. Maintain useful product instructions and original fixtures inside it.

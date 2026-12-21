@@ -125,6 +125,23 @@ class Authoring(unittest.TestCase):
             with self.subTest(origin=origin), self.assertRaises(ValueError):
                 a.target_check({**target, 'base_url': origin})
 
+    def test_existing_approved_app_resources_survive_an_html_only_repair(self):
+        # Inert text only. No navigation or script loading in this test.
+        target, before = fixture()
+        before['app']['settings']['safeDomains'] = ['assets.example.invalid']
+        html = ('<script src="https://assets.example.invalid/chart-1.2.3.js"></script>'
+                '<img src="https://assets.example.invalid/logo.png"><main>Before</main>')
+        before['app']['html'] = html
+        candidate = html.replace('Before', 'After')
+        (self.root / 'deliverables/app.html').write_text(candidate)
+        plan = a.prepare_app(target, before, copy.deepcopy(before), candidate,
+                             project=self.root, artifact='deliverables/app.html')
+        self.assertEqual(plan['request']['body'], {'html': candidate})
+        self.assertFalse(plan['settings_changes'] or plan['query_changes'] or plan['publication_authorized'])
+        after = copy.deepcopy(before)
+        after['app']['html'] = candidate
+        self.assertEqual(a.verify_app(plan, before, after)['status'], 'exact_draft_readback')
+
     def test_readback_preserves_queries_settings_and_detects_tampering(self):
         target, before = fixture()
         plan = self.prepare(target, before, copy.deepcopy(before))

@@ -270,7 +270,9 @@ def parse_looker(payload, raw, external_references=None):
             "filters": facet(element, ("listen", "result_maker", "query", "look")),
             "interactions": facet(element, ("listen", "result_maker", "query", "look")),
             "security": facet(element, ("can",), "declared"),
-            "content": facet(element, ("title", "title_text", "subtitle_text", "body_text", "body_text_as_html", "note_text", "note_text_as_html")),
+            "content": facet(element, ("title", "title_text", "subtitle_text", "body_text", "body_text_as_html",
+                                       "note_text", "note_text_as_html", "note_state", "note_display",
+                                       "note_hidden", "note_visible", "note")),
         })
     for collection, kind in (("dashboard_filters", "control"), ("dashboard_layouts", "layout")):
         if dashboard.get(collection) is None:

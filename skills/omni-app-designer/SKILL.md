@@ -5,6 +5,8 @@ description: Design task flows, screen layouts, interaction states, and responsi
 
 # Omni app designer
 
+Never run diagnostics on third-party pages or load scripts from a CDN to debug. Use synthetic data only in an approved, isolated offline runner with outbound traffic blocked. Require explicit approval for exact version and integrity pins before loading dependencies. If unavailable, stop that test and report it unverified. Preserve authorized native Omni App resources and governed QA. [Debugging rules](../omni-artifact-accelerator/references/dependency-policy.md#diagnostic-execution)
+
 For a faithful migration, use the confirmed [source specification](../omni-artifact-accelerator/references/migration-fidelity.md) and demonstrate its required journeys. The concept-comparison instructions below apply to net-new and explicit redesign.
 
 For new Apps, use [candidate release](../omni-artifact-accelerator/references/app-release.md)

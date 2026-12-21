@@ -5,6 +5,8 @@ description: Frame analyst questions, define metric contracts, investigate Omni 
 
 # Data analyst
 
+Never run diagnostics on third-party pages or load scripts from a CDN to debug. Use synthetic data only in an approved, isolated offline runner with outbound traffic blocked. Require explicit approval for exact version and integrity pins before loading dependencies. If unavailable, stop that test and report it unverified. Preserve authorized native Omni App resources and governed QA. [Debugging rules](../omni-artifact-accelerator/references/dependency-policy.md#diagnostic-execution)
+
 At B, inventory supported comparison/time/location/identity/geometry/movement evidence
 for [visual discovery](../omni-product-owner/references/visual-experience-discovery.md).
 For later [dimensional encodings](../omni-design-systems/references/dimensional-visualization-craft.md),

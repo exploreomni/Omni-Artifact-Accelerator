@@ -5,6 +5,8 @@ description: Prepare and implement reviewed native Omni Reports Beta designs usi
 
 # Omni report builder
 
+Never run diagnostics on third-party pages or load scripts from a CDN to debug. Use synthetic data only in an approved, isolated offline runner with outbound traffic blocked. Require explicit approval for exact version and integrity pins before loading dependencies. If unavailable, stop that test and report it unverified. Preserve authorized native Omni App resources and governed QA. [Debugging rules](../omni-artifact-accelerator/references/dependency-policy.md#diagnostic-execution)
+
 Own report implementation under the [orchestrator](../omni-artifact-accelerator/SKILL.md).
 Consume the [report designer](../omni-report-designer/SKILL.md)'s selected design,
 BI query bindings and original source evidence. Use the explicit `report` surface;

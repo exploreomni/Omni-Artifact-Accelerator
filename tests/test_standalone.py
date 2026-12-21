@@ -93,7 +93,7 @@ class StandaloneTests(unittest.TestCase):
         if tableau:
             import test_tableau_visual_bridge as tableau_fixture
             result = tableau_fixture.capture_fixture(self.root / 'inputs/tableau-capture')
-            original = str(Path(result['output']).relative_to(self.root))
+            original = Path(result['output']).relative_to(self.root).as_posix()
             self.write('inventory.json', result['inventory'])
             native.WORKFLOW.prepare(self.root, original, 'inventory.json', 'tableau-requirements.json')
             req = native.WORKFLOW.load(self.root, 'tableau-requirements.json')
@@ -356,7 +356,7 @@ class StandaloneTests(unittest.TestCase):
         import test_tableau_visual_bridge as tableau_fixture
         result = tableau_fixture.capture_fixture(self.root / 'inputs/tableau-capture')
         self.write('inventory.json', result['inventory'])
-        native.WORKFLOW.prepare(self.root, str(Path(result['output']).relative_to(self.root)),
+        native.WORKFLOW.prepare(self.root, Path(result['output']).relative_to(self.root).as_posix(),
                                 'inventory.json', 'tableau-requirements.json')
         req = native.WORKFLOW.load(self.root, 'tableau-requirements.json')
         req.update(route='reuse_existing', route_reference='synthetic-review')

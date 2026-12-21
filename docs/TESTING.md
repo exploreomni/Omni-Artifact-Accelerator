@@ -24,18 +24,26 @@ python3 -I -S -B scripts/validate_source.py --full-package \
   --report /absolute/private/output/source-check.json
 ```
 
-This selects existing bytes for original-source/built-in checks only; it does not
+This selects existing bytes for original-source/built-in checks only. It does not
 acquire a runtime, load third-party packages, grant approval or qualify a host.
 The earlier full-suite command with both explicit runtime arguments still works.
 A bare invocation or a report path alone exits before running tests. For a
 deliberately incomplete package diagnostic, select `--full-package` explicitly.
-The Python child PATH stays `/usr/bin:/bin`. Only the Node-backed case receives
-the explicit path and pin, which are checked before and after that case and before
-each Node invocation. Ambient runtime-selection variables are ignored by the
-runner. Missing or invalid selection remains a failed required case in the full
-receipt; it is never silently omitted. Direct `--case native-input-handoff`
+The POSIX Python child PATH stays `/usr/bin:/bin`. Only `native-input-handoff`,
+`custom-chart-rules` and `custom-chart-render` receive the explicit path and pin.
+The package runner verifies them before and after each selected case. The chart
+checks also verify each invocation, bound the child process and use a clean home.
+Ambient runtime-selection variables cannot select Node. Direct `--case native-input-handoff`
 requires the same two arguments. The standalone test command below remains a
 separate existing-runtime diagnostic, not a complete validation receipt.
+
+Without a selection, focused chart checks run their Python tests and report
+`PENDING` for the three named Node methods. A zero exit in this case means
+the available source tests passed. Inspect `required_coverage` before sign-off.
+The package requires full runtime coverage and still fails the required
+`native-input-handoff` case without a selection. A supplied invalid pin,
+runtime error, unexpected skip or broken assertion fails the case. Even a
+complete run of these synthetic checks does not prove vendor Vega or live rendering.
 
 This runs a fixed set of package, CLI environment/output, App resource, file/CSV intake and public-denial checks in isolated Python startup mode. It refuses ordinary imports outside the standard library or the explicitly reviewed first-party harness. Explicit first-party file loading still trusts the checkout; this is not a sandbox for hostile source. Children receive a minimal environment and bounded output/deadlines. No YAML decoder, producer engine, vendor CLI, browser, live tenant or package manager is invoked. The original synthetic fixtures include early parser rejection and valid-input controls.
 
@@ -46,7 +54,15 @@ elapsed time and finite deadline in the receipt. Longer lifecycle suites receive
 explicit whole-suite allowances; production transport deadlines, output limits,
 required assertions and activation gates remain separate and unchanged. A focused
 `--case` run does not apply the complete lane's parent deadline or produce its full
-receipt, so retain its result as focused evidence rather than full-lane clearance.
+receipt, so retain its result as focused evidence. With `--report`, a private
+adjacent `<report>.progress` directory records the planned case names and one
+write-once JSON file for each outcome. Use a fresh report name on rerun.
+The optional `--package-timeout-seconds` (1 to 86400) caps the remaining child
+budgets. Allow extra time for cleanup and final source hashing. An interrupted
+run has no final receipt. Compare its queue with the saved files and use
+`--case NAME` for diagnosis. The complete package must pass independently.
+See [Windows checks](windows-setup.md#maintainer-source-checks) for platform
+coverage, permissions and timing options.
 
 The checker uses a narrow scalar metadata profile and the standard library, not a general YAML parser. It checks declared skills, metadata, local links and excluded files; it does not authenticate approvals or scan all secrets. The full historical suite loads optional PyYAML/source engines and must not be run without scoped approval. Do not interpret historical commands below as authorization to install or load dependencies.
 

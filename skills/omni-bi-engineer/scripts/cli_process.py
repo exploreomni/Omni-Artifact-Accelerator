@@ -214,8 +214,8 @@ def run(argv, *, input=None, env, cwd, timeout=60, max_stdout=8 * 1024 * 1024,
         max_stderr=MAX_STDERR):
     """Drain all pipes concurrently, stop at byte/deadline limits, reap leader.
 
-    POSIX process groups clean up cooperating descendants. A compromised child
-    can escape a process group; this function is not host isolation.
+    POSIX process groups clean up cooperating descendants. A child process
+    can leave its process group. The host must enforce isolation independently.
     """
     require_bounded_transport()
     if input is not None and (not isinstance(input, bytes) or len(input) > max_stdout):

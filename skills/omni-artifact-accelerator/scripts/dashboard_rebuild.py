@@ -286,7 +286,22 @@ def freeze_check(root, provenance, build_pin, candidate_hash):
                'freeze_visual_build_and_payload')
 
 
-def record(root, spec, delivery):
+def _compare_workbook_binding(before, observed):
+    """Compare the same workbook reference across publish. Keep the original readback for audit."""
+    old, new = before.get('workbookModelId'), observed.get('workbookModelId')
+    if not identifier(old) or not identifier(new) or old == new:
+        return observed
+    prior = before['queryPresentations']['data']
+    tiles = dict(observed['queryPresentations']['data'])
+    for key, tile in tiles.items():
+        was_bound = prior.get(key, {}).get('model_extension_id') == old
+        P.need(was_bound == (tile.get('model_extension_id') == new), 'published_workbook_reference_changed')
+        if was_bound:
+            tiles[key] = dict(tile, model_extension_id=old)
+    return dict(observed, workbookModelId=old, queryPresentations=dict(observed['queryPresentations'], data=tiles))
+
+
+def record(root, spec, delivery, *, host=None, workbook_output=None):
     """Stamp an exact published revision after re-running its evidence check. Never publish."""
     root, project = P.load_project(root)
     assets = asset_roster(spec)
@@ -318,7 +333,13 @@ def record(root, spec, delivery):
            'published_builder_provenance_required')
     payload = build_input(root, provenance, 'payload')
     ownership = build_input(root, provenance, 'ownership')
-    P.need(VISUAL.published_matches(before['state'], payload, readback['state'], ownership),
+    looker = CHARTS.looker_migration(project, asset['source'])
+    check_workbook = looker and (bool(payload) or readback['target']['revision'] != before['target']['revision'])
+    P.need(workbook_output is None or check_workbook, 'workbook_output_requires_looker_publish')
+    observed = readback['state']
+    if check_workbook:
+        observed = _compare_workbook_binding(before['state'], observed)
+    P.need(VISUAL.published_matches(before['state'], payload, observed, ownership),
            'published_state_differs_from_frozen_visual_change')
     # Anchor the compiler receipt and payload to the actual frozen engagement candidate.
     # A dashboard with similar figures or a report for an earlier iteration cannot be stamped.
@@ -327,12 +348,25 @@ def record(root, spec, delivery):
              'document_sha256':state_hash, 'capture_sha256':report['capture_sha256'],
              'candidate_sha256':report['candidate_sha256'], 'builder_sha256':version,
              'review':delivery['review'], 'build':delivery['build']}
-    if CHARTS.looker_migration(project, asset['source']) and report.get('custom_charts'):
+    if looker and report.get('custom_charts'):
         stamp['custom_charts'] = report['custom_charts']
+    if check_workbook:
+        review = sibling('looker_workbook_audit').recheck_publication(
+            root, host, before, readback, source=asset['source'], capture_sha256=report['capture_sha256'],
+            capture_pin=delivery.get('workbook_captures'), report_output=workbook_output)
+        if review['status'] != 'verified':
+            return {'status': 'held', 'workbook_review': review}
+        # The full audit includes the prior registry's ownership verdict, which changes on first
+        # registration. Pin the immutable capture and scope so a receipt retry stays idempotent.
+        stamp['workbook_review'] = {k: v for k, v in review.items() if k not in ('audit_sha256', 'workbook_report_saved')}
     lock = P.no_links(root / 'evidence' / '.dashboard-builds.lock')
     with P.local_file_lock(lock, wait=True, single_link=True):
         records = registry(root)
         previous = records.get(key)
+        if (looker and not check_workbook and previous and previous.get('workbook_review')
+                and previous['revision'] == stamp['revision'] and previous['document_sha256'] == state_hash
+                and previous['capture_sha256'] == stamp['capture_sha256']):
+            stamp['workbook_review'] = previous['workbook_review']
         approvals = build_input(root, provenance, 'bindings').get('tile_overrides', [])
         if previous and all(previous.get(k) == v for k,v in stamp.items()) and 'tiles' in previous:
             return {'status':'already_recorded','stamp_sha256':hash_json(previous)}
@@ -461,7 +495,10 @@ def run_batch(root, portfolio, host, limit=16):
             if payload == {}:
                 observed, content_hash = published_state(root, published['readback'])
                 P.need(content_hash == state_hash and observed['target'] == live['target'], 'unchanged_target_drift')
-            result = record(root, portfolio, delivery)
+            result = record(root, portfolio, delivery, host=host)
+            if result['status'] == 'held':
+                outcome.update(result, published_new_revision=bool(payload))
+                break
             outcome.update(status=result['status'], stamp_sha256=result['stamp_sha256'],
                            published_new_revision=bool(payload))
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
@@ -486,7 +523,8 @@ def run_batch(root, portfolio, host, limit=16):
     else:
         status = 'complete'
     return {'schema_version':'dashboard-rebuild-batch.v1', 'results':completed, 'plan':queue,
-            'status':status, 'remaining_eligible':remaining, 'blocked_assets':blocked + sum(r['status'] == 'draft_blocked' for r in completed)}
+            'status':status, 'remaining_eligible':remaining,
+            'blocked_assets':blocked + sum(r['status'] in ('draft_blocked', 'held') for r in completed)}
 
 
 def main():
@@ -506,9 +544,13 @@ def main():
     stamp = commands.add_parser('record')
     stamp.add_argument('--portfolio', required=True)
     stamp.add_argument('--delivery', required=True)
+    stamp.add_argument('--workbook-output', help='New private project-relative Looker workbook audit for DMA')
     audit = commands.add_parser('saved-query-requests')
     audit.add_argument('--spec', required=True)
     audit.add_argument('--output', required=True, help='New private project-relative JSON file')
+    batch = commands.add_parser('review-batch')
+    batch.add_argument('--spec', action='append', required=True, help='Repeat for each Looker review spec')
+    batch.add_argument('--output', required=True, help='New private project-relative guide')
     check = commands.add_parser('review')
     check.add_argument('--spec', required=True)
     check.add_argument('--comparison', type=int, help='Export this zero-based page/width pair to a new private HTML file')
@@ -533,6 +575,14 @@ def main():
             requests = sibling('dashboard_render').saved_query_requests(root, load(args.spec))
             P.write_json(root / args.output, requests)
             result = {'requests':len(requests['requests']), 'path':args.output, 'executed':False}
+        elif args.action == 'review-batch':
+            P.need(CHARTS.looker_migration(project), 'looker_dashboard_migration_required')
+            P.routing_helper('stage_gates')._relative(args.output)
+            renderer = sibling('dashboard_render')
+            guide = renderer.batch_guide([renderer.review(root, load(path)) for path in args.spec])
+            P.write_json(root / args.output, guide)
+            result = dict(status=guide['status'], documents=len(guide['reviews']),
+                          limits=len(guide['limits']), path=args.output, publication_authorized=False)
         elif args.action == 'review':
             renderer = sibling('dashboard_render')
             result = renderer.review(root, load(args.spec))
@@ -547,7 +597,7 @@ def main():
         elif args.action == 'plan':
             result = plan(root, load(args.portfolio), args.limit)
         else:
-            result = record(root, load(args.portfolio), load(args.delivery))
+            result = record(root, load(args.portfolio), load(args.delivery), workbook_output=args.workbook_output)
         print(json.dumps(result, indent=2, allow_nan=False))
         return 2 if result.get('status') in ('held', 'incomplete', 'blocked') else 0
     except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:

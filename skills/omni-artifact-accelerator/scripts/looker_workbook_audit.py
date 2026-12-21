@@ -19,6 +19,8 @@ ACCESS = {'access_filters', 'always_where_filters', 'access_grants', 'required_a
 JOINS = {'joins', 'relationships', 'join', 'relationship', 'on_sql'}
 FIELDS = {'dimensions', 'measures', 'filters'}
 TIERS = ('must_promote', 'should_promote', 'local', 'unresolved')
+WARNING_TYPES = ('TOPIC_CHANGES', 'FORBIDDEN_OPERATOR', 'UNPARSEABLE_CAST', 'OTHER')
+INSPECTION_HOLDS = {'unavailable': 'verify_workbook_access', 'warnings': 'review_workbook_warnings'}
 QUESTION = 'Will anyone using these dashboards have Viewer or Restricted Querier access?'
 CONFLICT_QUESTION = 'Audience settings disagree. Confirm the intended audience and reconcile the saved route and captures.'
 HANDOFF_MAX_BYTES = 8 * 1024 * 1024
@@ -238,6 +240,27 @@ def _measure(query, observations, scope, helper):
     return result
 
 
+def _access_inspection(observation, scope):
+    """Summarize observed Omni warnings independently of inferred model edits."""
+    counts = dict.fromkeys(WARNING_TYPES, 0)
+    result = {'status': 'unavailable', 'scope_sha256': scope, 'counts': counts, 'warnings_sha256': None}
+    if (not isinstance(observation, dict) or observation.get('scope_sha256') != scope
+            or observation.get('complete') is not True or type(observation.get('warnings')) is not list):
+        return result
+    warnings = observation['warnings']
+    for warning in warnings:
+        # Preserve an unknown warning as a hold without copying SQL or user data to the summary.
+        code = warning.get('code') if isinstance(warning, dict) else warning
+        message = warning.get('message') if isinstance(warning, dict) else warning
+        if code not in WARNING_TYPES:
+            text = message if isinstance(message, str) else ''
+            code = ('UNPARSEABLE_CAST' if re.search(r'\bcast\b', text, re.I) and re.search(
+                r'\b(?:unparseable|cannot parse|could not parse|unable to parse|parse error)\b', text, re.I)
+                else 'OTHER')
+        counts[code] += 1
+    return dict(result, status='warnings' if warnings else 'clean', warnings_sha256=digest(warnings))
+
+
 def _document(asset, meta, doc, shared, baseline_hash, model_id, prior):
     target, source = asset['target'], asset['source']
     state, layer = doc['state'], doc['layer']
@@ -307,6 +330,7 @@ def _document(asset, meta, doc, shared, baseline_hash, model_id, prior):
                                     and _uses(edit.get('definition'), e['field']))
     need(R.identifier(asset.get('audience_group', 'default')), 'missing_audience_group')
     return {**pins, 'scope_sha256': scope, 'drafts': doc['drafts'], 'edits': edits, 'helpers': helpers,
+            'access_inspection': _access_inspection(doc.get('access_inspection'), scope),
             'tiles': tile_checks, 'controls_sha256': digest(raw_controls),
             'topics': sorted(topics),
             'audience': audience(asset['audience']), 'audience_group': asset.get('audience_group', 'default'),
@@ -472,7 +496,7 @@ def _in_scope(project):
             and route.get('source_platform', 'looker').casefold() == 'looker')
 
 
-def audit_captures(root, spec, *, yaml_parser=None):
+def audit_captures(root, spec, *, yaml_parser=None, _reviewed_source=None):
     """Replay private, hash-pinned reads. Capture files stay outside the source checkout."""
     root, project = P.load_project(root)
     if not _in_scope(project):
@@ -490,9 +514,17 @@ def audit_captures(root, spec, *, yaml_parser=None):
             index[identity] = row['pin']
     for asset in spec['assets']:
         need(asset['source']['platform'] == 'looker', 'looker_lineage_required')
-        if R.identity(asset) not in records:
+        key = R.identity(asset)
+        prior = records.get(key)
+        # Only the frozen publication can requalify a refreshed Looker capture. Check the new
+        # pin independently and retain the old ownership evidence. Never rewrite the registry.
+        requalifying = (prior is not None and prior.get('capture_sha256') != asset['capture_sha256']
+                        and _reviewed_source == (asset['source'], asset['capture_sha256']))
+        if prior is None or requalifying:
             R.source_matches(root, asset)
             need(asset['capture']['sha256'] == asset['capture_sha256'], 'capture_pin_changed')
+            if requalifying:
+                records[key] = dict(prior, capture_sha256=asset['capture_sha256'])
     pin = spec['baseline']
     need(isinstance(pin, dict) and set(pin) == {'path', 'sha256'}, 'private_dashboard_pin_required')
     baseline, raw = _handoff_input(root, pin['path'], 'Pinned baseline')
@@ -501,6 +533,83 @@ def audit_captures(root, spec, *, yaml_parser=None):
                  lambda t, f, c: R.pinned_doc(root, pages[f, c]),
                  lambda t, f, d: R.pinned_doc(root, documents[f, d]), records, yaml_parser=yaml_parser,
                  saved_audience=saved_audience)
+
+
+def recheck_publication(root, host, before, published, *, source=None, capture_sha256=None,
+                        capture_pin=None, yaml_parser=None, report_output=None):
+    """Re-audit the revision just published. Never clear, publish, retry or grant release authority.
+
+    A connected reader returns private pins from observe_published(target) and
+    capture_workbook(binding). Offline recording replays a separate pinned capture set.
+    """
+    result = {'status': 'held', 'reason': 'workbook_recapture_required', 'authorization_granted': False}
+    try:
+        root, project = P.load_project(root)
+        if not _in_scope(project) or not C.looker_migration(project, source):
+            return dict(result, reason='looker_migration_required')
+        target = {k: before['target'][k] for k in R.TARGET}
+        revision = published['target']['revision']
+        expected = dict(target, revision=revision)
+        state = published['state']
+        if (before['phase'] != 'published' or published['phase'] != 'published'
+                or not all(R.identifier(v) for v in (*expected.values(), before['target']['revision']))
+                or revision == before['target']['revision'] or published['target'] != expected
+                or state['identifier'] != target['document_id'] or not R.identifier(state['modelId'])
+                or state['modelId'] != before['state']['modelId']
+                or not R.identifier(state['workbookModelId'])):
+            return dict(result, reason='published_binding_changed')
+        state_hash = digest(state)
+        binding = {'target': expected, 'model_id': state['modelId'], 'workbook_model_id': state['workbookModelId'],
+                   'document_sha256': state_hash}
+
+        def current():
+            live, sha = R.published_state(root, host.observe_published(dict(target)))
+            return live['target'] == expected and sha == state_hash
+
+        if host is not None:
+            if not current():
+                return dict(result, reason='published_binding_changed')
+            capture_pin = host.capture_workbook(dict(binding, target=dict(expected)))
+        spec = R.pinned_doc(root, capture_pin)
+        # The layer itself must belong to this revision, even when Omni reused the workbook ID.
+        entry = next((row for row in spec['documents'] if row['document_id'] == target['document_id']
+                      and row['folder_id'] == target['folder_id']), None)
+        if not entry:
+            return dict(result, reason='published_workbook_missing')
+        layer = R.pinned_doc(root, entry['pin'])['layer']
+        if layer.get('document_revision') != revision or layer.get('document_id') != target['document_id']:
+            return dict(result, reason='stale_workbook_capture')
+        report = audit_captures(root, spec, yaml_parser=yaml_parser, _reviewed_source=(source, capture_sha256))
+        doc = next((d for d in report['documents'] if d['target'] == expected), None)
+        if (not doc or doc['document_sha256'] != state_hash
+                or doc['workbook_model_id'] != binding['workbook_model_id']
+                or (source is not None and doc['source'] != source)
+                or (capture_sha256 is not None and doc['capture_sha256'] != capture_sha256)
+                or (host is not None and not current())):
+            return dict(result, reason='published_binding_changed')
+        # DMA consumes the ordinary private audit, including every affected field and consumer.
+        # Keep the public result free of native warning text, field names and authored definitions.
+        edits = [e['id'] for e in doc['edits'] if e['destination'] in ('model_review', 'isolated_copy', 'manual_review')]
+        result.update(capture_set_sha256=capture_pin['sha256'], audit_sha256=report['audit_sha256'],
+                      dma_review=bool(edits), dma_review_edits=edits,
+                      **{k: doc[k] for k in ('scope_sha256', 'workbook_model_id', 'workbook_revision',
+                                             'workbook_verdict', 'access_inspection', 'counts')})
+        if report_output is not None:
+            try:
+                _write_report(root, report_output, report)
+            except _ERRORS:
+                return dict(result, reason='private_workbook_report_not_saved')
+            result['workbook_report_saved'] = True
+        if report['gaps']:
+            return dict(result, reason='incomplete_workbook_inventory')
+        if doc['workbook_verdict'] != 'pass':
+            return dict(result, reason='workbook_policy_review')
+        hold = INSPECTION_HOLDS.get(doc['access_inspection']['status'])
+        if hold:
+            return dict(result, reason=hold)
+        return dict(result, status='verified', reason='workbook_rechecked')
+    except _ERRORS:
+        return result
 
 
 def review_proposal(audit, review):
@@ -541,13 +650,17 @@ def review_proposal(audit, review):
                              'owner_review_only': [k for k in edit['tiles'] if k in protected],
                              'controls': edit['controls'], 'depends_on': edit['depends_on']})
         holds = list(asset['holds'])
+        inspection = doc.get('access_inspection', {'status': 'unavailable'})
+        hold = INSPECTION_HOLDS.get(inspection['status'])
+        if hold and hold not in holds:
+            holds.append(hold)
         if doc.get('audience_conflict') and 'reconcile_audience' not in holds:
             holds.append('reconcile_audience')
         if doc['audience'] == 'unknown' and 'confirm_audience' not in holds:
             holds.append('confirm_audience')
         output.append({'document_id': key, 'owner': doc['target']['owner_id'], 'bindings': bindings,
                        'audience': doc['audience'], 'sequence': asset['sequence'], 'holds': holds,
-                       'workbook_verdict': doc['workbook_verdict']})
+                       'workbook_verdict': doc['workbook_verdict'], 'access_inspection': inspection})
     incomplete = audit['gaps'] or len(output) != audit['expected_documents'] or audit['status'] != 'complete'
     return {'status': 'incomplete' if incomplete else 'review_only', 'pilot_only': True,
             'expected_documents': audit['expected_documents'], 'inspected_documents': len(output),
@@ -606,7 +719,7 @@ def _summary(report, review):
     else:
         summary['documents'] = [
             {'id': d['target']['document_id'], 'owner': d['target']['owner_id'],
-             **{k: d[k] for k in ('audience', 'counts', 'verdicts', 'workbook_verdict',
+             **{k: d[k] for k in ('audience', 'counts', 'verdicts', 'workbook_verdict', 'access_inspection',
                                    'capped_helpers', 'pending_proofs')}} for d in docs]
     return summary
 

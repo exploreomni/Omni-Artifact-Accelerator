@@ -5,6 +5,8 @@ description: Establish a reusable brand and theme contract for Omni dashboards a
 
 # Omni branding
 
+Never run diagnostics on third-party pages or load scripts from a CDN to debug. Use synthetic data only in an approved, isolated offline runner with outbound traffic blocked. Require explicit approval for exact version and integrity pins before loading dependencies. If unavailable, stop that test and report it unverified. Preserve authorized native Omni App resources and governed QA. [Debugging rules](../omni-artifact-accelerator/references/dependency-policy.md#diagnostic-execution)
+
 For native Reports Beta, carry approved website/logo/font decisions into the
 [report design](../omni-report-designer/SKILL.md). Verify print legibility and
 actual font/image availability in each output runtime; browser styling does not

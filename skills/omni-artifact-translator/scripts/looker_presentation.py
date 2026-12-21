@@ -30,6 +30,7 @@ CHECKS = {
     'CH-11':'Compare chart percent-of-total denominators without presentation total rows.',
     'CH-12':'Compare explicit series/pivot colors and palette after reordering.',
     'CH-13':'Compare pie geometry and legend percentages; qualify an owner-selected fallback if needed.',
+    'CH-15':'Verify the source legend title, including blank or suppressed titles, on the native chart.',
     'TB-1':'Compare visible headers, hidden fields and dependent calculations.',
     'TB-2':'Compare ordered headers and sorted rows, including table calculations.',
     'TB-3':'Verify pivot and transpose axes, headers, cells and totals.',
@@ -47,6 +48,7 @@ CHECKS = {
     'TX-3':'Check headings, lists, links, emphasis and literal code blocks.',
     'TX-4':'Check long and nested text for clipping or internal scrolling.',
     'TX-5':'Verify any field-level HTML translation and its data dependencies.',
+    'TX-6':'Verify one inert note in the intended location, including visibility and expansion behavior.',
     'LY-1':'Compare title visibility for each placement.',
     'LY-2':'Verify a single merged tile, primary result, keys, grain, unmatched rows, totals and restricted access.',
     'LY-3':'Check clipping and intended scrolling at 1280 and 1440 CSS pixels.',
@@ -277,6 +279,25 @@ def compile_component(out, query, meta, element, merge, prefix, registration=Non
         handle('series_spacing_ratio','CH-8','chart.series_spacing',lambda x:x if type(x) in (int,float) and 0<=x<=1 else None)
         handle('hide_legend','CH-9','chart.legend_visible',lambda x:not x if type(x) is bool else None)
         handle('show_legend','CH-9','chart.legend_visible',boolean)
+        legend = ('legend_title','show_legend_title','hide_legend','show_legend')
+        if 'legend_title' in cfg or 'show_legend_title' in cfg or 'observed_legend_title' in ctx:
+            handles.update(legend[:2])
+            refs = [p for k in legend[:2] for p in paths.get(k,())]
+            title = cfg.get('legend_title', ctx.get('observed_legend_title'))
+            if 'legend_title' not in cfg and 'observed_legend_title' in ctx:
+                refs += out.capture(prefix+'/observed_legend_title',title,['CH-15'])
+            if (conflicts.intersection(legend) or
+                    any(type(cfg[k]) is not bool for k in legend[1:] if k in cfg) or
+                    ('show_legend' in cfg and 'hide_legend' in cfg and cfg['show_legend']==cfg['hide_legend'])):
+                out.handoff(refs,'CH-15','Resolve conflicting legend visibility or title settings.','presentation')
+            elif cfg.get('hide_legend') or cfg.get('show_legend') is False:
+                out.note(refs,'CH-15','Title suppressed by the hidden legend.',disposition='honored')
+                for ref in refs:
+                    out.rows[ref]['effective']=False
+            elif cfg.get('show_legend_title') is False or isinstance(title,str):
+                out.emit(refs,'CH-15','chart.legend_title','' if cfg.get('show_legend_title') is False else title)
+            else:
+                out.handoff(refs,'CH-15','Obtain the displayed title from the source example.','presentation')
         if kind in ('pie','donut'):
             handle('inner_radius','CH-13','chart.inner_radius',lambda x:x if type(x) in (int,float) and 0<=x<=100 else None)
         if 'hidden_pivots' in cfg:
@@ -460,8 +481,11 @@ def placements(dashboard, element_id):
 
 def check_context(context):
     if not isinstance(context,dict) or set(context)-{'field_settings','category_field','source_result_order',
-        'observed_date_scale','source_render_reference','pivot_values','default_palette'}:
+        'observed_date_scale','source_render_reference','pivot_values','default_palette','observed_legend_title'}:
         raise ValueError('looker.parity.invalid_presentation_metadata')
+    if 'observed_legend_title' in context and not (isinstance(context['observed_legend_title'],str)
+            and isinstance(context.get('source_render_reference'),str) and context['source_render_reference'].strip()):
+        raise ValueError('looker.parity.legend_observation_required')
     extra=context.get('field_settings',{})
     if not isinstance(extra,dict) or not all(isinstance(v,dict) for v in extra.values()):
         raise ValueError('looker.parity.invalid_presentation_field_settings')
@@ -471,6 +495,46 @@ def check_context(context):
         raise ValueError('looker.parity.invalid_source_result_order')
     if 'category_field' in context and not isinstance(context['category_field'],str):
         raise ValueError('looker.parity.invalid_category_field')
+
+
+def _note(out, element):
+    if not any(element.get(k) for k in ('note_text','note_text_as_html','note')):
+        return
+    nested = element.get('note') or {}
+    if type(nested) is not dict:
+        out.handoff(out.capture('/element/note_present',True),'TX-6','Inspect the source note shape.','content')
+        return
+    attrs = {k:element['note_'+k] for k in ('text','display','state','visible','hidden')
+             if 'note_'+k in element}
+    values = {**nested, **attrs}
+    refs = out.capture('/element/note_present', True, ['TX-6'])
+    display, state = values.get('display'), values.get('state')
+    # Never promote hidden or conflicting text into the presentation or the handoff.
+    if any(nested[k] != attrs[k] for k in nested.keys() & attrs.keys()):
+        out.handoff(refs,'TX-6','Resolve conflicting source note settings.','content')
+        return
+    if values.get('hidden') is True or values.get('visible') is False or display in ('hidden','none') or state=='hidden':
+        out.note(refs,'TX-6','Keep the note hidden.',disposition='honored')
+        return
+    if (set(values)-{'text','display','state','visible','hidden'}
+            or any(type(values[k]) is not bool for k in ('hidden','visible') if k in values)
+            or display not in ('above','below','hover') or state not in (None,'expanded','collapsed')):
+        out.handoff(refs,'TX-6','Verify note visibility and placement from the source.','content')
+        return
+    refs += out.capture('/element/note_display',display,['TX-6'])
+    if state is not None:
+        refs += out.capture('/element/note_state',state,['TX-6'])
+    raw = values.get('text')
+    if isinstance(raw,str) and not raw.strip():
+        out.note(refs,'TX-6','No visible note content.',disposition='honored')
+        return
+    if (not isinstance(raw,str) or len(raw)>32768 or re.search(r'[<>\x00-\x08\x0b\x0c\x0e-\x1f]|\{\{|\{%|://|(?:javascript|data|vbscript)\s*:',raw,re.I)):
+        out.handoff(refs,'TX-6','Review the note for a safe plain-text representation.','content')
+        return
+    refs += out.capture('/element/note_text',raw,['TX-6'])
+    out.check('TX-4')
+    out.emit(refs,'TX-6','tile.note',dict(text=T.escaped(raw.replace('\r\n','\n').replace('\r','\n')),
+                                         display=display,state=state),'container')
 
 
 def presentation(dash, element, components, *, merge=None, merged=False, source_instance='', approved_images=(), listeners=None, registration=None):
@@ -506,6 +570,7 @@ def presentation(dash, element, components, *, merge=None, merged=False, source_
             if type(p['layout']['title_hidden']) is bool:
                 out.emit(sp,'LY-1','tile.title_visible',not p['layout']['title_hidden'],'container')
                 out.operations[-1].update(placement_id=p['placement_id'],layout_id=p['layout_id'])
+    _note(out,element)
     text_keys=('rich_content_json','rich_content','body_text','body_text_as_html','text')
     supplied=[key for key in text_keys if key in element and element[key] is not None]
     if supplied:

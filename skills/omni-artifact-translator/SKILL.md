@@ -5,6 +5,8 @@ description: Inventory and map existing BI dashboards, reports and data apps for
 
 # Omni Artifact Translator
 
+Never run diagnostics on third-party pages or load scripts from a CDN to debug. Use synthetic data only in an approved, isolated offline runner with outbound traffic blocked. Require explicit approval for exact version and integrity pins before loading dependencies. If unavailable, stop that test and report it unverified. Preserve authorized native Omni App resources and governed QA. [Debugging rules](../omni-artifact-accelerator/references/dependency-policy.md#diagnostic-execution)
+
 When warehouse bindings exist and the user selects Omni-only semantic migration, send scoped source IDs, expression and security evidence from the relevant adapter to the [standalone modeling workflow](../omni-artifact-accelerator/references/standalone-modeling.md). A DMA-bound source keeps its authoritative owner.
 
 Before runtime or tool use, follow the shared [package-use policy](../omni-artifact-accelerator/references/dependency-policy.md): no unapproved package installation/import or skill activation, and no Blender code or execution. Source review is separate from execution authority.

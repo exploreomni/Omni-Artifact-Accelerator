@@ -25,7 +25,7 @@ class HexNativeTests(unittest.TestCase):
             project["surfaces"] = ["dashboard", "app"]
             self.write("project.json", project)
         result = source.capture_fixture(self.root / "inputs/hex-capture")
-        self.original = str(Path(result["output"]).relative_to(self.root))
+        self.original = Path(result["output"]).relative_to(self.root).as_posix()
         inventory = source.module("translate_artifact").translate((self.root / self.original).read_bytes(), "hex-capture")
         self.write("inventory.json", inventory)
         v.prepare(self.root, self.original, "inventory.json", "hex-requirements.json")

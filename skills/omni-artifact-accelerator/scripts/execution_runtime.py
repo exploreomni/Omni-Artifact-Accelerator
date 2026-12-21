@@ -15,6 +15,9 @@ P = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(P)
 TERMINAL = {'completed', 'failed', 'cancelled', 'absent'}
 STATES = TERMINAL | {'active', 'unknown'}
+# Bounded specialists consume selected evidence and author assigned files only.
+# Native transports and isolated render jobs have their own dedicated gates.
+LOCAL_TOOLS = frozenset({'file_read', 'assigned_file_write'})
 
 
 def binding_check(binding):
@@ -87,6 +90,9 @@ class Runtime:
                 P.need(record['host_launch']['binding_sha256'] == self.binding_sha, 'Host binding changed; reconcile with original adapter')
                 return {'status': 'reconcile_required', 'launch_id': record['host_launch']['id'], 'launched': False}
             P.need(record.get('dispatch') is None, 'Existing dispatch must be reconciled, not relaunched')
+            # Restrict new launches only. Reconciliation must work for older bindings.
+            P.need(set(self.binding['tool_scope']) <= LOCAL_TOOLS,
+                   'Bounded specialist requires file_read or assigned_file_write only')
             assignment, packet_sha = self.ops.read_packet(root, project, record['packet'])
             P.need(assignment == record['assignment'] and packet_sha == record['packet_sha256'], 'Reserved packet changed')
             context = self.ops.check_context(root, project, record)

@@ -2,10 +2,8 @@
 import copy
 import importlib.util
 import json
-import os
 from pathlib import Path
-import shutil
-import subprocess
+import sys
 import unittest
 from unittest.mock import Mock, patch
 from xml.etree import ElementTree
@@ -21,6 +19,7 @@ def module(name, path):
 existing = module("chart_review_fixture", Path(__file__).with_name("test_dashboard_render.py"))
 R = existing.R
 HERE = R.HERE
+RUN_NODE = None  # Set only by validate_source with an explicit runtime selection.
 
 
 class CustomReview(unittest.TestCase):
@@ -85,6 +84,133 @@ class CustomReview(unittest.TestCase):
         self.input["offline"].append(self.input["offline"][0])
         with self.assertRaisesRegex(ValueError,"duplicate_stale"):
             self.result()
+
+    def test_diagnostics_hold_saved_rows_unclassified_inputs_and_external_resources_before_host(self):
+        host = Mock()
+        def held(reason):
+            self.input["fixture"] = self.base.pin("diagnostic", self.fixture)
+            result = R.collect_custom_chart(self.root, self.spec, "1", host)
+            self.assertEqual(result, {"status":"held", "reason":reason, "observations":[]})
+            self.assertFalse(host.mock_calls)
+
+        self.fixture["data_origin"] = "synthetic"
+        held("synthetic_probe_required")  # A label cannot make saved evidence synthetic.
+        del self.fixture["query_result_evidence"], self.fixture["data_origin"]
+        held("synthetic_probe_required")
+        self.fixture["data_origin"] = "synthetic"
+        self.fixture["rows"][0]["extra"] = "unexpected"
+        held("synthetic_probe_required")
+        del self.fixture["rows"][0]["extra"]
+        for renderer, config in (
+            ("vegalite", {"spec": json.dumps({"layer":[{"data":{"url":"relative.csv"}}]})}),
+            ("vegalite", {"spec":{"transform":[{"from":{"data":{"url":{"signal":"link"}}}}]}}),
+            ("vegalite", {"spec":{"hconcat":[{"encoding":{"href":{"field":"next"}}}]}}),
+            ("vegalite", {"spec":{"mark":{"type":"image"}}}),
+            ("vegalite", {"spec":{"layer":[{"data":{"values":[{"n":42}]}}]}}),
+            ("vegalite", {"spec":{"datasets":{"other":[{"n":42}]}}}),
+            ("omni-custom-vis", {"module":"export default () => fetch('/data')"}),
+            ("omni-custom-vis", {"module":"import remote from 'https://example.invalid/chart.js'"}),
+            # URL strings only. The host must never receive a request for these probes.
+            ("vegalite", {"spec":{"data":{"url":"https://cdn.jsdelivr.net/npm/vega@5/package.json"}}}),
+            ("omni-custom-vis", {"module":"import 'https://cdn.jsdelivr.net/npm/vega@5'"}),
+            ("omni-custom-vis", {"module":"import 'https://cdn.jsdelivr.net/npm/vega-lite@5'"}),
+            ("omni-custom-vis", {"module":"import 'https://cdn.jsdelivr.net/npm/vega@5.33.1'"}),
+        ):
+            with self.subTest(config=config):
+                self.tile["visConfig"]["visConfig"] = {"visType":renderer, "config":config}
+                self.spec["readback"] = self.base.pin("chart-state", self.base.readback)
+                held("external_chart_resources_disabled")
+        self.assertFalse(R.CUSTOM.external_resource({"spec":json.dumps({
+            "$schema":"https://vega.github.io/schema/vega-lite/v5.json",
+            "layer":[{"data":{"name":"probe"}}, {"data":{"values":[{}]}}]})}))
+
+    def test_diagnostic_approval_cannot_substitute_for_exact_dependency_pins(self):
+        def check(profile):
+            request = {"renderer":"vegalite", "runtime_profile_sha256":R.digest(profile)}
+            return R.CUSTOM.pinned_runtime(profile, request, R.digest)
+        pin = {"version":"1.2.3", "sha256":"a"*64}
+        profile = {"vega":pin, "vega-lite":pin}
+        self.assertTrue(check(profile))
+        self.assertFalse(check({"vega":pin}))
+        for version in ("5", "5.33", "latest", "^5.33.1", "~5.23.0", "*"):
+            with self.subTest(version=version):
+                self.assertFalse(check({**profile, "vega":dict(pin, version=version)}))
+        for transitive in ({"version":"1.2.3"}, dict(pin, sha256="invalid"), {"approved":True}):
+            self.assertFalse(check({**profile, "vega-functions":transitive}))
+
+    def test_diagnostic_requires_fresh_host_capability_and_sends_minimal_synthetic_probe(self):
+        del self.fixture["query_result_evidence"]
+        profile = {"browser": {"version": "1.2.3.4", "sha256": "a"*64}}
+        self.fixture["runtime_profile_sha256"] = R.digest(profile)
+        self.fixture["data_origin"] = "synthetic"
+        self.input["fixture"] = self.base.pin("diagnostic", self.fixture)
+        def collect(host):
+            return R.collect_custom_chart(self.root, self.spec, "1", host)
+        legacy = Mock(spec=["authorize", "render_chart"])
+        legacy.authorize.return_value = True
+        self.assertEqual(collect(legacy)["status"], "held")
+        legacy.render_chart.assert_not_called()
+        host = Mock()
+        for invalid in (None, True, {"approved":True}):
+            host.acquire_offline_chart.return_value = invalid
+            self.assertEqual(collect(host)["status"], "held")
+
+        workers = []
+        def acquire(scope):
+            self.assertEqual((scope["network"], scope["isolation"], scope["data_origin"]),
+                             ("denied", "local-credential-free", "synthetic"))
+            self.assertNotIn("rows", scope["request"])
+            def render(request, config, payload):
+                self.assertEqual(scope["request"], request)
+                self.assertEqual(request["config_sha256"], R.digest(config))
+                self.assertEqual(request["runtime_profile_sha256"], R.digest(profile))
+                self.assertEqual(scope["payload_sha256"], R.digest(payload))
+                self.assertEqual(set(payload), {"rows", "probe", "field_types", "data_origin"})
+                self.assertEqual(payload["rows"], self.fixture["rows"])
+                return {"request":request, "runtime":{"engine":"isolated-dom", "version":"1.2.3.4",
+                                                     "profile_sha256":R.digest(profile)}}
+            worker = Mock(side_effect=render, binding_sha256=R.digest(scope), runtime_profile=profile)
+            workers.append(worker)
+            return worker
+
+        for bad in (None, {**profile, "vega":{"version":"5.33.1", "sha256":"b"*64}}):
+            invalid = Mock(runtime_profile=bad)
+            def issue(scope):
+                invalid.binding_sha256 = R.digest(scope)
+                return invalid
+            host.acquire_offline_chart.side_effect = issue
+            self.assertEqual(collect(host)["status"], "held")
+            invalid.assert_not_called()
+        host.acquire_offline_chart.side_effect = acquire
+        self.assertEqual(collect(host)["status"], "collected")
+        self.assertEqual(len(workers), 3)
+        host.acquire_offline_chart.side_effect = None
+        host.acquire_offline_chart.return_value = workers[0]
+        self.assertEqual(collect(host)["status"], "held")
+        for worker in workers:
+            worker.assert_called_once()
+
+    def test_vega_observation_must_match_approved_engine_versions_and_bytes(self):
+        profile = {"vega": {"version":"1.2.3","sha256":"a"*64},
+                   "vega-lite": {"version":"2.3.4","sha256":"b"*64}}
+        self.tile["visConfig"]["visConfig"] = {"visType":"vegalite","config":{"spec":{"mark":"point"}}}
+        self.spec["readback"] = self.base.pin("chart-state", self.base.readback)
+        del self.fixture["query_result_evidence"]
+        self.fixture.update(data_origin="synthetic", runtime_profile_sha256=R.digest(profile))
+        self.input["fixture"] = self.base.pin("vega-diagnostic", self.fixture)
+        host = Mock()
+        expected = {"engine":"vega-scenegraph","version":"1.2.3/2.3.4","profile_sha256":R.digest(profile)}
+        def issue(scope):
+            return Mock(binding_sha256=R.digest(scope), runtime_profile=profile,
+                        return_value={"request":scope["request"], "runtime":observed})
+        host.acquire_offline_chart.side_effect = issue
+        for change in ({"version":"1.2.4/2.3.4"}, {"engine":"isolated-dom"}, {"profile_sha256":"d"*64}, {}):
+            observed = {**expected, **change}
+            result = R.collect_custom_chart(self.root, self.spec, "1", host)
+            if change:
+                self.assertEqual(result, {"status":"held", "reason":"offline_runtime_mismatch", "observations":[]})
+            else:
+                self.assertEqual(result["status"], "collected")
 
     def test_hover_requires_native_point_same_candidate_and_query(self):
         scope = {**self.chart,**self.base.scope,"readback_sha256":self.spec["readback"]["sha256"]}
@@ -240,7 +366,15 @@ class CustomReview(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"unfrozen"):
             exemptions(before["state"])
 
+    @unittest.skipIf(sys.platform == 'win32', 'Packaged Omni CLI adapter unavailable on native Windows; use the host version preview')
     def test_frozen_preserved_tile_is_distinguished_from_a_generated_replica(self):
+        self._frozen_preservation(managed=False)
+
+    if sys.platform == 'win32':
+        def test_managed_frozen_preservation(self):
+            self._frozen_preservation(managed=True)
+
+    def _frozen_preservation(self, *, managed):
         stage = module("renderer_ownership_fixture", Path(__file__).with_name("test_native_stage_gate.py"))
         rebuild = R._load("render_registry", HERE / "dashboard_rebuild.py")
         configs = (
@@ -251,7 +385,9 @@ class CustomReview(unittest.TestCase):
         )
         lifecycle = stage.NativeStageGateTests()
         self.addCleanup(lifecycle.doCleanups)
-        engagement = lifecycle.fixture("dashboard")
+        engagement = lifecycle.fixture("dashboard", managed=managed)
+        if managed:
+            self.assertIsNotNone(engagement.adapter._managed)
         base = self.base
         base.engagement(root=engagement.root)
         root, spec = base.root, base.spec
@@ -306,14 +442,14 @@ class CustomReview(unittest.TestCase):
                     del spec["custom_chart_baseline"]
                     self.assertIn("source_renderer_mismatch:sales:cp1",R.review(root,spec)["blockers"])
 
-    @unittest.skipUnless(shutil.which("node"),"existing Node runtime required for observer contract tests")
     def test_offline_renderer_port_contracts(self):
-        env = {k:v for k,v in os.environ.items() if k not in ("NODE_OPTIONS","NODE_PATH")}
-        subprocess.run([shutil.which("node"),str(Path(__file__).with_name("custom_chart_render_port.mjs"))],
-                       env={**env,"TZ":"America/Chicago"},capture_output=True,check=True,timeout=10)
+        if RUN_NODE is None:
+            self.skipTest("Node runtime not selected")
+        RUN_NODE([str(Path(__file__).resolve().with_name("custom_chart_render_port.mjs"))], "America/Chicago")
 
-    @unittest.skipUnless(shutil.which("node"),"existing Node runtime required for original SVG fixture")
     def test_real_utc_midnight_objects_place_svg_marks_and_titles_on_the_query_day(self):
+        if RUN_NODE is None:
+            self.skipTest("Node runtime not selected")
         # Original fixture produces an SVG in an existing Node runtime. Inspect its actual bar centers and titles
         # with the standard XML reader. This regression exercises neither the vendor runtime nor a tenant.
         path = HERE.parent.parent / "omni-bi-engineer/scripts/custom_chart_dates.js"
@@ -333,13 +469,11 @@ class CustomReview(unittest.TestCase):
             });
             console.log('<svg>'+svg.join('')+'</svg>');
         """.replace("HARNESS",(HERE / "dashboard_render_custom.mjs").as_uri()).replace("HELPERS",path.read_text())
-        env = {k:v for k,v in os.environ.items() if k not in ("NODE_OPTIONS","NODE_PATH")}
         def render(before,shape,zone):
-            result = subprocess.run([shutil.which("node"),"--input-type=module","-e",script,
-                                     "before" if before else "after",shape],text=True,capture_output=True,
-                                    env={**env,"TZ":zone},input=json.dumps(self.fixture),timeout=10,check=True)
+            result = RUN_NODE(["--input-type=module","-e",script,"before" if before else "after",shape],
+                              zone,json.dumps(self.fixture).encode())
             return [(float(node.get("x")) + float(node.get("width"))/2, node.findtext("title"))
-                    for node in ElementTree.fromstring(result.stdout)]
+                    for node in ElementTree.fromstring(result)]
         from datetime import date
         expected = [((date.fromisoformat(row["day"]) - date(1970,1,1)).days,l["axis"]+"|"+l["value"])
                     for row,l in zip(self.fixture["rows"],self.fixture["expected_labels"])]
@@ -348,6 +482,125 @@ class CustomReview(unittest.TestCase):
         for zone in R.CUSTOM.DATE_ZONES:
             for shape in R.CUSTOM.DATE_SHAPES:
                 self.assertEqual(render(False,shape,zone),expected,(zone,shape))
+
+
+class SyntheticRuntimeBroker:
+    """Exercise the evidence judge. This does not qualify an installed renderer."""
+    mode = "simulation"
+
+    def __init__(self):
+        self.jobs = []
+        self.tamper = lambda reply: None
+        self.valid = True
+
+    def runtime_manifest(self):
+        return {name:dict(version="1.2.3.4" if name=="chromium" else "1.2.3",closure_sha256="a"*64) for name in
+                ("node","vega","vega-lite","playwright-core","chromium")}
+
+    def reserve_isolated(self, binding):
+        from contextlib import nullcontext
+        self.binding = binding
+        return nullcontext(self)
+
+    def verify_capture(self,reply):
+        return self.valid
+
+    def run(self,job):
+        self.jobs.append(copy.deepcopy(job))
+        req, fixture = job["request"], job["fixture"]
+        vega = req["renderer"] == "vegalite"
+        runtime = dict(engine="vega-scenegraph" if vega else "isolated-dom",
+                       version="1.2.3/1.2.3" if vega else "1.2.3.4", profile_sha256=req["runtime_profile_sha256"])
+        ticks = [dict(day=r["day"],label=l["axis"]) for r,l in zip(fixture["rows"],fixture["expected_labels"])]
+        marks = [dict(row_index=i, coordinate=i,axis_coordinate=i,tooltip=copy.deepcopy(l),tick=l["axis"])
+                 for i,l in enumerate(fixture["expected_labels"])]
+        if job["variant"]=="early":
+            for mark in marks:
+                mark["coordinate"] -= 1
+            marks[1]["tooltip"]["axis"] = "8/13/2026"
+        if job["variant"]=="offset":
+            ticks[1]["label"] = "8/15/2026"
+        observed = dict(request=req,runtime=runtime,drawn_renderer=req["renderer"],ticks=ticks,marks=marks,
+                        observed_zone="America/Chicago",fallback=False,schema_version="chart-render-observation.v1",
+                        instants=[r["day"]+" 23:30:00 UTC" for r in fixture["rows"]])
+        reply = dict(binding=self.binding,observation=observed)
+        self.tamper(reply)
+        return reply
+
+
+class LookerRuntimeGate(unittest.TestCase):
+    project = dict(mode="migration",surfaces=["dashboard"],surface_routing={"source_platform":"looker"})
+
+    def test_synthetic_profile_has_corrected_controls_distinct_instants_and_dst(self):
+        broker = SyntheticRuntimeBroker()
+        result = R.qualify_looker_runtime(self.project,broker)
+        self.assertEqual((result["status"],result["completed"]),("rehearsal",9))
+        self.assertEqual({j["day"] for j in broker.jobs},{"2026-03-08","2026-08-14","2026-11-01"})
+        self.assertEqual(len(set(result["observations"])),9)
+        for job in broker.jobs:
+            req = job["request"]
+            self.assertEqual(req["zone"],"America/Chicago")
+            self.assertEqual(req["sample_indices"],[0,1,2])
+            self.assertEqual(job["fixture"]["data_origin"],"synthetic")
+            self.assertEqual(job["fixture"]["rows"][1]["n"],7340)
+            self.assertEqual(job["fixture"]["rows"][1]["instant"],job["day"]+"T23:30:00Z")
+            if req["renderer"]=="vegalite":
+                self.assertEqual(req["input_shape"],"utc-midnight-date")
+                transforms = job["spec"]["transform"]
+                self.assertEqual("utcyear" in transforms[0]["calculate"],job["variant"]!="early")
+                self.assertTrue(any("utcFormat" in t["calculate"] for t in transforms[1:]))
+            else:
+                self.assertEqual(req["input_shape"],"iso-day")
+                self.assertIsNone(job["spec"])
+
+    def test_missing_invalid_and_unapproved_runtime_does_not_qualify(self):
+        self.assertEqual(R.qualify_looker_runtime(self.project,None)["status"],"held")
+        broker = SyntheticRuntimeBroker()
+        for project in (dict(self.project,mode="refactor"),dict(self.project,surfaces=["app"]),
+                        dict(self.project,surface_routing=dict(source_platform="sigma"))):
+            self.assertEqual(R.qualify_looker_runtime(project,broker)["status"],"held")
+        broker.runtime_manifest = lambda: {"node":{}}
+        self.assertEqual(R.qualify_looker_runtime(self.project,broker)["status"],"held")
+        self.assertEqual(broker.jobs,[])
+        broker = SyntheticRuntimeBroker()
+        broker.valid = False
+        self.assertEqual(R.qualify_looker_runtime(self.project,broker)["status"],"held")
+
+    def test_unpinned_closure_or_unsafe_input_is_held_before_reservation(self):
+        for name,version in (("node","latest"),("vega","^5.0.0"),("vega-lite","5"),
+                             ("playwright-core","1.2.x"),("chromium","test")):
+            with self.subTest(name=name):
+                broker = SyntheticRuntimeBroker()
+                profile = broker.runtime_manifest()
+                profile[name]["version"] = version
+                broker.runtime_manifest = Mock(return_value=profile)
+                broker.reserve_isolated = Mock()
+                self.assertEqual(R.qualify_looker_runtime(self.project,broker)["status"],"held")
+                broker.reserve_isolated.assert_not_called()
+        for check, refusal in (("diagnostic_input",None),("external_resource",True)):
+            with self.subTest(check=check), patch.object(R.CUSTOM,check,return_value=refusal):
+                broker = SyntheticRuntimeBroker()
+                broker.reserve_isolated = Mock()
+                self.assertEqual(R.qualify_looker_runtime(self.project,broker)["status"],"held")
+                broker.reserve_isolated.assert_not_called()
+
+    def test_wrong_controls_fail_even_if_runtime_returns_a_well_shaped_record(self):
+        for change in (lambda r:r.update(observed_zone="UTC"), lambda r:r["marks"][1].update(coordinate=0),
+                       lambda r:r["ticks"][1].update(label="8/15/2026"),
+                       lambda r:r["marks"][1]["tooltip"].update(value="7341"),
+                       lambda r:r["runtime"].update(profile_sha256="1"*64),
+                       lambda r:r.update(instants=[]), lambda r:r["request"].update(input_shape="iso-day")):
+            broker = SyntheticRuntimeBroker()
+            broker.tamper = lambda reply: change(reply["observation"])
+            result = R.qualify_looker_runtime(self.project,broker)
+            self.assertEqual((result["status"],result["completed"]),("held",0))
+        for control in ["offset","early"]:
+            broker = SyntheticRuntimeBroker()
+            def mask(reply):
+                if broker.jobs[-1]["variant"]==control:
+                    reply["observation"]["marks"].clear()
+            broker.tamper = mask
+            self.assertEqual(R.qualify_looker_runtime(self.project,broker)["status"],"held")
 
 
 if __name__ == "__main__":

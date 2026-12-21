@@ -333,18 +333,24 @@ def dry_run(published, requests, *, looker=False):
         need(_text(key) and key not in seen, 'unique_presentation_key_required')
         seen.add(key)
         original = originals.get(key)
+        # The folder audit fingerprints the exact v2 GET. A scoped transport also
+        # supplies a comparable write shape which omits server-owned metadata.
+        source_tile = original
+        if looker and 'raw' in published and original is not None:
+            source_tile = published['raw']['queryPresentations']['data'][key]
+            need(digest(VISUAL.write_shape(source_tile))==digest(original), 'inconsistent_published_tile')
         tile = deepcopy(original)
         if not isinstance(tile, dict):
             status, reason, diff = 'skipped', 'missing_tile', None
         else:
             status, reason, diff = _repair(tile, req, looker=looker)
-            if looker and diff and 'before_sha256' in req and req['before_sha256'] != digest(original):
+            if looker and diff and 'before_sha256' in req and req['before_sha256'] != digest(source_tile):
                 status, reason, diff = 'skipped','tile_changed_since_inventory',None
         if diff:
             patches[key] = VISUAL.write_shape(tile)
         rows.append({'tile_key': key, 'field': req.get('field'), 'rule': req.get('rule'), 'status': status,
-                     'reason': reason, 'diff': diff, 'before_sha256': digest(original),
-                     'after_sha256': digest(tile if diff else original), 'owner_note': (
+                     'reason': reason, 'diff': diff, 'before_sha256': digest(source_tile),
+                     'after_sha256': digest(tile if diff else source_tile), 'owner_note': (
                          'Proposed change to ' + key + ' in ' + target['document_id'] + '\n' +
                          '\n'.join(unified_diff([diff['old']], [diff['new']], fromfile='published',
                                                 tofile='proposed', lineterm='')) +
@@ -396,6 +402,15 @@ def changes(left, right):
     return {'status': 'changed' if tiles or sections else 'no_changes', 'tiles': tiles, 'sections': sections}
 
 
+def looker_repair_session(project, operator, target, copy_target=None):
+    """Bind a Looker dashboard repair to a trusted session, never a project-supplied transport."""
+    need(INV.looker_migration(project), 'looker_dashboard_migration_required')
+    host = _module('looker_chart_transport').LookerChartTransport(
+        operator, _identity(target), _identity(copy_target) if copy_target is not None else None, VISUAL.write_shape,
+        digest, lambda *args: _module('looker_workbook_audit').recheck_publication(*args))
+    return RepairWorkflow(host, looker=True)
+
+
 class RepairWorkflow:
     """In-process adapter for a qualified host. No network transports or approval files in this package.
 
@@ -411,6 +426,8 @@ class RepairWorkflow:
         need(type(looker) is bool, 'explicit_migration_context_required')
         self.host = host
         self.looker = looker
+        self.scoped_transport = looker and getattr(host, 'requires_verified_cleanup', False) is True
+        self.mode = host.operator.mode if self.scoped_transport else None
 
     def _drafts(self, target):
         return draft_status(self.host.list_drafts(target), document_id=target['document_id'],
@@ -418,6 +435,8 @@ class RepairWorkflow:
 
     def _save(self, kind, data):
         value = {'kind': kind, 'data': deepcopy(data)}
+        if self.scoped_transport:
+            value['transport_mode'] = self.mode
         ref = self.host.save_private(value)
         need(_text(ref) and digest(self.host.load_private(ref)) == digest(value), 'durable_private_snapshot_required')
         return ref
@@ -425,6 +444,7 @@ class RepairWorkflow:
     def _load(self, ref, kind):
         value = self.host.load_private(ref)
         need(value['kind'] == kind, 'wrong_private_evidence_type')
+        need(value.get('transport_mode') == self.mode, 'wrong_transport_mode')
         return deepcopy(value['data'])
 
     def _current(self, target):
@@ -434,6 +454,8 @@ class RepairWorkflow:
 
     def _approve(self, action, target, binding):
         operation = {'action': action, 'target': _identity(target), **binding}
+        if self.scoped_transport:
+            operation['transport_mode'] = self.mode
         if self.looker:
             operation['migration_source'] = 'looker'
         approval = self.host.authorize(deepcopy(operation))
@@ -461,13 +483,21 @@ class RepairWorkflow:
         evidence = self._load(ref, 'draft_review')
         target = _identity(evidence['published']['target'])
         draft_id = evidence['draft_id']
+        if self.looker:
+            need(evidence['comparison']['status'] == 'no_changes', 'draft_has_changes')
         operation, approval = self._approve('archive_draft', target, {
+            **({'draft_sha256':digest(evidence['draft']), 'published_sha256':digest(evidence['published'])}
+               if self.scoped_transport else {}),
             'draft_id': draft_id, 'snapshot_sha256': digest(evidence), 'comparison': evidence['comparison']})
         with self.host.exclusive_edit(target):
             need(digest(self._current(target)) == digest(evidence['published']), 'published_changed_after_review')
             report = self._drafts(target)
             need(report['drafts'] == [evidence['metadata']] and digest(self.host.read_draft(target, draft_id)) == digest(evidence['draft']),
                  'draft_changed_after_review')
+            if self.looker and not self.scoped_transport:
+                confirm = getattr(self.host,'confirm_draft_owner',None)
+                need(callable(confirm) and confirm(deepcopy(operation),deepcopy(approval)) is True,
+                     'verified_draft_owner_required')
             self._reserve(operation, approval)
             self.host.archive_main_draft(target, draft_id)
             require_no_main_draft(self.host, target, looker=self.looker)
@@ -629,11 +659,21 @@ class RepairWorkflow:
             require_no_main_draft(self.host, target, looker=self.looker)
             completed = self._save('repair_write_result', {'baseline': baseline, 'readback': actual,
                 'payload': payload, 'operation': operation, 'approval': approval})
+            review = {}
+            if self.scoped_transport:
+                try:
+                    check = self.host.recheck_workbook(baseline,actual)
+                    review['workbook_review'] = self._save('repair_workbook_review', check)
+                    review['workbook_status'] = check['status']
+                except (ValueError, TypeError, KeyError, OSError, AttributeError):
+                    review['workbook_status'] = 'held'
+                if review['workbook_status'] != 'verified':
+                    return {'status':'workbook_review_held', 'write_evidence':completed, 'actual':actual, **review}
             return {'status': 'verified_readback' if _matches_patch(baseline['state'], payload, actual['state'])
                     else 'readback_mismatch',
-                    'write_evidence': completed, 'actual': actual}
+                    'write_evidence': completed, 'actual': actual, **review}
 
-    def publish_rehearsed(self, rehearsal_ref):
+    def publish_rehearsed(self, rehearsal_ref, *, cleanup_ref=None):
         rehearsal = self._load(rehearsal_ref, 'verified_rehearsal')
         source = self._load(rehearsal['source'], 'repair_source')
         target = _identity(source['target'])
@@ -648,8 +688,20 @@ class RepairWorkflow:
                              for row in plan['rows'] if row['status'] == 'proposed']}
         if self.looker:
             copy = self._load(rehearsal['copy'], 'created_repair_copy')
-            need(copy['origin']==target and self.host.verify_private_copy(copy['target'],copy['creation']) is True
-                 and digest(self._current(copy['target'])) == digest(copy['readback']), 'rehearsal_copy_changed')
+            need(copy['origin']==target, 'rehearsal_copy_changed')
+            if self.scoped_transport:
+                need(_text(cleanup_ref), 'verified_copy_cleanup_required')
+                cleanup = self._load(cleanup_ref, 'copy_cleanup')
+                op = cleanup['operation']
+                need(cleanup['copy']==rehearsal['copy'] and op['target']==copy['target']
+                     and op['action']=='delete_rehearsal_copy' and op['creation']==copy['creation']
+                     and op['expected_sha256']==digest(copy['readback'])
+                     and cleanup['approval']['binding_sha256']==digest(op)
+                     and self.host.absent(copy['target']) is True, 'verified_copy_cleanup_required')
+                binding['cleanup_sha256'] = digest(cleanup)
+            else:
+                need(self.host.verify_private_copy(copy['target'],copy['creation']) is True
+                     and digest(self._current(copy['target'])) == digest(copy['readback']), 'rehearsal_copy_changed')
         outcome = self._apply(target, baseline, plan['payload'], 'publish_chart_repair', binding, rehearsal=rehearsal)
         actual = outcome.pop('actual')
         if outcome['status'] == 'verified_readback':
@@ -696,6 +748,8 @@ class RepairWorkflow:
         """Coordinate rehearsal, approved live repair and separately scoped cleanup, with a durable outcome."""
         flow = None if self.looker else self.rehearse(target, requests, copy_target, samples)
         report = {'target': _identity(target)}
+        if self.scoped_transport:
+            report['transport_mode'] = self.mode
         try:
             if flow is None:
                 flow = self.rehearse(target, requests, copy_target, samples)
@@ -703,7 +757,13 @@ class RepairWorkflow:
             if 'receipt' in flow:
                 report['rehearsal_receipt'] = report.pop('receipt')
             if flow['status'] == 'rehearsed':
-                report.update(self.publish_rehearsed(flow['rehearsal']))
+                if self.scoped_transport:
+                    # A refused or uncertain cleanup holds dispatch. Never retry it in finally.
+                    report['cleanup'] = 'pending'
+                    report['cleanup'] = self.cleanup_copy(flow['copy_evidence'])
+                    report.update(self.publish_rehearsed(flow['rehearsal'], cleanup_ref=report['cleanup']))
+                else:
+                    report.update(self.publish_rehearsed(flow['rehearsal']))
         except DraftConflict as exc:
             report.update(status='blocked_by_draft', draft=exc.report)
         except (ValueError, KeyError, TypeError, OSError) as exc:
@@ -716,7 +776,7 @@ class RepairWorkflow:
                 if isinstance(exc, RepairError):
                     report['reason'] = str(exc)
         finally:
-            if 'copy_evidence' in report:
+            if 'copy_evidence' in report and 'cleanup' not in report:
                 try:
                     report['cleanup'] = self.cleanup_copy(report['copy_evidence'])
                 except (ValueError, KeyError, TypeError, OSError) as exc:
@@ -749,6 +809,10 @@ def main():
         project.write_json(root / args.output, plan)
         print(json.dumps({'path': args.output, 'rows': len(plan['rows']), 'writes': 0}))
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        if isinstance(exc, ValueError) and exc.args in (('current_user_only_windows_acl_required',),
+                                                       ('private_windows_dacl_required',)):
+            parser.exit(2, 'Could not verify the private repair inputs (current_user_only_windows_acl_required). '
+                           'Use a private local project folder accessible only to your account.\n')
         parser.exit(2, 'Could not verify the private repair inputs (' + type(exc).__name__ + ').\n')
 
 

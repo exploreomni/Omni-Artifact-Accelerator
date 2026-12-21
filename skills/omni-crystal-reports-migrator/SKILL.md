@@ -5,6 +5,8 @@ description: Inventory and migrate Crystal report requirements into native Omni 
 
 # Crystal Reports migration
 
+Never run diagnostics on third-party pages or load scripts from a CDN to debug. Use synthetic data only in an approved, isolated offline runner with outbound traffic blocked. Require explicit approval for exact version and integrity pins before loading dependencies. If unavailable, stop that test and report it unverified. Preserve authorized native Omni App resources and governed QA. [Debugging rules](../omni-artifact-accelerator/references/dependency-policy.md#diagnostic-execution)
+
 Work through the [orchestrator](../omni-artifact-accelerator/SKILL.md) using the
 distinct `report` surface and existing A–F gates. Reuse source evidence from the
 [BusinessObjects specialist](../omni-businessobjects-migrator/SKILL.md) when it

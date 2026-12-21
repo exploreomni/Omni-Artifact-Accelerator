@@ -6,7 +6,31 @@ Use the scoped registration below by default for new Looker dashboard migration 
 
 1. Construct a `LookerWave(spec_path, main_target)` for every pinned dashboard and saved state at the same main destination. Keep the complete roster across waves. Build `groups` as a list of `(adapter, wave_id)` pairs.
 2. Pass `omni_wave_parity.migration_portfolio(groups)` intact as the portfolio argument of DMA's `looker_workbook_plan.prepare_branch`. This registers the exact cases and dependencies without running queries. A scoped standalone model request carries the returned `looker_regression` key beside the remaining three-key portfolio. Keep the same scope through merge. Avoid reducing the registered list to the selected cases.
-3. Review the pre-merge report, including unaffected cases, candidate reasons, plan and data counts. Safe additions use zero regression data queries. The default checks up to three existing tile plans per edited Topic. Set `sample_size=0` to skip the optional sample. Use `full_sweep=True` only on explicit request. Changed SQL requires data comparison. Failures, incomplete results and unstable main observations hold the merge. Check first-time source parity on main separately.
+3. Review the pre-merge report, including unaffected cases, candidate reasons, plan and data counts. Safe additions use zero regression data queries. The default samples up to three distinct existing tiles per edited Topic and per Topic using a touched view, including aliases. Inspect `topic_samples` for eligible and sampled totals and any zero-sample reason. Set `sample_size=0` to skip the optional sample. Use `full_sweep=True` only on explicit request. Different SQL on a sample holds for review with no data run. A semantic candidate with changed SQL needs data comparison. Failures, incomplete results and unstable main observations hold the merge. Check first-time source parity on main separately.
+
+For DMA's packaged Looker host, build the private companion in the approved
+process using `omni_wave_parity.private_regression_inputs(groups, mode=mode, authenticate=verifier)`.
+Use the same complete groups. Declare only genuinely first-time wave IDs in
+`initial_waves`. The live route reopens the original pins and requires
+independent authentication of prior comparison evidence. Keep the private
+query bodies, filters and principal bindings out of the public registration,
+chat and ordinary receipts. Pass the private object directly to DMA's
+`LookerWaveHost`. A synthetic fixture cannot be upgraded to live evidence.
+
+For repeated checks, keep DMA's private index on the same authorized wave.
+Check both `portfolio_bound` steps for inventory freshness and counts. A cache
+hit never substitutes for an independently checked workbook, identity or policy.
+The receipt reader recomputes selection without the index. Keep predicate
+comparisons and raw validation in the private store referenced by
+`looker_governance.v2`. Legacy receipts remain historical evidence.
+
+Display-only metadata edits should report zero document reads and zero
+queries on the default path. A stale inventory is a hold. Review the redacted
+governance proof for each changed access rule on both revisions. A pair of
+unrestricted plans is insufficient. Require either a proven restricted-user
+comparison or a dated, independently authenticated manual observation for
+each affected Topic. Do not attach credentials or private observations to
+the handoff. An older receipt remains historical evidence only.
 
 For migrated workbooks add `regression_workbook` to the private comparison spec. Its `document` pins a single workbook audit document by path and SHA-256. Map source element IDs to saved query keys in `tiles`. Pin nonempty raw `controls` so their digest can be checked. Supply both component evidence and the verified combined readback for rebuilt merged tiles. Unknown references widen selection. Keep every component of a tile together. The qualified host must independently check current dependencies, workbook name conflicts, prior parity and access before any case can be excluded.
 

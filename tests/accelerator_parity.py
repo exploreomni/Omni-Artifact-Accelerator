@@ -20,13 +20,13 @@ OAA = Path(__file__).resolve().parents[1]
 DMA = OAA.parent / 'Data-Model-Accelerator'
 PY = [sys.executable, '-I', '-S', '-B']
 # Pinned counts catch accidental test loss or discovery changes. The first seven
-# suites cover the 83 governance checks, including 9 NTFS cases.
+# suites cover the 88 governance checks, including 9 NTFS cases.
 GOVERNANCE = (
     ('oaa', 'test_windows_files', 10),
     ('dma', 'test_windows_handoff_files', 4),
     ('oaa', 'looker_workbook_journey', 3),
-    ('oaa', 'test_looker_workbook_audit', 26),
-    ('dma', 'test_looker_workbook_plan', 14),
+    ('oaa', 'test_looker_workbook_audit', 29),
+    ('dma', 'test_looker_workbook_plan', 16),
     ('oaa', 'test_looker_row_limits', 14),
     ('dma', 'test_looker_promotion', 12),
 )

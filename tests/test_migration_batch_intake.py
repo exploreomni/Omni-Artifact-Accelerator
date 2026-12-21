@@ -64,6 +64,74 @@ class Graph:
 
 
 class BatchTests(unittest.TestCase):
+    def test_looker_resolution_link_version_retry_and_protected_cells(self):
+        cols = {**COLS,'url':'Dashboard','resolution':'Resolution','reworked':'Reworked (Y/N)'}
+        del cols['notes'],cols['topic']
+        req = dict(platform='looker',target=TARGET,asset_type='dashboard',asset_id='007',columns=cols,
+                   url='https://tenant.example/dashboards/one',resolution='Reviewed total',reworked='Y')
+        host = Graph()
+        host.headers = ['Number','Resolution','Kind','Owner','Reworked (Y/N)','Dashboard']
+        host.rows = [['007','','Dashboard','Human','',req['url']],['008','','Look','Other','','']]
+        host.write_policy = lambda target: dict(looker_signoff_columns=cols,release_roles=[])
+        host.workbook_version = lambda target: str(len(host.writes))
+        host.verify_looker_target = lambda *a: a[-1] == req['url']
+        original = host.get
+        formulas = ['']*6
+        def get(path):
+            value = original(path)
+            if 'formulas' in value:
+                value['formulas'] = [formulas[:]]
+            return value
+        host.get = get
+        graph = T.GraphTable(host,TARGET)
+        preview = graph.prepare_looker_signoff(req)
+        self.assertEqual([c['address'] for c in preview['cells']], ['B2','E2'])
+        session = T.GraphSession('fixture-token','fixture-session',TARGET,host.authorized_edit,host.write_policy)
+        with self.assertRaisesRegex(ValueError,'version_reader_required'):
+            T.GraphTable(session,TARGET).prepare_looker_signoff(req)
+        with self.assertRaisesRegex(ValueError,'readback_host_required'):
+            T.GraphTable(session,TARGET).apply_looker_signoff(preview)
+        host.rows[1][-1] = req['url']
+        with self.assertRaisesRegex(ValueError, 'ambiguous'):
+            graph.apply_looker_signoff(preview)
+        host.rows[1][-1] = ''
+        with self.assertRaises(ValueError):
+            graph.prepare_looker_signoff(dict(req,asset_type='Look',asset_id='008'))
+        host.rows[0][3] = 'Changed'
+        with self.assertRaisesRegex(ValueError,'preview_changed'):
+            graph.apply_looker_signoff(preview)
+        host.rows[0][3] = 'Human'
+        host.deny = True
+        with self.assertRaises(PermissionError):
+            graph.apply_looker_signoff(preview)
+        host.deny = False
+        with patch.object(host,'workbook_version',return_value='r2'):
+            with self.assertRaisesRegex(ValueError,'preview_changed'):
+                graph.apply_looker_signoff(preview)
+        with patch.object(host,'verify_looker_target',return_value=False):
+            with self.assertRaisesRegex(ValueError,'target_unverified'):
+                graph.apply_looker_signoff(preview)
+        formulas[1] = '=A2'
+        with self.assertRaisesRegex(ValueError,'formula_changed'):
+            graph.apply_looker_signoff(preview)
+        formulas[1] = ''
+        self.assertEqual(host.writes, [])
+        host.interrupt = True
+        self.assertEqual(graph.apply_looker_signoff(preview)['status'],'reconcile')
+        with self.assertRaisesRegex(ValueError,'preview_changed'):
+            graph.apply_looker_signoff(preview)
+        host.interrupt = False
+        session = T.GraphSession('fixture-token','fixture-session',TARGET,host.authorized_edit,host.write_policy,
+                                 workbook_version=host.workbook_version, verify_looker_target=host.verify_looker_target)
+        session.get, session.patch = host.get, host.patch
+        graph = T.GraphTable(session,TARGET)
+        for _ in range(2):
+            self.assertEqual(graph.apply_looker_signoff(graph.prepare_looker_signoff(req))['status'],'verified')
+        self.assertEqual(host.writes,['B2','E2'])
+        self.assertEqual(host.rows[0][3],'Human')
+        self.assertEqual(host.rows[0][4],'Y')
+        with self.assertRaises(ValueError):
+            graph.prepare_looker_signoff(dict(req,resolution='=unsafe'))
     def test_access_is_bound_to_both_populations_and_redacted(self):
         private=copy.deepcopy(CONFIG)
         data=P.assess(private,{})

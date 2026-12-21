@@ -5,7 +5,6 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import tempfile
 import threading
 from types import SimpleNamespace
 import unittest
@@ -15,6 +14,9 @@ SCRIPTS = Path(__file__).resolve().parents[1] / 'skills/omni-artifact-accelerato
 spec = importlib.util.spec_from_file_location('snapshot_project_fixture', SCRIPTS / 'analyst_project.py')
 P = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(P)
+project_spec = importlib.util.spec_from_file_location('snapshot_project_root', Path(__file__).with_name('private_project.py'))
+projects = importlib.util.module_from_spec(project_spec)
+project_spec.loader.exec_module(projects)
 V = P.validation_helper()
 O = P.routing_helper('task_operations')
 W = P.routing_helper('delivery_workflow')
@@ -22,10 +24,7 @@ W = P.routing_helper('delivery_workflow')
 
 class SnapshotTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name).resolve() / 'engagement'
-        self.root.mkdir()
+        self.root = projects.private_project(self)
         self.input = self.root / 'input.json'
         self.input.write_text('{"value":1}')
 
@@ -177,7 +176,7 @@ class SnapshotTests(unittest.TestCase):
                     P.read_json(self.input)
 
     def test_source_manifest_reuses_hashes_but_detects_inventory_additions(self):
-        package = Path(self.temp.name).resolve() / 'package'
+        package = self.root.parent / 'package'
         package.mkdir()
         (package / 'package.json').write_text('{}')
         (package / 'skills').mkdir()
@@ -206,9 +205,7 @@ class SnapshotTests(unittest.TestCase):
 
 class StatusSnapshotTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name).resolve()
+        self.root = projects.private_project(self)
         self.project = {'schema_version': 1, 'kind': 'omni_analyst_project', 'id': 'original-fixture',
             'name': 'Original status fixture', 'mode': 'enhancement', 'surfaces': ['app'],
             'sources': [], 'artifacts': [], 'decisions': [], 'open_questions': []}

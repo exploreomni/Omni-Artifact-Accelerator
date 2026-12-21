@@ -21,7 +21,7 @@ class TableauDmaJourney(e.MigrationJourney):
         original = Path(captured["output"])
         inventory = self.root / "inputs/tableau-inventory.json"
         inventory.write_bytes(t.b.encoded(captured["inventory"]))
-        self.source_paths = [str(original.relative_to(self.root)), str(inventory.relative_to(self.root))]
+        self.source_paths = [original.relative_to(self.root).as_posix(), inventory.relative_to(self.root).as_posix()]
         for index, path in enumerate(self.source_paths):
             e.ap.register(self.root, "sources", path, "tableau-" + str(index))
         self.source_pins = {path: e.sha(self.root / path) for path in self.source_paths}

@@ -45,7 +45,7 @@ def setup_source(root, *, evidence=False, inventory_transform=None):
     request, result = f.prepare(root / 'inputs', inventory_transform=inventory_transform)
     if evidence:
         _, result = f.add_results(root / 'inputs', request, result)
-    original = str(Path(result['output']).relative_to(root))
+    original = Path(result['output']).relative_to(root).as_posix()
     inventory = f.T.translate(Path(result['output']).read_bytes(), 'webfocus-capture')
     put(root, 'inputs/webfocus-inventory.json', inventory)
     for path in (original, 'inputs/webfocus-inventory.json'):
@@ -98,7 +98,7 @@ class WebfocusWorkflow(unittest.TestCase):
             'data_watermark': attachment['freshness']['data_watermark'], 'freshness_reference': attachment['freshness']['reference'],
             'result_scope': attachment['result_scope'],
             'result_context_reference': attachment['observed_state']['result_context']['reference']}
-        raw_path = str((Path(self.result['output']).parent / attachment['path']).relative_to(self.root))
+        raw_path = (Path(self.result['output']).parent / attachment['path']).relative_to(self.root).as_posix()
         put(self.root, 'evidence/target.json', [{'region': 'West', 'quantity': '1.100000000000000001'},
                                              {'region': 'East', 'quantity': '2.00'}])
         put(self.root, 'evidence/candidate.json', {'kind': 'synthetic_candidate'})

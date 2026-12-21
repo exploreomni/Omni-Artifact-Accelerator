@@ -74,7 +74,7 @@ Save `oaa-sigma-host.v1` with these fields in the engagement:
 | `timeout_seconds` | Integer 1–300 for each bounded child process |
 
 Hashes detect drift; they do not authenticate approval, prove closure completeness
-against malicious same-account code or isolate a compromised child. The trusted
+against malicious same-account code or isolate an untrusted child process. The trusted
 host owns those boundaries. Local stdio is not a remote multi-tenant service.
 
 ## 3. Activate only the selected source operations

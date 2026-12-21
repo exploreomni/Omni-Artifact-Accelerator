@@ -27,6 +27,26 @@ class QualifiedFixture:
 
 
 class HostEntryTests(unittest.TestCase):
+    def test_every_host_and_direct_skill_carries_the_portable_diagnostic_rule(self):
+        root = SCRIPT.parents[3]
+        package = json.loads((root / 'package.json').read_text(encoding='utf-8'))
+        entries = ['AGENTS.md', 'CLAUDE.md', '.cursor/rules/omni-artifact-entry.mdc']
+        entries.extend('skills/' + name + '/SKILL.md' for name in package['skills'])
+        for relative in entries:
+            with self.subTest(entry=relative):
+                header = (root / relative).read_text(encoding='utf-8')[:1500]
+                self.assertIn(P.DEBUG_RULE, header)
+                self.assertIn('references/dependency-policy.md', header)
+        self.assertIn(P.DEBUG_RULE, (self.root / 'START_HERE.md').read_text(encoding='utf-8'))
+
+    def test_host_verification_never_authorizes_diagnostic_execution(self):
+        for mode in ('inline', 'delegated', 'instruction_guided'):
+            self.request['host']['execution_mode'] = mode
+            for provider in (None, QualifiedFixture()):
+                result = H.check(self.root, self.request, provider=provider)
+                self.assertEqual(result['diagnostics'], {'rule': P.DEBUG_RULE, 'execution_authorized': False,
+                                                         'browser_script_injection_allowed': False})
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)

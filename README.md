@@ -226,6 +226,8 @@ For a Domo **Pro Code App**, the specialist inventories the deployed instance, d
 
 ## Start in your agent host
 
+[Diagnostic safety](skills/omni-artifact-accelerator/references/dependency-policy.md#diagnostic-execution) applies on every host. An unavailable chart runtime leaves that check unverified. The accelerator restricts reproductions to synthetic inputs in qualified offline workers and preserves authorized native Omni App resources and governed QA.
+
 Use the [quick start](#quick-start) for a local coding assistant. Opening the parent folder gives the assistant access to the checkout and a place to save your work beside it. The starter message points directly at the checked-out instructions.
 
 If you open **only the repository** in Cursor, Claude Code or Codex, its own [Cursor rule](.cursor/rules/omni-artifact-entry.mdc), [CLAUDE.md](CLAUDE.md) or [AGENTS.md](AGENTS.md) is at the project root. When your assistant needs to create the project folder beside the checkout, grant access to that location. For automatic Cursor rule discovery in a multi-folder workspace, include the checkout itself as a workspace folder. [Cursor setup guide](skills/omni-artifact-accelerator/references/cursor-entry.md)

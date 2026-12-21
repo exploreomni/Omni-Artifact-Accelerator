@@ -290,7 +290,7 @@ class VisualTest(unittest.TestCase):
                 capfile=Path(result['output'])
                 self.write('metadata.json',metadata)
                 def pin(path):
-                    return {'path':str(path.relative_to(self.root)),'sha256':f.F.raw_sha(path.read_bytes())}
+                    return {'path':path.relative_to(self.root).as_posix(),'sha256':f.F.raw_sha(path.read_bytes())}
                 cap_pin=pin(capfile)
                 self.fid=fixture.A.dashboard_fidelity(self.root,{'capture':cap_pin,'scope':['tile-trend'],
                                          'metadata':{case:pin(self.root/'metadata.json')}})
@@ -331,6 +331,33 @@ class VisualTest(unittest.TestCase):
         self.assertEqual(cfg[1]['type'],'progress')
         self.assertEqual(cfg[1]['config']['comparison']['field']['name'],'items.period')
 
+    def test_owned_native_note_slot_and_known_legend_title_only(self):
+        payload,_ = self.build()
+        reference = copy.deepcopy(payload['queryPresentations']['data']['1'])
+        reference['visConfig']['visConfig']['config']['legend'] = {'title':'Volume'}
+        self.state['queryPresentations']['data']['2']=reference
+        self.state['queryPresentations']['order'].append('2')
+        self.own['query_keys'].append('2')
+        self.own['container_keys'].append('note')
+        self.binding['note_container_key']='note'
+        self.state['containers'][0]['children'].append({'type':'inline-text','instanceKey':'note','content':''})
+        self.binding['qualifications']=[{'property':'chart.legend_title','rule_id':'CH-15',
+            'reference_key':'2','reference_tile_sha256':N.digest(reference),'observation_ref':'reference',
+            'value_sha256':N.digest('Volume'),'paths':[['legend','title']]}]
+        self.presentation['operations'] += [op('CH-15','chart.legend_title','Volume'),
+            op('TX-6','tile.note',dict(text='One\nTwo',display='below',state='expanded'),'container')]
+        self.inspect['snapshot_sha256']=N.digest({k:v for k,v in self.inspect.items() if k!='snapshot_sha256'})
+        out,record=self.build()
+        config=out['queryPresentations']['data']['1']['visConfig']['visConfig']['config']
+        self.assertEqual(config['legend'],{'title':'Volume'})
+        self.assertEqual(out['containers'][0]['children'][-1]['content'],'One\nTwo')
+        self.assertFalse(record['report']['generated_custom_keys'])
+        self.presentation['operations'][-1]['value']['display']='hover'
+        self.binding.pop('qualifications')
+        out,record=self.build()
+        self.assertNotIn('containers',out)
+        self.assertEqual([r['result'] for r in record['report']['operations'][-2:]],['requires_review']*2)
+
     def test_captured_renderer_qualification_and_exact_state(self):
         self.presentation['operations'].append(op('CH-8','chart.band_spacing',0.2))
         payload,_=self.build()
@@ -352,13 +379,21 @@ class VisualTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'reference_tile_or_fields_changed'):
             self.build()
 
+    @unittest.skipIf(sys.platform == 'win32', 'Packaged Omni CLI adapter unavailable on native Windows; use the host version preview')
     def test_frozen_unreviewed_draft_requires_real_preview_authorization(self):
+        self._frozen_preview(managed=False)
+
+    if sys.platform == 'win32':
+        def test_managed_frozen_preview(self):
+            self._frozen_preview(managed=True)
+
+    def _frozen_preview(self, *, managed):
         stage_spec=importlib.util.spec_from_file_location('visual_stage_fixture',Path(__file__).with_name('test_native_stage_gate.py'))
         stage=importlib.util.module_from_spec(stage_spec)
         stage_spec.loader.exec_module(stage)
         lifecycle=stage.NativeStageGateTests()
         self.addCleanup(lifecycle.doCleanups)
-        f=lifecycle.fixture('dashboard')
+        f=lifecycle.fixture('dashboard', managed=managed)
         adapter=f.adapter
         adapter.state=self.state
         self.bindings['target']['origin']=adapter.target.base_url
@@ -386,6 +421,14 @@ class VisualTest(unittest.TestCase):
                 adapter.execute(native_id,'release')
             with self.assertRaisesRegex(ValueError,'confirm private destination'):
                 adapter.preview(native_id,lambda binding:{'authorized':True})
+            def authorize(binding):
+                return {'authorized':True,'binding_sha256':N.digest(binding),
+                        'private_draft_verified':True,'reference':'qualified-host'}
+            if managed:
+                adapter.stage_host.allow = False
+                with self.assertRaisesRegex(ValueError,'authorization must cover the exact write'):
+                    adapter.preview(native_id,authorize)
+                adapter.stage_host.allow = True
             self.assertEqual(adapter.patch_count,0)
             def cli(args,body=None,**kwargs):
                 if args[0:2]==['documents','v2-patch-draft-by-identifier'] and body is not None:
@@ -396,8 +439,7 @@ class VisualTest(unittest.TestCase):
                 return original(args,body,**kwargs)
             original=adapter._cli
             with patch.object(adapter,'_cli',cli):
-                receipt=adapter.preview(native_id,lambda binding:{'authorized':True,'binding_sha256':N.digest(binding),
-                    'private_draft_verified':True,'reference':'qualified-host'})
+                receipt=adapter.preview(native_id,authorize)
             self.assertEqual(receipt['status'],'readback_matched')
             self.assertFalse(receipt['published'])
             with self.assertRaisesRegex(ValueError,'already has a write intent'):

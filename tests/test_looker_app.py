@@ -133,7 +133,7 @@ class LookerAppTests(unittest.TestCase):
         project["surfaces"] = ["dashboard", "app"] if surface == "both" else [surface]
         self.write("project.json", project)
         result = source.capture_fixture(self.root / "inputs/looker-capture")
-        self.original = str(Path(result["output"]).relative_to(self.root))
+        self.original = Path(result["output"]).relative_to(self.root).as_posix()
         self.write("inventory.json", result["inventory"])
         v.prepare(self.root, self.original, "inventory.json", "looker-requirements.json")
         req = v.load(self.root, "looker-requirements.json")

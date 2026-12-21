@@ -46,7 +46,7 @@ def setup_source(root, *, evidence=False):
     if evidence:
         (root / 'inputs/supplied/result.csv').write_bytes(b'place,value\nWest,1.10\nEast,2.20\n')
         result = f.C.import_evidence(Path(result['output']), f.evidence_spec(), root / 'inputs/supplied')
-    original = str(Path(result['output']).relative_to(root))
+    original = Path(result['output']).relative_to(root).as_posix()
     inventory = b.T.translate(Path(result['output']).read_bytes(), 'metabase-capture')
     put(root, 'inputs/metabase-inventory.json', inventory)
     for path in (original, 'inputs/metabase-inventory.json'):
@@ -107,7 +107,7 @@ class MetabaseWorkflow(unittest.TestCase):
         put(self.root, 'contracts/visual.json', self.req)
         binding = {k: case['source_binding'][k] for k in ('object_key', 'state_sha256', 'definition_fingerprint', 'attachment_id')}
         binding.update(capture_content_hash=captured['content_hash'], attachment_sha256=a['sha256'])
-        raw_path = str((Path(self.original).parent / a['path']))
+        raw_path = (Path(self.original).parent / a['path']).as_posix()
         profile = {'schema_version': 1, 'format': 'csv', 'encoding': 'utf-8', 'subtotal_policy': 'preserve', 'headers': ['place', 'value'], 'columns': [
             {'ordinal': 0, 'name': 'place', 'type': 'string', 'nullable': False, 'null_tokens': []},
             {'ordinal': 1, 'name': 'quantity', 'type': 'number', 'nullable': False, 'null_tokens': [],

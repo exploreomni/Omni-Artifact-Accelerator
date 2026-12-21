@@ -20,10 +20,11 @@ class PowerBINativeTests(unittest.TestCase):
     capture = prior.StandaloneTests.capture
     execute = prior.StandaloneTests.execute
     complete = prior.StandaloneTests.complete
+    record_cases = prior.StandaloneTests.record_cases
 
     def configure(self):
         result = source.capture_fixture(self.root / 'inputs/powerbi-capture')
-        self.original = str(Path(result['output']).relative_to(self.root))
+        self.original = Path(result['output']).relative_to(self.root).as_posix()
         self.write('inventory.json', result['inventory'])
         native.WORKFLOW.prepare(self.root, self.original, 'inventory.json', 'powerbi-requirements.json')
         req = native.WORKFLOW.load(self.root, 'powerbi-requirements.json')

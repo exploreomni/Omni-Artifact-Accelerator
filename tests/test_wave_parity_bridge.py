@@ -53,6 +53,27 @@ class BridgeTests(unittest.TestCase):
             with self.subTest(error=error), self.assertRaisesRegex(ValueError,error):
                 self.adapter.compare_main([case],revision,mode=mode,authenticate=lambda _:True)
 
+    def test_private_inputs_pin_exact_request_state_and_prior_parity(self):
+        groups = [(self.adapter, 'current')]
+        handoff = bridge.private_regression_inputs(groups, mode='simulation')
+        cid = self.case['case_id']
+        self.assertEqual(handoff['portfolio']['cases'], [self.case])
+        self.assertEqual(set(handoff['prior']), {cid})
+        request = handoff['requests'][cid]
+        self.assertEqual(request['principal_ref'], 'subject-b')
+        self.assertEqual(request['binding']['numeric_fields'], ['Count'])
+        self.assertEqual(bridge.W.digest(request['query_proof']), self.case['query_sha256'])
+        self.assertEqual(fixtures.F.sha(dict(query=request['binding']['query'], resultType='csv',
+                                             formatResults=False)), request['query_proof']['target_request_sha256'])
+        self.assertNotIn('requests', bridge.migration_portfolio(groups))
+        initial = bridge.private_regression_inputs(groups, mode='simulation', initial_waves=['current'])
+        self.assertFalse(initial['prior'])
+        with self.assertRaisesRegex(ValueError, 'parity_evidence_mode'):
+            bridge.private_regression_inputs(groups, mode='qualified_host', authenticate=lambda _:True)
+        self.f.file(self.path.name, {**self.manifest, 'changed':True})
+        with self.assertRaisesRegex(ValueError, 'spec_changed'):
+            bridge.private_regression_inputs(groups, mode='simulation')
+
     def test_different_origin_branch_scope_and_changed_comparison_policy(self):
         for main in [{**self.main,'instance_url':'https://elsewhere.omni.test'},{**self.main,'branch_id':'dev'}]:
             with self.assertRaisesRegex(ValueError,'main_destination'):

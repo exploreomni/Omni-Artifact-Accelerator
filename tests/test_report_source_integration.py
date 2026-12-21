@@ -105,7 +105,7 @@ class ReportSourceIntegration(unittest.TestCase):
         _,_,_,_,binding=F.comparison_fixture(capture); raw=source/'results.csv'
         normalized=F.C.normalize_results(raw.read_bytes(),F.profile(),binding)
         put(root,'evidence/normalized.json',normalized)
-        record={'file':W.pin(root,'evidence/normalized.json'),'raw_file':W.pin(root,str(raw.relative_to(root))),'format':'report-normalized'}
+        record={'file':W.pin(root,'evidence/normalized.json'),'raw_file':W.pin(root,raw.relative_to(root).as_posix()),'format':'report-normalized'}
         self.assertEqual(W.rows(root,record),normalized['rows'])
         normalized['rows'][0]['amount']='0'; put(root,'evidence/changed.json',normalized); record['file']=W.pin(root,'evidence/changed.json')
         with self.assertRaisesRegex(ValueError,'report_normalization_changed'): W.rows(root,record)

@@ -19,11 +19,16 @@ W = module('oaa_wave_contract',HERE/'omni_wave_receipt.py')
 A = module('oaa_wave_looker',HERE.parents[1]/'omni-artifact-translator/scripts/looker_parity.py')
 
 
-def regression_scope(portfolio, bindings, *, full_sweep=False, sample_size=3, budget_seconds=3600):
+def regression_scope(portfolio, bindings, *, full_sweep=False, sample_size=3, budget_seconds=3600,
+                     promotions=None, topic_regression=None):
     """Bind a complete Looker migration roster to the exact registered cases."""
     scope = {'kind':'looker_model_regression.v1','mode':'migration','platform':'looker','surface':'dashboard',
              'full_sweep':full_sweep,'sample_size':sample_size,'budget_seconds':budget_seconds,
              'bindings':deepcopy(bindings)}
+    if promotions is not None:
+        scope['promotions'] = deepcopy(promotions)
+    if topic_regression is not None:
+        scope['topic_regression'] = deepcopy(topic_regression)
     return W.checked_looker_scope(scope, portfolio)
 
 
@@ -42,6 +47,66 @@ def migration_portfolio(groups, **options):
     portfolio = {'wave_ids':sorted({c['wave_id'] for c in cases}),
                  'dashboard_ids':sorted({c['dashboard_id'] for c in cases}), 'cases':cases}
     return {**portfolio, 'looker_regression':regression_scope(portfolio, bindings, **options)}
+
+
+def private_regression_inputs(groups, *, mode, initial_waves=(), authenticate=None):
+    """Rebuild private request material from checked OAA pins. Never serialize in a wave plan.
+
+    Pair this with the public migration_portfolio. The operator must independently
+    authenticate the complete population and the active principal before dispatch.
+    """
+    groups = list(groups)
+    roster = migration_portfolio(groups)
+    bindings = roster.pop('looker_regression')['bindings']
+    W.need(mode in ('simulation', 'qualified_host') and W.names(list(initial_waves))
+           and set(initial_waves) <= set(roster['wave_ids']), 'private_wave_scope')
+    expected = 'live_tenant' if mode == 'qualified_host' else 'synthetic_fixture'
+    cases = {c['case_id']: c for c in roster['cases']}
+    requests, prior = {}, {}
+    for original, wave_id in groups:
+        wave = LookerWave(original.path, original.main)
+        W.need(wave.spec_sha256 == original.spec_sha256 and wave.capture['evidence_mode'] == expected,
+               'parity_evidence_mode')
+        members, revisions = [], set()
+        for key in wave.cases:
+            inputs, query = wave._inputs(key, with_request=True)
+            item, ctx, _, obs = inputs
+            case = wave._baseline(key, wave_id, inputs)
+            cid = case['case_id']
+            W.need(cases[cid] == case and cid not in requests, 'parity_case_changed')
+            members.append(case)
+            runtime = obs['observations']['target']['runtime']
+            W.need(not A.runtime_issues(runtime, wave.preflight, ctx, 'target')
+                   and all(runtime.get(k) == v for k, v in wave.main.items()), 'parity_target_scope')
+            revisions.add(runtime['model_revision'])
+            profile = item['profiles']['target']
+            headers = profile['headers']
+            columns = sorted(profile['columns'], key=lambda c: c['ordinal'])
+            types = {c['target']:c['type'] for c in item['columns']}
+            W.need(profile['format'] == 'csv' and headers and len(headers) == len(set(headers))
+                   and len(columns) == len(headers) == len(types)
+                   and [c['ordinal'] for c in columns] == list(range(len(headers)))
+                   and {c['field'] for c in columns} == set(types), 'parity_csv_columns')
+            requests[cid] = {
+                'case_sha256': W.digest(case), 'principal_ref': runtime['principal_ref'],
+                'scope_sha256': runtime['scope_sha256'],
+                'query_proof': {k:ctx[k] for k in ('source_query_sha256', 'compiled_sql_sha256',
+                                                    'target_request_sha256')},
+                'binding': {'query': query, 'timezone': runtime['timezone'], 'columns': headers,
+                            'ordered': bool(query.get('sorts')),
+                            'numeric_fields': [h for h,c in zip(headers, columns)
+                                               if types[c['field']] == 'number']}}
+        if wave_id not in initial_waves:
+            W.need(len(revisions) == 1, 'parity_mixed_revisions')
+            checked = wave.compare_main(members, revisions.pop(), mode=mode, authenticate=authenticate)
+            for cid, result in checked.items():
+                W.need(result.get('http_status') == 200 and result.get('actual_sha256')
+                       == cases[cid]['expected_sha256'], 'parity_prior_result_required')
+                prior[cid] = result['evidence_sha256']
+        W.need(A.F.raw_sha(A.F.read_file(wave.path)) == wave.spec_sha256, 'parity_spec_changed')
+    W.need(set(requests) == set(cases), 'parity_case_scope')
+    return {'kind':'looker_private_inputs.v1', 'mode':mode, 'target':deepcopy(groups[0][0].main),
+            'portfolio':roster, 'bindings':bindings, 'requests':requests, 'prior':prior}
 
 
 _FIELD = re.compile(r'([A-Za-z_]\w*)\.([A-Za-z_]\w*)(?:\[[A-Za-z_]\w*\])?', re.ASCII)

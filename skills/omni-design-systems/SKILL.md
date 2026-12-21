@@ -5,6 +5,8 @@ description: Define reusable interface rules, design tokens, accessibility expec
 
 # Omni design systems
 
+Never run diagnostics on third-party pages or load scripts from a CDN to debug. Use synthetic data only in an approved, isolated offline runner with outbound traffic blocked. Require explicit approval for exact version and integrity pins before loading dependencies. If unavailable, stop that test and report it unverified. Preserve authorized native Omni App resources and governed QA. [Debugging rules](../omni-artifact-accelerator/references/dependency-policy.md#diagnostic-execution)
+
 For new products/reconception, follow the [data-first workflow](../omni-artifact-accelerator/references/data-first-product-workflow.md).
 Use A–C evidence/narrative and D requirements to support three viable concepts;
 resolve detailed components/tokens after the user's choice. As a UI/UX consultant,
