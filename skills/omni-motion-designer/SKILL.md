@@ -5,6 +5,8 @@ description: Specify and review purposeful interface animation for native Omni A
 
 # Omni motion designer
 
+Never run diagnostics on third-party pages or load scripts from a CDN to debug. Use synthetic data only in an approved, isolated offline runner with outbound traffic blocked. Require explicit approval for exact version and integrity pins before loading dependencies. If unavailable, stop that test and report it unverified. Preserve authorized native Omni App resources and governed QA. [Debugging rules](../omni-artifact-accelerator/references/dependency-policy.md#diagnostic-execution)
+
 For selected [dimensional comparisons](../omni-design-systems/references/dimensional-visualization-craft.md),
 resolve only task-serving transitions, camera changes or playback. Preserve exact
 values and identity through interruption and reduced motion; animated thickness,

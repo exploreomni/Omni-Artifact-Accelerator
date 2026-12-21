@@ -5,6 +5,8 @@ description: Coordinate WebFOCUS report, chart, page and portal migration eviden
 
 # Omni WebFOCUS Migrator
 
+Never run diagnostics on third-party pages or load scripts from a CDN to debug. Use synthetic data only in an approved, isolated offline runner with outbound traffic blocked. Require explicit approval for exact version and integrity pins before loading dependencies. If unavailable, stop that test and report it unverified. Preserve authorized native Omni App resources and governed QA. [Debugging rules](../omni-artifact-accelerator/references/dependency-policy.md#diagnostic-execution)
+
 Own the WebFOCUS source specialty in the existing [Artifact Accelerator](../omni-artifact-accelerator/SKILL.md)
 engagement. Recover its target, scope, prior choices and evidence. Direct invocation
 enters that same workflow; do not become another orchestrator or replace the

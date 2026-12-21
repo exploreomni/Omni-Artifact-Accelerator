@@ -4,6 +4,7 @@ import sys
 import json
 import math
 import re
+import secrets
 
 RENDERERS = {"vegalite", "omni-custom-vis"}
 DATE_SHAPES = ("iso-day", "utc-midnight-date", "epoch-ms")
@@ -106,6 +107,90 @@ def requests(fixture, chart, fixture_digest, *, looker=False):
     return [{**chart, **contract, "operation":"offline_custom_chart_render", "runtime_profile_sha256":fixture["runtime_profile_sha256"],
              "fixture_sha256": fixture_digest, "input_shape": shape, "zone": zone,
              "sample_indices": positions} for zone in zones for shape in shapes]
+
+
+def external_resource(value, key="", depth=0):
+    """Reject resource references before dispatch, including serialized config envelopes.
+
+    This is a preflight, never a substitute for denying network/file access in the host.
+    """
+    if depth > 64 or key in {"url", "href", "xlink:href", "src", "srcset"}:
+        return True
+    if isinstance(value, dict):
+        # Only the empty datum for a rotated title may accompany the bound probe.
+        if (key == "data" and "values" in value and value["values"] != [{}]) or value.get("datasets"):
+            return True
+        return any(external_resource(child, name.lower(), depth + 1) for name, child in value.items())
+    if isinstance(value, list):
+        return any(external_resource(child, key, depth + 1) for child in value)
+    if not isinstance(value, str):
+        return False
+    if key == "$schema" and re.fullmatch(r"https://vega\.github\.io/schema/vega(?:-lite)?/v[\d.]+\.json", value):
+        return False  # Inert Vega schema identifier, never resolve it.
+    if value.lstrip().startswith(("{", "[")):
+        try:
+            return external_resource(json.loads(value), key, depth + 1)
+        except RecursionError:
+            return True
+        except ValueError:
+            pass  # Non-JSON expression or module text.
+    if key in {"mark", "type"} and value.lower() == "image":
+        return True
+    if key in {"module", "moduletext", "modulecode", "code"}:
+        value = re.sub(r"""http://www\.w3\.org/2000/svg(?=["'])""", "", value)
+        if re.search(r"\b(?:import|require|fetch|XMLHttpRequest|WebSocket|EventSource|sendBeacon|importScripts)\b", value):
+            return True
+    return bool(re.search(r"\b(?:https?|wss?|ftp|file|blob|javascript):|^\s*//\S|\burl\s*\((?!#)", value, re.I))
+
+
+def diagnostic_input(fixture):
+    """Minimize the worker input. The host must independently verify synthetic provenance."""
+    if (fixture.get("data_origin") != "synthetic" or "query_result_evidence" in fixture or
+            any(row.keys() != fixture["field_types"].keys() for row in fixture["rows"])):
+        return None
+    return {k: fixture[k] for k in ("data_origin", "rows", "field_types", "probe")}
+
+
+def exact_runtime_version(value):
+    """Support three-part releases and four-part browser builds only."""
+    return isinstance(value, str) and re.fullmatch(r"[0-9]{1,10}(?:\.[0-9]{1,10}){2,3}", value) is not None
+
+
+def pinned_runtime(profile, request, digest):
+    """Check exact pin shape and binding. Only the host can verify bytes and approval."""
+    if type(profile) is not dict or not 1 <= len(profile) <= 512:
+        return False
+    required = {"vega", "vega-lite"} if request["renderer"] == "vegalite" else {"browser"}
+    if not required <= profile.keys():
+        return False
+    for name, pin in profile.items():
+        if (not isinstance(name, str) or not re.fullmatch(r"(?:@[\w.-]+/)?[\w.-]{1,128}", name, re.ASCII)
+                or type(pin) is not dict or set(pin) != {"version", "sha256"}
+                or not exact_runtime_version(pin["version"])
+                or not isinstance(pin["sha256"], str) or not re.fullmatch("[0-9a-f]{64}", pin["sha256"])):
+            return False
+    return digest(profile) == request["runtime_profile_sha256"]
+
+
+def offline_worker(host, request, payload, digest):
+    """The external host issues a one-use render capability for this exact job or declines."""
+    acquire = getattr(host, "acquire_offline_chart", None)
+    if not callable(acquire):
+        return None
+    scope = {"request": request, "payload_sha256": digest(payload), "nonce": secrets.token_hex(16),
+             "isolation": "local-credential-free", "network": "denied", "data_origin": "synthetic"}
+    binding = digest(scope)
+    worker = acquire(scope)
+    profile = getattr(worker, "runtime_profile", None)
+    if (not callable(worker) or getattr(worker, "binding_sha256", None) != binding or digest(scope) != binding
+            or not pinned_runtime(profile, request, digest)):
+        return None
+    # Snapshot the expected runtime before the callback can change its profile.
+    vega = request["renderer"] == "vegalite"
+    names = ("vega", "vega-lite") if vega else ("browser",)
+    return worker, {"engine": "vega-scenegraph" if vega else "isolated-dom",
+                    "version": "/".join(profile[name]["version"] for name in names),
+                    "profile_sha256": request["runtime_profile_sha256"]}
 
 
 def _central_windows(instant):

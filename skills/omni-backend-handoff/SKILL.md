@@ -5,6 +5,8 @@ description: Coordinate versioned requirements and candidate responses between t
 
 # Frontend and backend cowork
 
+Never run diagnostics on third-party pages or load scripts from a CDN to debug. Use synthetic data only in an approved, isolated offline runner with outbound traffic blocked. Require explicit approval for exact version and integrity pins before loading dependencies. If unavailable, stop that test and report it unverified. Preserve authorized native Omni App resources and governed QA. [Debugging rules](../omni-artifact-accelerator/references/dependency-policy.md#diagnostic-execution)
+
 Follow [migration routing](../omni-artifact-accelerator/references/migration-routing.md) for assessed migrations. Keep the initiating coordinator, route digest, confirmed wave and scope restrictions at every handoff. Use `migration-gap` for a named mismatch. Verified reuse needs no additional modeling intake. Recheck returned bindings before proceeding. Never switch methods or take ownership of a pending write.
 
 For existing tables and a standalone owner, route bounded Omni-only work through the [standalone modeling lane](../omni-artifact-accelerator/references/standalone-modeling.md). Preserve any supplied DMA candidate and the exact continuation/exchange selection. Return physical and DMA-owned gaps to their owner.

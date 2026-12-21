@@ -2,6 +2,23 @@
 
 Austin's explicit sign-off is required before installing or importing/loading packages in this project. This includes transitive dependencies, existing unapproved packages, browser/CDN modules, vendored code, optional decoders, runtime images, CI actions that provision a toolchain, and installed-skill activation. A permissive license, cached package, hash, lockfile, source review or successful test is not approval.
 
+## Diagnostic execution
+
+Apply this rule on first use, repair, retry, resume and handoff, including inline work, connected chat and delegated tools. Choose the route by what will run and where.
+
+| Task | Permitted path |
+| --- | --- |
+| Inspect a blank chart or failed interaction | First inspect the source as text, dimensions, bindings, sanitized errors and existing authorized evidence. Read public documentation without including private project details. |
+| Observe an existing App or compare native results | Use the confirmed, authorized target within the existing account, role and operation scope. Preserve the App's governed queries, callbacks, filters, assets, approved libraries and network settings. Read-only browser QA stays on approved source and Omni tabs. Respect CLI/API-only choices. |
+| Execute a reproduction outside the native product | Use a qualified, isolated offline worker with no outbound network, credentials, inherited sessions or customer files. Build a minimal example from scratch with synthetic rows, labels, IDs, values and metadata. Review the spec for embedded records, links and external loads. Renaming real rows is insufficient. |
+| Add or change a dependency | Obtain explicit approval **before** acquiring or loading it. Bind the exact source, full version, integrity hash, transitive dependencies, action and environment. Verify the bytes before use. Reject missing pins, aliases such as `@5`, ranges and `latest`. Even pinned code needs approval. |
+
+Never navigate to a CDN, package manifest, third-party editor or unrelated page to run code. Never inject scripts into a browser tab or substitute a console, remote sandbox, connected notebook, shell download or another agent. Even with synthetic inputs, an external page is off limits for debugging. A browser allowlist, cached file, earlier App or previous approval for another purpose grants no such authority.
+
+If the runner, isolation, synthetic inputs, exact dependencies or approval cannot be verified, **stop the affected execution**. Report the check as `not_run`, the missing prerequisite and the next safe option. Continue independent inspection. Never install a fallback or widen permissions to get a render. Record the observed host, versions, hashes, input class, blocked checks and evidence references without copying sensitive payloads. Only describe network activity supported by evidence. If exposure is suspected, preserve available logs privately and involve the security owner.
+
+The diagnostic restrictions do not change the native App sandbox or authorize new resources. Preserve approved native behavior, including a permitted CDN dependency already supplied by the App. Keep the [native capability checks](../../omni-app-engineer/references/native-capability-checks.md), stricter initial-create profile and existing publication gates. A synthetic result cannot establish real-data parity.
+
 ## Prepare the decision
 
 Before requesting approval, identify the exact package/version/source/integrity values and dependency closure; purpose and alternatives; license and provenance; lifecycle/native/WASM behavior; dated vulnerability findings and their limits; requested acquisition/install/import/build/execute/activation actions; target environment and repeat-use scope; filesystem/network/credential/GPU permissions; telemetry and data egress; removal and rollback. Do not claim a scan was run when only metadata was inspected.

@@ -5,6 +5,8 @@ description: Interpret SAP BusinessObjects Web Intelligence evidence and Univers
 
 # BusinessObjects migration specialist
 
+Never run diagnostics on third-party pages or load scripts from a CDN to debug. Use synthetic data only in an approved, isolated offline runner with outbound traffic blocked. Require explicit approval for exact version and integrity pins before loading dependencies. If unavailable, stop that test and report it unverified. Preserve authorized native Omni App resources and governed QA. [Debugging rules](../omni-artifact-accelerator/references/dependency-policy.md#diagnostic-execution)
+
 Work inside the existing [accelerator engagement](../omni-artifact-accelerator/SKILL.md).
 Own source interpretation and coverage; reuse the product owner, data analyst,
 BI engineer, designers, security review and independent QA. A source product name

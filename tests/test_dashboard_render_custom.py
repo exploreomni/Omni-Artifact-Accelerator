@@ -85,6 +85,133 @@ class CustomReview(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"duplicate_stale"):
             self.result()
 
+    def test_diagnostics_hold_saved_rows_unclassified_inputs_and_external_resources_before_host(self):
+        host = Mock()
+        def held(reason):
+            self.input["fixture"] = self.base.pin("diagnostic", self.fixture)
+            result = R.collect_custom_chart(self.root, self.spec, "1", host)
+            self.assertEqual(result, {"status":"held", "reason":reason, "observations":[]})
+            self.assertFalse(host.mock_calls)
+
+        self.fixture["data_origin"] = "synthetic"
+        held("synthetic_probe_required")  # A label cannot make saved evidence synthetic.
+        del self.fixture["query_result_evidence"], self.fixture["data_origin"]
+        held("synthetic_probe_required")
+        self.fixture["data_origin"] = "synthetic"
+        self.fixture["rows"][0]["extra"] = "unexpected"
+        held("synthetic_probe_required")
+        del self.fixture["rows"][0]["extra"]
+        for renderer, config in (
+            ("vegalite", {"spec": json.dumps({"layer":[{"data":{"url":"relative.csv"}}]})}),
+            ("vegalite", {"spec":{"transform":[{"from":{"data":{"url":{"signal":"link"}}}}]}}),
+            ("vegalite", {"spec":{"hconcat":[{"encoding":{"href":{"field":"next"}}}]}}),
+            ("vegalite", {"spec":{"mark":{"type":"image"}}}),
+            ("vegalite", {"spec":{"layer":[{"data":{"values":[{"n":42}]}}]}}),
+            ("vegalite", {"spec":{"datasets":{"other":[{"n":42}]}}}),
+            ("omni-custom-vis", {"module":"export default () => fetch('/data')"}),
+            ("omni-custom-vis", {"module":"import remote from 'https://example.invalid/chart.js'"}),
+            # URL strings only. The host must never receive a request for these probes.
+            ("vegalite", {"spec":{"data":{"url":"https://cdn.jsdelivr.net/npm/vega@5/package.json"}}}),
+            ("omni-custom-vis", {"module":"import 'https://cdn.jsdelivr.net/npm/vega@5'"}),
+            ("omni-custom-vis", {"module":"import 'https://cdn.jsdelivr.net/npm/vega-lite@5'"}),
+            ("omni-custom-vis", {"module":"import 'https://cdn.jsdelivr.net/npm/vega@5.33.1'"}),
+        ):
+            with self.subTest(config=config):
+                self.tile["visConfig"]["visConfig"] = {"visType":renderer, "config":config}
+                self.spec["readback"] = self.base.pin("chart-state", self.base.readback)
+                held("external_chart_resources_disabled")
+        self.assertFalse(R.CUSTOM.external_resource({"spec":json.dumps({
+            "$schema":"https://vega.github.io/schema/vega-lite/v5.json",
+            "layer":[{"data":{"name":"probe"}}, {"data":{"values":[{}]}}]})}))
+
+    def test_diagnostic_approval_cannot_substitute_for_exact_dependency_pins(self):
+        def check(profile):
+            request = {"renderer":"vegalite", "runtime_profile_sha256":R.digest(profile)}
+            return R.CUSTOM.pinned_runtime(profile, request, R.digest)
+        pin = {"version":"1.2.3", "sha256":"a"*64}
+        profile = {"vega":pin, "vega-lite":pin}
+        self.assertTrue(check(profile))
+        self.assertFalse(check({"vega":pin}))
+        for version in ("5", "5.33", "latest", "^5.33.1", "~5.23.0", "*"):
+            with self.subTest(version=version):
+                self.assertFalse(check({**profile, "vega":dict(pin, version=version)}))
+        for transitive in ({"version":"1.2.3"}, dict(pin, sha256="invalid"), {"approved":True}):
+            self.assertFalse(check({**profile, "vega-functions":transitive}))
+
+    def test_diagnostic_requires_fresh_host_capability_and_sends_minimal_synthetic_probe(self):
+        del self.fixture["query_result_evidence"]
+        profile = {"browser": {"version": "1.2.3.4", "sha256": "a"*64}}
+        self.fixture["runtime_profile_sha256"] = R.digest(profile)
+        self.fixture["data_origin"] = "synthetic"
+        self.input["fixture"] = self.base.pin("diagnostic", self.fixture)
+        def collect(host):
+            return R.collect_custom_chart(self.root, self.spec, "1", host)
+        legacy = Mock(spec=["authorize", "render_chart"])
+        legacy.authorize.return_value = True
+        self.assertEqual(collect(legacy)["status"], "held")
+        legacy.render_chart.assert_not_called()
+        host = Mock()
+        for invalid in (None, True, {"approved":True}):
+            host.acquire_offline_chart.return_value = invalid
+            self.assertEqual(collect(host)["status"], "held")
+
+        workers = []
+        def acquire(scope):
+            self.assertEqual((scope["network"], scope["isolation"], scope["data_origin"]),
+                             ("denied", "local-credential-free", "synthetic"))
+            self.assertNotIn("rows", scope["request"])
+            def render(request, config, payload):
+                self.assertEqual(scope["request"], request)
+                self.assertEqual(request["config_sha256"], R.digest(config))
+                self.assertEqual(request["runtime_profile_sha256"], R.digest(profile))
+                self.assertEqual(scope["payload_sha256"], R.digest(payload))
+                self.assertEqual(set(payload), {"rows", "probe", "field_types", "data_origin"})
+                self.assertEqual(payload["rows"], self.fixture["rows"])
+                return {"request":request, "runtime":{"engine":"isolated-dom", "version":"1.2.3.4",
+                                                     "profile_sha256":R.digest(profile)}}
+            worker = Mock(side_effect=render, binding_sha256=R.digest(scope), runtime_profile=profile)
+            workers.append(worker)
+            return worker
+
+        for bad in (None, {**profile, "vega":{"version":"5.33.1", "sha256":"b"*64}}):
+            invalid = Mock(runtime_profile=bad)
+            def issue(scope):
+                invalid.binding_sha256 = R.digest(scope)
+                return invalid
+            host.acquire_offline_chart.side_effect = issue
+            self.assertEqual(collect(host)["status"], "held")
+            invalid.assert_not_called()
+        host.acquire_offline_chart.side_effect = acquire
+        self.assertEqual(collect(host)["status"], "collected")
+        self.assertEqual(len(workers), 3)
+        host.acquire_offline_chart.side_effect = None
+        host.acquire_offline_chart.return_value = workers[0]
+        self.assertEqual(collect(host)["status"], "held")
+        for worker in workers:
+            worker.assert_called_once()
+
+    def test_vega_observation_must_match_approved_engine_versions_and_bytes(self):
+        profile = {"vega": {"version":"1.2.3","sha256":"a"*64},
+                   "vega-lite": {"version":"2.3.4","sha256":"b"*64}}
+        self.tile["visConfig"]["visConfig"] = {"visType":"vegalite","config":{"spec":{"mark":"point"}}}
+        self.spec["readback"] = self.base.pin("chart-state", self.base.readback)
+        del self.fixture["query_result_evidence"]
+        self.fixture.update(data_origin="synthetic", runtime_profile_sha256=R.digest(profile))
+        self.input["fixture"] = self.base.pin("vega-diagnostic", self.fixture)
+        host = Mock()
+        expected = {"engine":"vega-scenegraph","version":"1.2.3/2.3.4","profile_sha256":R.digest(profile)}
+        def issue(scope):
+            return Mock(binding_sha256=R.digest(scope), runtime_profile=profile,
+                        return_value={"request":scope["request"], "runtime":observed})
+        host.acquire_offline_chart.side_effect = issue
+        for change in ({"version":"1.2.4/2.3.4"}, {"engine":"isolated-dom"}, {"profile_sha256":"d"*64}, {}):
+            observed = {**expected, **change}
+            result = R.collect_custom_chart(self.root, self.spec, "1", host)
+            if change:
+                self.assertEqual(result, {"status":"held", "reason":"offline_runtime_mismatch", "observations":[]})
+            else:
+                self.assertEqual(result["status"], "collected")
+
     def test_hover_requires_native_point_same_candidate_and_query(self):
         scope = {**self.chart,**self.base.scope,"readback_sha256":self.spec["readback"]["sha256"]}
         tip = self.fixture["expected_labels"][1]
@@ -367,7 +494,7 @@ class SyntheticRuntimeBroker:
         self.valid = True
 
     def runtime_manifest(self):
-        return {name:dict(version="test",closure_sha256="a"*64) for name in
+        return {name:dict(version="1.2.3.4" if name=="chromium" else "1.2.3",closure_sha256="a"*64) for name in
                 ("node","vega","vega-lite","playwright-core","chromium")}
 
     def reserve_isolated(self, binding):
@@ -383,7 +510,7 @@ class SyntheticRuntimeBroker:
         req, fixture = job["request"], job["fixture"]
         vega = req["renderer"] == "vegalite"
         runtime = dict(engine="vega-scenegraph" if vega else "isolated-dom",
-                       version="test/test" if vega else "test", profile_sha256=req["runtime_profile_sha256"])
+                       version="1.2.3/1.2.3" if vega else "1.2.3.4", profile_sha256=req["runtime_profile_sha256"])
         ticks = [dict(day=r["day"],label=l["axis"]) for r,l in zip(fixture["rows"],fixture["expected_labels"])]
         marks = [dict(row_index=i, coordinate=i,axis_coordinate=i,tooltip=copy.deepcopy(l),tick=l["axis"])
                  for i,l in enumerate(fixture["expected_labels"])]
@@ -414,6 +541,7 @@ class LookerRuntimeGate(unittest.TestCase):
             req = job["request"]
             self.assertEqual(req["zone"],"America/Chicago")
             self.assertEqual(req["sample_indices"],[0,1,2])
+            self.assertEqual(job["fixture"]["data_origin"],"synthetic")
             self.assertEqual(job["fixture"]["rows"][1]["n"],7340)
             self.assertEqual(job["fixture"]["rows"][1]["instant"],job["day"]+"T23:30:00Z")
             if req["renderer"]=="vegalite":
@@ -437,6 +565,24 @@ class LookerRuntimeGate(unittest.TestCase):
         broker = SyntheticRuntimeBroker()
         broker.valid = False
         self.assertEqual(R.qualify_looker_runtime(self.project,broker)["status"],"held")
+
+    def test_unpinned_closure_or_unsafe_input_is_held_before_reservation(self):
+        for name,version in (("node","latest"),("vega","^5.0.0"),("vega-lite","5"),
+                             ("playwright-core","1.2.x"),("chromium","test")):
+            with self.subTest(name=name):
+                broker = SyntheticRuntimeBroker()
+                profile = broker.runtime_manifest()
+                profile[name]["version"] = version
+                broker.runtime_manifest = Mock(return_value=profile)
+                broker.reserve_isolated = Mock()
+                self.assertEqual(R.qualify_looker_runtime(self.project,broker)["status"],"held")
+                broker.reserve_isolated.assert_not_called()
+        for check, refusal in (("diagnostic_input",None),("external_resource",True)):
+            with self.subTest(check=check), patch.object(R.CUSTOM,check,return_value=refusal):
+                broker = SyntheticRuntimeBroker()
+                broker.reserve_isolated = Mock()
+                self.assertEqual(R.qualify_looker_runtime(self.project,broker)["status"],"held")
+                broker.reserve_isolated.assert_not_called()
 
     def test_wrong_controls_fail_even_if_runtime_returns_a_well_shaped_record(self):
         for change in (lambda r:r.update(observed_zone="UTC"), lambda r:r["marks"][1].update(coordinate=0),

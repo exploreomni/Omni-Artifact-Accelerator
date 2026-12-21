@@ -758,18 +758,26 @@ def custom_chart_requests(root, spec, key):
 
 
 def collect_custom_chart(root, spec, key, host):
-    """A qualified host owns isolation, dependency grants and acquisition of actual render evidence."""
+    """Dispatch synthetic probes only. The qualified host owns grants and enforces isolation."""
     job = custom_chart_requests(root, spec, key)
     if job.get("status") == "held":
         return {**job, "observations": []}
-    if not all(callable(getattr(host, method, None)) for method in ("authorize", "render_chart")):
-        return {"status":"held", "reason":"offline_renderer_unavailable", "observations":[]}
+    payload = CUSTOM.diagnostic_input(job.get("fixture", {}))
+    if payload is None:
+        return {"status":"held", "reason":"synthetic_probe_required", "observations":[]}
+    if CUSTOM.external_resource(job["vis_config"]):
+        return {"status":"held", "reason":"external_chart_resources_disabled", "observations":[]}
     observations = []
     for request in job["jobs"]:
-        if host.authorize(copy.deepcopy(request)) is not True:
+        grant = CUSTOM.offline_worker(host, copy.deepcopy(request), payload, digest)
+        if grant is None:
             return {"status":"held","reason":"offline_renderer_unavailable","observations":observations}
-        obs = host.render_chart(copy.deepcopy(request),copy.deepcopy(job["vis_config"]),copy.deepcopy(job["fixture"]))
+        worker, expected = grant
+        obs = worker(copy.deepcopy(request),copy.deepcopy(job["vis_config"]),copy.deepcopy(payload))
         need(isinstance(obs,dict) and obs.get("request") == request, "custom_chart_wrong_observation")
+        runtime = obs.get("runtime")
+        if not isinstance(runtime,dict) or any(runtime.get(k) != v for k,v in expected.items()):
+            return {"status":"held","reason":"offline_runtime_mismatch","observations":observations}
         observations.append(obs)
     return {"status":"collected","observations":observations}
 

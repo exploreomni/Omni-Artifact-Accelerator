@@ -3,8 +3,9 @@
 import assert from "node:assert/strict";
 import {renderModule, renderVega} from "../skills/omni-artifact-accelerator/scripts/dashboard_render_custom.mjs";
 
-const request = {renderer:"vegalite", zone:"America/Chicago", input_shape:"utc-midnight-date", sample_indices:[0]};
-const fixture = {rows:[{id:"one", d:"2026-08-14", n:7340}], field_types:{d:"DATE",n:"number",id:"string"},
+const request = {renderer:"vegalite", zone:"America/Chicago", input_shape:"utc-midnight-date", sample_indices:[0],
+  operation:"offline_custom_chart_render", runtime_profile_sha256:"a".repeat(64)};
+const fixture = {data_origin:"synthetic", rows:[{id:"one", d:"2026-08-14", n:7340}], field_types:{d:"DATE",n:"number",id:"string"},
   probe:{channel:"x",record_id:"id",data_name:"one",scale_name:"x",mark_name:"marks",
     axis_field:"d",value_field:"n",axis_title:"Day",value_title:"Count"}};
 const marks = [{x:10, mark:{name:"marks",role:"mark"},datum:{id:"one"},tooltip:{Day:"8/14/2026",Count:"7,340"}}];
@@ -26,11 +27,24 @@ class SyntheticView {
 }
 const runtime = {vega:{parse(x){return x},View:SyntheticView,version:"fixture"},
   vegaLite:{compile(spec){return {spec}}, version:"fixture"},profileSha256:"a".repeat(64)};
-const vega = await renderVega(request,fixture,{},runtime);
+const remote = {layer:[{transform:[{from:{data:{url:{signal:"link"}}}}]}]};
+await assert.rejects(renderVega(request,fixture,remote,
+  {...runtime,vegaLite:{compile(){assert.fail("unsafe spec reached compile")}}}),/external chart/);
+await assert.rejects(renderVega(request,fixture,{},
+  {...runtime,vegaLite:{compile(){return {spec:remote}}}}),/external chart/);
+await assert.rejects(renderVega(request,{...fixture,data_origin:"saved"},{},runtime),/synthetic/);
+await assert.rejects(renderVega(request,fixture,{},{...runtime,profileSha256:"b".repeat(64)}),/profile/);
+class LoadingView extends SyntheticView {
+  constructor(_, {loader}) { super(); this.loader = loader; }
+  async runAsync() { await this.loader.load("relative.csv").catch(() => {}); }
+}
+await assert.rejects(renderVega(request,fixture,{},
+  {...runtime,vega:{...runtime.vega,View:LoadingView}}),/external chart/);
+const vega = await renderVega(request,fixture,{$schema:"https://vega.github.io/schema/vega-lite/v5.json"},runtime);
 assert.deepEqual(vega.marks,[{row_index:0,coordinate:10,axis_coordinate:10,tooltip:{axis:"8/14/2026",value:"7,340"}}]);
 marks.push(marks[0]);
 await assert.rejects(renderVega(request,fixture,{},runtime),/ambiguous or missing/);
-assert.equal(finalized,2);
+assert.equal(finalized,3);
 
 let unmounted = 0;
 let fallback = false;
@@ -44,7 +58,9 @@ const host = {runtimeVersion:"fixture-dom",profileSha256:"c".repeat(64),async mo
 }, async unmount(){unmounted++}, async hover(node){assert.equal(node,drawn)}};
 Object.assign(fixture.probe,{chart_selector:"svg",tooltip_axis:".axis",tooltip_value:".val",
   dom_rows:[{mark:".bar",axis_tick:".tick",expected_tick:"Aug 14"}]});
-const moduleReq = {...request,renderer:"omni-custom-vis"};
+const moduleReq = {...request,renderer:"omni-custom-vis",runtime_profile_sha256:host.profileSha256};
+await assert.rejects(renderModule(moduleReq,{...fixture,query_result_evidence:{}},host),/synthetic/);
+await assert.rejects(renderModule({...moduleReq,operation:"other"},fixture,host),/profile/);
 const dom = await renderModule(moduleReq,fixture,host);
 assert.deepEqual(dom.marks,vega.marks);
 fallback = true;

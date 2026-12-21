@@ -31,7 +31,7 @@ def _fixture(day, profile, custom):
         probe.update(chart_selector='svg',tooltip_axis='#day',tooltip_value='#count',
                      dom_rows=[dict(mark='#point'+str(i),axis_tick='#tick'+str(i),expected_tick=t['axis'])
                                for i,t in enumerate(labels)])
-    return dict(schema_version='chart-probe.v1',probe=probe,expected_labels=labels,rows=rows,
+    return dict(schema_version='chart-probe.v1',data_origin='synthetic',probe=probe,expected_labels=labels,rows=rows,
                 query_sha256='0'*64,field_metadata_ref='synthetic-qualified-calendar',
                 field_types={'day':'DATE','n':'number','id':'string','instant':'TIMESTAMP'},
                 timestamp_zone='UTC',runtime_profile_sha256=profile)
@@ -120,12 +120,14 @@ def qualify(project, operator, api, custom):
         return result
     try:
         manifest = deepcopy(operator.runtime_manifest())
-        _require(set(manifest)==PROFILE and all(
-            set(row)=={'version','closure_sha256'} and isinstance(row['version'],str) and row['version'].strip()
+        _require(type(manifest) is dict and set(manifest)==PROFILE and all(
+            type(row) is dict and set(row)=={'version','closure_sha256'} and custom.exact_runtime_version(row['version'])
             and _sha(row['closure_sha256']) for row in manifest.values()), 'unpinned_closure')
         profile = api.digest(manifest)
         result['profile_sha256'] = profile
         for job in probes(api,custom,profile):
+            _require(custom.diagnostic_input(job['fixture']) is not None
+                     and not custom.external_resource(job['spec']), 'synthetic_probe_required')
             binding = dict(operation='looker_synthetic_chart_probe',probe_sha256=api.digest(job),
                            runtime_profile_sha256=profile,timezone=ZONE,network='disabled',credentials='none')
             # This gate belongs outside this checkout. It owns the executable, package closure and sandbox.

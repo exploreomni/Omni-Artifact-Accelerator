@@ -4,6 +4,27 @@ function check(condition, reason) {
   if (!condition) throw new Error("custom chart render: " + reason);
 }
 
+// The host has already verified the grant and synthetic input bytes. These
+// consistency checks cannot authenticate the host or create a sandbox.
+function diagnostic(request, fixture, profileSha256) {
+  check(request.operation === "offline_custom_chart_render" &&
+    /^[a-f0-9]{64}$/.test(profileSha256) && request.runtime_profile_sha256 === profileSha256,
+    "offline runtime profile mismatch");
+  check(fixture.data_origin === "synthetic" && !Object.hasOwn(fixture, "query_result_evidence"),
+    "synthetic probe required");
+}
+
+function checkResources(node, depth = 0) {
+  check(depth <= 64, "chart nesting limit");
+  if (!node || typeof node !== "object") return;
+  for (const [name, child] of Object.entries(node)) {
+    const key = name.toLowerCase();
+    check(!["url", "href", "xlink:href", "src", "srcset"].includes(key) &&
+      !((key === "mark" || key === "type") && child === "image"), "external chart resources disabled");
+    checkResources(child, depth + 1);
+  }
+}
+
 export function shapedRows(fixture, shape) {
   return fixture.rows.map(raw => {
     const row = {...raw};
@@ -62,20 +83,28 @@ function observed(request, runtime, marks) {
 // renderer package closure. Runtime functions are supplied by that host only.
 export async function renderVega(request, fixture, spec, {vega, vegaLite, profileSha256}) {
   check(request.renderer === "vegalite", "wrong renderer");
+  diagnostic(request, fixture, profileSha256);
+  checkResources(spec);
   const calendar = request.input_contract === "looker-calendar.v1";
   if (calendar) check(request.input_shape === "utc-midnight-date", "Vega calendar data must be UTC Date objects");
   const probe = fixture.probe;
   check(["x", "y"].includes(probe.channel), "invalid coordinate channel");
   check(typeof probe.record_id === "string" && probe.record_id.length, "stable row ID required");
-  const disabled = async () => {throw new Error("external chart resources disabled")};
+  let attempted = false;
+  const disabled = async () => {
+    attempted = true;
+    throw new Error("external chart resources disabled");
+  };
   const loader = {load:disabled, sanitize:disabled};
   const compiled = vegaLite.compile(spec).spec;
+  checkResources(compiled);
   const view = new vega.View(vega.parse(compiled), {renderer:"none", loader});
   try {
     view.initialize();
     view.data(probe.data_name, shapedRows(fixture, request.input_shape));
     await view.runAsync();
     const svg = await view.toSVG();
+    check(!attempted, "external chart resources disabled");
     check(svg.includes("<svg"), "Vega produced no SVG");
     const items = [];
     sceneItems(view.scenegraph().root, probe, items);
@@ -113,11 +142,12 @@ export async function renderVega(request, fixture, spec, {vega, vegaLite, profil
 }
 
 // The qualified browser host imports the original generated module into its
-// isolated DOM and supplies real pointer actions. Query rows stay in that realm.
+// isolated DOM and supplies real pointer actions. Only synthetic rows enter that realm.
 // For a DOM module select an actual mark and independently labelled axis tick;
 // an unexpected fallback table, a coincident tooltip, or a missing tick holds.
 export async function renderModule(request, fixture, host) {
   check(request.renderer === "omni-custom-vis", "wrong renderer");
+  diagnostic(request, fixture, host.profileSha256);
   const calendar = request.input_contract === "looker-calendar.v1";
   const data = shapedRows(fixture, request.input_shape);
   if (calendar) check(request.input_shape === "iso-day", "custom calendar data must be ISO text");

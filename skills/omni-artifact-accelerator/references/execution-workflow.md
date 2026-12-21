@@ -1,5 +1,7 @@
 # Enter, build and assess an artifact engagement
 
+Apply the [diagnostic execution rules](dependency-policy.md#diagnostic-execution) to every host, including connected chat, direct fixes and resumes. Pass the rule to any worker who receives only a brief. Keep a blocked reproduction separate from approved native observation and unrelated work.
+
 For a new migration, follow [migration routing](migration-routing.md) before choosing a surface. Resume the saved coordinator, scope and method across workers and connection changes. Assess a new 1:1 Sigma analysis before initialization. An available BI Importer never changes the selected workflow.
 
 For bounded context and opt-in review continuity, use [incremental work](incremental-work.md).

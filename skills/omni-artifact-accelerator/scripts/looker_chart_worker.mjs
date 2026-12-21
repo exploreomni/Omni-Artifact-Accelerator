@@ -63,6 +63,7 @@ async function renderChromium(job, runtime) {
 // manifest and supplies the pre-authorized dependency closure only inside this worker.
 export async function observe(job, broker) {
   need(job.schema_version === "looker-runtime-probe.v1" && job.request.input_contract === "looker-calendar.v1");
+  need(job.fixture?.data_origin === "synthetic" && !Object.hasOwn(job.fixture, "query_result_evidence"));
   need(job.request.zone === "America/Chicago" && process.env.TZ === job.request.zone);
   need(Intl.DateTimeFormat().resolvedOptions().timeZone === job.request.zone);
   await source(job, "looker_chart_worker.mjs");

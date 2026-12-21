@@ -151,6 +151,9 @@ def check(root, request, *, provider=None, _resume=False):
                   'loaded_package': loaded, 'verifier_package': expected, 'requested_release': expectation,
                   'release_status': release, 'verification_pins': verification,
                   'host_boundary': boundary, 'findings': findings,
+                  # Even verified write-denial probes cannot authorize a diagnostic runner.
+                  'diagnostics': {'rule': P.DEBUG_RULE, 'execution_authorized': False,
+                                  'browser_script_injection_allowed': False},
                   'current_release_test': not _resume and not findings and expectation.get('kind') == 'latest_main'
                                           and boundary['loading'] == 'qualified_host_provider',
                   'execution_authorized': False, 'publication_authorized': False,

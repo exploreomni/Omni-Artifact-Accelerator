@@ -63,6 +63,7 @@ class RuntimeTests(F.EfficiencyTests):
         result = self.runtime.launch('attempt-a')
         self.assertEqual(result['status'], 'active')
         self.assertEqual(self.driver.payloads[0]['task_utf8'], (self.root / self.receipt['task_path']).read_text())
+        self.assertIn(R.P.DEBUG_RULE, self.driver.payloads[0]['task_utf8'])
         self.assertFalse(result['host_isolation_verified'])
         self.assertEqual(self.runtime.launch('attempt-a')['status'], 'reconcile_required')
         self.assertEqual(len(self.driver.payloads), 1)
@@ -132,6 +133,15 @@ class RuntimeTests(F.EfficiencyTests):
         self.driver.extra_tool = True
         self.assertEqual(self.runtime.launch('attempt-a')['status'], 'unknown')
         self.assertIsNone(F.P.read_json(self.root / 'task-operations.json')[0]['attempts'][0]['dispatch'])
+
+    def test_block_unbounded_specialist_tools_before_any_invocation(self):
+        for tool in ('browser', 'shell', 'network', 'evaluate', 'unrecognized_tool'):
+            binding = dict(self.binding, tool_scope=['file_read', tool])
+            with self.subTest(tool=tool), self.assertRaisesRegex(ValueError, 'Bounded specialist'):
+                R.Runtime(self.root, self.driver, binding).launch('attempt-a')
+        self.assertFalse(self.driver.payloads)
+        self.assertIsNone(self.runtime.status('attempt-a')['launch'])
+        self.assertEqual(self.runtime.launch('attempt-a')['status'], 'active')
 
     def test_restart_reconciles_original_invocation(self):
         self.runtime.launch('attempt-a')

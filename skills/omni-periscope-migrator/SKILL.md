@@ -5,6 +5,8 @@ description: Coordinate Periscope and Sisense for Cloud Data Teams source discov
 
 # Omni Periscope Migrator
 
+Never run diagnostics on third-party pages or load scripts from a CDN to debug. Use synthetic data only in an approved, isolated offline runner with outbound traffic blocked. Require explicit approval for exact version and integrity pins before loading dependencies. If unavailable, stop that test and report it unverified. Preserve authorized native Omni App resources and governed QA. [Debugging rules](../omni-artifact-accelerator/references/dependency-policy.md#diagnostic-execution)
+
 Own the CDT source specialty inside the [Artifact Accelerator](../omni-artifact-accelerator/SKILL.md).
 Reuse its saved engagement, source scope, decisions and task packets. Return evidence,
 requirements and gaps to that orchestrator; do not start a second coordinator or

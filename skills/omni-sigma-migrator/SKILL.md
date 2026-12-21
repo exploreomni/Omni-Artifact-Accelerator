@@ -5,6 +5,8 @@ description: Guide connected Sigma workbook discovery, original visual and resul
 
 # Omni Sigma Migrator
 
+Never run diagnostics on third-party pages or load scripts from a CDN to debug. Use synthetic data only in an approved, isolated offline runner with outbound traffic blocked. Require explicit approval for exact version and integrity pins before loading dependencies. If unavailable, stop that test and report it unverified. Preserve authorized native Omni App resources and governed QA. [Debugging rules](../omni-artifact-accelerator/references/dependency-policy.md#diagnostic-execution)
+
 Keep the invoking coordinator. For new preservation work use [migration routing](../omni-artifact-accelerator/references/migration-routing.md) before selecting a destination. Reuse evidence and ask once for missing inputs. A qualified one-query analysis can use the editable workbook path. Retain the stages and converter review below. Never start a BI import because an MCP lists it.
 
 Own Sigma source expertise inside the [Artifact Accelerator](../omni-artifact-accelerator/SKILL.md).

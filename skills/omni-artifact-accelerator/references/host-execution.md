@@ -92,6 +92,16 @@ The binding contains `adapter_id`, `adapter_version`, `host_version`,
 Use actual settings. Null model/effort mean unavailable observations, not permission
 to downgrade; explicit settings must match observed execution.
 
+For new bounded specialist launches, expose only `file_read` for assigned evidence
+and `assigned_file_write` for reserved outputs. Map actual capabilities to these
+names only when the host enforces their scope. Unrecognized tools, browser, network,
+shell and package execution block launch before the driver runs. Existing invocation
+reconciliation remains available. Rebuild old task packets and contexts that lack
+the current [diagnostic rule](dependency-policy.md#diagnostic-execution).
+Keep native App operations and offline probes on their own authorized routes.
+Inline and chat-only hosts must apply the same rule to their own tools. A successful
+entry check or a tool label cannot establish network isolation.
+
 The operator supplies bounded `launch(payload)` and `reconcile(launch_id)` calls.
 Launch receives generated launch/attempt/project identities, actual bounded
 `task_utf8` and hash, packet hash, assigned output paths and configured binding.
