@@ -51,6 +51,23 @@ For private replay use a project-relative JSON index with the following keys. A 
 - Supply each field's semantic evidence under `contexts[view.field]` per DMA's Looker workbook contract. Never infer a join from a field name. Provide [row-count and repeated-run observations](looker-row-limits.md) keyed under `observations.helpers[path]` and `observations.tiles[queryKey]`. The first pass returns the required scope_sha256. Bind new observations to it, including the captured access policy. Re-read after a limit or sort correction. Preserve original queries, review changed totals and never reuse stale proofs.
 - Evidence hashes use SHA-256 of sorted compact ASCII JSON with finite numbers, except the explicit raw file pins. The private handoff contains model definitions and query shapes. Never share raw reports with unrelated users.
 
+## Inspect workbook access
+
+Keep the policy assessment (`workbook_verdict`) separate from the observed result (`access_inspection.status`). A Querier's formatting change can pass the policy check while the same workbook still blocks Viewer delivery. [Omni documents access warnings when publishing a draft](https://docs.omni.co/content/develop/drafts). The absence of a warning dialog alone does not establish a complete inspection.
+
+When an approved inspection supplies a complete result, include `access_inspection` in the pinned document. Use the audit's exact `scope_sha256`, `complete: true` and a `warnings` array of codes or objects with `code` and optional `message`. This is the accelerator's capture format. Keep original evidence private and use a fresh pin for the updated capture.
+
+- An observed empty list for that scope is `clean`. Missing, incomplete or stale inspection is `unavailable` and holds the review.
+- Counts distinguish `TOPIC_CHANGES`, `FORBIDDEN_OPERATOR`, `UNPARSEABLE_CAST` and `OTHER`. All warnings require review. The summary omits warning text.
+
+## Recheck after a confirmed publish
+
+1. Preserve the pre-publish capture. Read the published document again, including its identifier, new revision, shared model and current `workbookModelId`. Fetch the workbook by that ID even if the ID appears unchanged. Include `document_id` and `document_revision` on the new `layer` and refresh its access inspection. Reusing the old scope invalidates the review.
+2. A connected host provides `observe_published(target)` and `capture_workbook(binding)`. Both return private pins. The first returns the published document, and the second returns a fresh capture index as defined above. The binding contains the target with revision, `model_id`, `workbook_model_id` and `document_sha256`. The reader checks the published document before and after capture. For an operator-recorded delivery, supply the separate index pin as `workbook_captures` in the delivery file. Offline replay checks consistency only.
+3. A changed Looker dashboard cannot earn a new rebuild stamp while its workbook review is held. A hold after a confirmed publish calls for reconciliation against that revision. Do not publish again or clear fields. For `dma_review: true`, add `--workbook-output evidence/post-publish-audit.json` to the offline `dashboard_rebuild.py record` command. Choose a new private path. A held review can still export this evidence. Confirm `workbook_report_saved`, then hand the private audit and pinned baseline to DMA. Match `audit_sha256` and the edit IDs in `dma_review_edits` before reviewing field-level changes. Keep the original decision, analyst changes and prior stamp intact.
+
+Workbook verification covers this revision only. Row proofs, release approval and actual audience checks remain separate.
+
 ## Interpret the review
 
 Coverage and readiness are distinct. Viewer or Restricted Querier delivery requires zero effective workbook edits as a conservative pilot policy. For Querier-only work, security, joins, helper definitions and true shared overrides block. Business metrics, groupings and reusable logic warn. Local display and simple one-document fields can stay local. Unresolved changes, stale evidence and unknown audience hold review. An optional authenticated retention decision can only defer a recommended promotion for Queriers. The callback verifies the exact action `retain_local`, document_id, scope_sha256, edit_id, approver, reason, reference and future timezone-aware expires. Place decisions in `exceptions` by edit ID. Files alone do not approve them.

@@ -2,10 +2,8 @@
 import copy
 import importlib.util
 import json
-import os
 from pathlib import Path
-import shutil
-import subprocess
+import sys
 import unittest
 from unittest.mock import Mock, patch
 from xml.etree import ElementTree
@@ -21,6 +19,7 @@ def module(name, path):
 existing = module("chart_review_fixture", Path(__file__).with_name("test_dashboard_render.py"))
 R = existing.R
 HERE = R.HERE
+RUN_NODE = None  # Set only by validate_source with an explicit runtime selection.
 
 
 class CustomReview(unittest.TestCase):
@@ -240,7 +239,15 @@ class CustomReview(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"unfrozen"):
             exemptions(before["state"])
 
+    @unittest.skipIf(sys.platform == 'win32', 'Packaged Omni CLI adapter unavailable on native Windows; use the host version preview')
     def test_frozen_preserved_tile_is_distinguished_from_a_generated_replica(self):
+        self._frozen_preservation(managed=False)
+
+    if sys.platform == 'win32':
+        def test_managed_frozen_preservation(self):
+            self._frozen_preservation(managed=True)
+
+    def _frozen_preservation(self, *, managed):
         stage = module("renderer_ownership_fixture", Path(__file__).with_name("test_native_stage_gate.py"))
         rebuild = R._load("render_registry", HERE / "dashboard_rebuild.py")
         configs = (
@@ -251,7 +258,9 @@ class CustomReview(unittest.TestCase):
         )
         lifecycle = stage.NativeStageGateTests()
         self.addCleanup(lifecycle.doCleanups)
-        engagement = lifecycle.fixture("dashboard")
+        engagement = lifecycle.fixture("dashboard", managed=managed)
+        if managed:
+            self.assertIsNotNone(engagement.adapter._managed)
         base = self.base
         base.engagement(root=engagement.root)
         root, spec = base.root, base.spec
@@ -306,14 +315,14 @@ class CustomReview(unittest.TestCase):
                     del spec["custom_chart_baseline"]
                     self.assertIn("source_renderer_mismatch:sales:cp1",R.review(root,spec)["blockers"])
 
-    @unittest.skipUnless(shutil.which("node"),"existing Node runtime required for observer contract tests")
     def test_offline_renderer_port_contracts(self):
-        env = {k:v for k,v in os.environ.items() if k not in ("NODE_OPTIONS","NODE_PATH")}
-        subprocess.run([shutil.which("node"),str(Path(__file__).with_name("custom_chart_render_port.mjs"))],
-                       env={**env,"TZ":"America/Chicago"},capture_output=True,check=True,timeout=10)
+        if RUN_NODE is None:
+            self.skipTest("Node runtime not selected")
+        RUN_NODE([str(Path(__file__).resolve().with_name("custom_chart_render_port.mjs"))], "America/Chicago")
 
-    @unittest.skipUnless(shutil.which("node"),"existing Node runtime required for original SVG fixture")
     def test_real_utc_midnight_objects_place_svg_marks_and_titles_on_the_query_day(self):
+        if RUN_NODE is None:
+            self.skipTest("Node runtime not selected")
         # Original fixture produces an SVG in an existing Node runtime. Inspect its actual bar centers and titles
         # with the standard XML reader. This regression exercises neither the vendor runtime nor a tenant.
         path = HERE.parent.parent / "omni-bi-engineer/scripts/custom_chart_dates.js"
@@ -333,13 +342,11 @@ class CustomReview(unittest.TestCase):
             });
             console.log('<svg>'+svg.join('')+'</svg>');
         """.replace("HARNESS",(HERE / "dashboard_render_custom.mjs").as_uri()).replace("HELPERS",path.read_text())
-        env = {k:v for k,v in os.environ.items() if k not in ("NODE_OPTIONS","NODE_PATH")}
         def render(before,shape,zone):
-            result = subprocess.run([shutil.which("node"),"--input-type=module","-e",script,
-                                     "before" if before else "after",shape],text=True,capture_output=True,
-                                    env={**env,"TZ":zone},input=json.dumps(self.fixture),timeout=10,check=True)
+            result = RUN_NODE(["--input-type=module","-e",script,"before" if before else "after",shape],
+                              zone,json.dumps(self.fixture).encode())
             return [(float(node.get("x")) + float(node.get("width"))/2, node.findtext("title"))
-                    for node in ElementTree.fromstring(result.stdout)]
+                    for node in ElementTree.fromstring(result)]
         from datetime import date
         expected = [((date.fromisoformat(row["day"]) - date(1970,1,1)).days,l["axis"]+"|"+l["value"])
                     for row,l in zip(self.fixture["rows"],self.fixture["expected_labels"])]
@@ -348,6 +355,106 @@ class CustomReview(unittest.TestCase):
         for zone in R.CUSTOM.DATE_ZONES:
             for shape in R.CUSTOM.DATE_SHAPES:
                 self.assertEqual(render(False,shape,zone),expected,(zone,shape))
+
+
+class SyntheticRuntimeBroker:
+    """Exercise the evidence judge. This does not qualify an installed renderer."""
+    mode = "simulation"
+
+    def __init__(self):
+        self.jobs = []
+        self.tamper = lambda reply: None
+        self.valid = True
+
+    def runtime_manifest(self):
+        return {name:dict(version="test",closure_sha256="a"*64) for name in
+                ("node","vega","vega-lite","playwright-core","chromium")}
+
+    def reserve_isolated(self, binding):
+        from contextlib import nullcontext
+        self.binding = binding
+        return nullcontext(self)
+
+    def verify_capture(self,reply):
+        return self.valid
+
+    def run(self,job):
+        self.jobs.append(copy.deepcopy(job))
+        req, fixture = job["request"], job["fixture"]
+        vega = req["renderer"] == "vegalite"
+        runtime = dict(engine="vega-scenegraph" if vega else "isolated-dom",
+                       version="test/test" if vega else "test", profile_sha256=req["runtime_profile_sha256"])
+        ticks = [dict(day=r["day"],label=l["axis"]) for r,l in zip(fixture["rows"],fixture["expected_labels"])]
+        marks = [dict(row_index=i, coordinate=i,axis_coordinate=i,tooltip=copy.deepcopy(l),tick=l["axis"])
+                 for i,l in enumerate(fixture["expected_labels"])]
+        if job["variant"]=="early":
+            for mark in marks:
+                mark["coordinate"] -= 1
+            marks[1]["tooltip"]["axis"] = "8/13/2026"
+        if job["variant"]=="offset":
+            ticks[1]["label"] = "8/15/2026"
+        observed = dict(request=req,runtime=runtime,drawn_renderer=req["renderer"],ticks=ticks,marks=marks,
+                        observed_zone="America/Chicago",fallback=False,schema_version="chart-render-observation.v1",
+                        instants=[r["day"]+" 23:30:00 UTC" for r in fixture["rows"]])
+        reply = dict(binding=self.binding,observation=observed)
+        self.tamper(reply)
+        return reply
+
+
+class LookerRuntimeGate(unittest.TestCase):
+    project = dict(mode="migration",surfaces=["dashboard"],surface_routing={"source_platform":"looker"})
+
+    def test_synthetic_profile_has_corrected_controls_distinct_instants_and_dst(self):
+        broker = SyntheticRuntimeBroker()
+        result = R.qualify_looker_runtime(self.project,broker)
+        self.assertEqual((result["status"],result["completed"]),("rehearsal",9))
+        self.assertEqual({j["day"] for j in broker.jobs},{"2026-03-08","2026-08-14","2026-11-01"})
+        self.assertEqual(len(set(result["observations"])),9)
+        for job in broker.jobs:
+            req = job["request"]
+            self.assertEqual(req["zone"],"America/Chicago")
+            self.assertEqual(req["sample_indices"],[0,1,2])
+            self.assertEqual(job["fixture"]["rows"][1]["n"],7340)
+            self.assertEqual(job["fixture"]["rows"][1]["instant"],job["day"]+"T23:30:00Z")
+            if req["renderer"]=="vegalite":
+                self.assertEqual(req["input_shape"],"utc-midnight-date")
+                transforms = job["spec"]["transform"]
+                self.assertEqual("utcyear" in transforms[0]["calculate"],job["variant"]!="early")
+                self.assertTrue(any("utcFormat" in t["calculate"] for t in transforms[1:]))
+            else:
+                self.assertEqual(req["input_shape"],"iso-day")
+                self.assertIsNone(job["spec"])
+
+    def test_missing_invalid_and_unapproved_runtime_does_not_qualify(self):
+        self.assertEqual(R.qualify_looker_runtime(self.project,None)["status"],"held")
+        broker = SyntheticRuntimeBroker()
+        for project in (dict(self.project,mode="refactor"),dict(self.project,surfaces=["app"]),
+                        dict(self.project,surface_routing=dict(source_platform="sigma"))):
+            self.assertEqual(R.qualify_looker_runtime(project,broker)["status"],"held")
+        broker.runtime_manifest = lambda: {"node":{}}
+        self.assertEqual(R.qualify_looker_runtime(self.project,broker)["status"],"held")
+        self.assertEqual(broker.jobs,[])
+        broker = SyntheticRuntimeBroker()
+        broker.valid = False
+        self.assertEqual(R.qualify_looker_runtime(self.project,broker)["status"],"held")
+
+    def test_wrong_controls_fail_even_if_runtime_returns_a_well_shaped_record(self):
+        for change in (lambda r:r.update(observed_zone="UTC"), lambda r:r["marks"][1].update(coordinate=0),
+                       lambda r:r["ticks"][1].update(label="8/15/2026"),
+                       lambda r:r["marks"][1]["tooltip"].update(value="7341"),
+                       lambda r:r["runtime"].update(profile_sha256="1"*64),
+                       lambda r:r.update(instants=[]), lambda r:r["request"].update(input_shape="iso-day")):
+            broker = SyntheticRuntimeBroker()
+            broker.tamper = lambda reply: change(reply["observation"])
+            result = R.qualify_looker_runtime(self.project,broker)
+            self.assertEqual((result["status"],result["completed"]),("held",0))
+        for control in ["offset","early"]:
+            broker = SyntheticRuntimeBroker()
+            def mask(reply):
+                if broker.jobs[-1]["variant"]==control:
+                    reply["observation"]["marks"].clear()
+            broker.tamper = mask
+            self.assertEqual(R.qualify_looker_runtime(self.project,broker)["status"],"held")
 
 
 if __name__ == "__main__":

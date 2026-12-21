@@ -3,19 +3,23 @@ import contextlib
 import hashlib
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('runner_under_test', ROOT / 'scripts/validate_source.py')
 R = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(R)
-T = R.load('source_runner_transport', 'skills/omni-bi-engineer/scripts/cli_process.py')
+T = R._transport()
+if R.WINDOWS:
+    T.python_digest = hashlib.sha256(T._files().read_path(Path(sys.executable), R.MAX_SOURCE_RUNTIME)).hexdigest()
 
 
 class SourceRunnerTests(unittest.TestCase):
@@ -62,8 +66,9 @@ class SourceRunnerTests(unittest.TestCase):
         for args in (['--full-package', *args_with_pin], args_with_pin, ['--full-package']):
             with self.subTest(args=args), patch.object(sys, 'argv', ['validate_source.py', *args]), \
                     patch.object(sys, 'meta_path', list(sys.meta_path)), patch.dict(os.environ), \
-                    patch.object(R, 'source_pins', return_value={}), patch.object(R, 'load'), \
-                    patch.object(R, 'run_case', side_effect=lambda name, *_: {'case':name,'passed':True}) as run, \
+                    patch.object(R, 'source_pins', return_value={}), patch.object(R, '_transport', return_value=T), \
+                    patch.object(R, 'run_case', side_effect=lambda name, *_: dict(case=name,passed=True,
+                                  status='PASSED',required_coverage=True)) as run, \
                     contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(R.main(), 0)
             self.assertEqual([call.args[0] for call in run.call_args_list], list(R.CASES))
@@ -72,15 +77,17 @@ class SourceRunnerTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name).resolve()
-        self.binary = self.root / 'inert-native-fixture'
-        self.binary.write_bytes(b'\x7fELFOriginal synthetic bytes, not an executable program')
+        self.binary = self.root / 'inert-native-fixture.exe'
+        self.binary.write_bytes(b'MZ'+bytes(58)+b'\x40\0\0\0PE\0\0\x64\x86' if R.WINDOWS
+                                else b'\x7fELFOriginal synthetic bytes, not an executable program')
         self.binary.chmod(0o700)
         self.selection = {'path': str(self.binary),
                           'sha256': hashlib.sha256(self.binary.read_bytes()).hexdigest()}
 
     def run_case(self, name, node=None, effect=None):
+        output = json.dumps(dict(case=name,status='PASSED',tests_passed=1,passed=True,required_coverage=True)).encode()
         with patch.object(T, 'run', side_effect=effect,
-                          return_value=subprocess.CompletedProcess([], 0, b'synthetic result', b'')) as run, \
+                          return_value=subprocess.CompletedProcess([], 0, output, b'')) as run, \
                 contextlib.redirect_stderr(io.StringIO()):
             result = R.run_case(name, T, node)
         return result, run
@@ -94,6 +101,13 @@ class SourceRunnerTests(unittest.TestCase):
                 R.verify_node_runtime(value)
 
     def test_links_and_ancestor_links_are_rejected(self):
+        if R.WINDOWS:
+            # Exercise the canonical-path refusal without requesting symlink privileges.
+            for target in (self.binary, self.root):
+                with patch.object(Path, 'is_symlink', lambda p: p == target), self.assertRaisesRegex(
+                        R.SourceRuntimeError, 'without_links'):
+                    R.verify_node_runtime(self.selection)
+            return
         link = self.root / 'runtime-link'; link.symlink_to(self.binary)
         parent = self.root / 'directory-link'; parent.symlink_to(self.root, target_is_directory=True)
         for path in (link, parent / self.binary.name):
@@ -101,6 +115,12 @@ class SourceRunnerTests(unittest.TestCase):
                 R.verify_node_runtime(dict(self.selection, path=str(path)))
 
     def test_scripts_writable_nonexecutables_and_oversized_files_are_rejected(self):
+        if R.WINDOWS:
+            for bad in (b'#!/usr/bin/env node', b'MZmalformed', b'\x7fELF'):
+                self.binary.write_bytes(bad)
+                with self.assertRaises(R.SourceRuntimeError):
+                    R.verify_node_runtime(dict(self.selection, sha256=hashlib.sha256(bad).hexdigest()))
+            return
         for mode in (0o600, 0o722):
             self.binary.chmod(mode)
             with self.subTest(mode=mode), self.assertRaises(R.SourceRuntimeError):
@@ -114,6 +134,13 @@ class SourceRunnerTests(unittest.TestCase):
             R.verify_node_runtime(selection)
 
     def test_file_changed_during_hash_is_rejected(self):
+        if R.WINDOWS:
+            # NTFS pins against in-place modification while the image is in use.
+            with contextlib.ExitStack() as stack:
+                T._image(T._files(), stack, self.binary, self.selection['sha256'])
+                with self.assertRaises(PermissionError):
+                    self.binary.write_bytes(b'changed')
+            return
         read = os.read
         changed = False
         def mutate(fd, size):
@@ -142,7 +169,8 @@ class SourceRunnerTests(unittest.TestCase):
         self.binary.unlink()
         result, run = self.run_case(R.NODE_CASE, self.selection)
         self.assertFalse(result['passed'])
-        self.assertEqual(result['detail'], 'source_runtime_file_unavailable')
+        self.assertEqual(result['detail'], 'source_runtime_pin_mismatch_or_changed' if R.WINDOWS
+                         else 'source_runtime_file_unavailable')
         run.assert_not_called()
 
     def test_case_requires_explicit_paired_selection_and_ignores_ambient_values(self):
@@ -161,19 +189,22 @@ class SourceRunnerTests(unittest.TestCase):
                 sys.meta_path[:] = prior_meta
 
     def test_explicit_node_does_not_expand_path_or_other_python_cases(self):
-        for name in (R.NODE_CASE, 'metadata'):
+        for name in (R.NODE_CASE, *R.CHART_METHODS, 'metadata'):
             result, run = self.run_case(name, self.selection)
             self.assertTrue(result['passed'])
             argv = run.call_args.args[0]
             options = run.call_args.kwargs
             self.assertEqual(argv[1:4], ['-I', '-S', '-B'])
-            self.assertEqual(options['env']['PATH'], '/usr/bin:/bin')
-            self.assertEqual(set(options['env']), {'PATH', 'LANG', 'LC_ALL', 'HOME', 'XDG_CONFIG_HOME', 'TMPDIR'})
+            if R.WINDOWS:
+                self.assertEqual(set(options['env']), {'TEMP','TMP','HOME','USERPROFILE','APPDATA','LOCALAPPDATA'})
+            else:
+                self.assertEqual(options['env']['PATH'], '/usr/bin:/bin')
+                self.assertEqual(set(options['env']), {'PATH', 'LANG', 'LC_ALL', 'HOME', 'XDG_CONFIG_HOME', 'TMPDIR'})
             self.assertEqual(options['max_stdout'], 128 * 1024)
             self.assertEqual(options['max_stderr'], 128 * 1024)
-            self.assertEqual('--node-runtime' in argv, name == R.NODE_CASE)
-            self.assertEqual('runtime' in result, name == R.NODE_CASE)
-            if name == R.NODE_CASE:
+            self.assertEqual('--node-runtime' in argv, name != 'metadata')
+            self.assertEqual('runtime' in result, name != 'metadata')
+            if name != 'metadata':
                 self.assertEqual(argv[-4:], ['--node-runtime', str(self.binary),
                                              '--node-sha256', self.selection['sha256']])
                 self.assertTrue(result['runtime']['bytes_verified_before_and_after'])
@@ -201,6 +232,136 @@ class SourceRunnerTests(unittest.TestCase):
             self.assertGreaterEqual(row['elapsed_seconds'], 0)
             self.assertEqual(row['timeout_seconds'], 30)
             self.assertNotIn('synthetic private error', str(row))
+
+    def test_each_chart_invocation_is_pinned_bounded_and_uses_an_empty_home(self):
+        with patch.object(R, '_transport', return_value=T), \
+                patch.object(T, 'run', return_value=subprocess.CompletedProcess([], 0, b'chart', b'')) as run, \
+                patch.dict(os.environ, {'NODE_OPTIONS':'untrusted', 'NODE_PATH':'untrusted', 'EXAMPLE_SECRET':'secret'}):
+            self.assertEqual(R.run_chart_node(self.selection, ['fixture'], 'America/Chicago', b'{}'), b'chart')
+            argv = run.call_args.args[0]
+            options = run.call_args.kwargs
+            self.assertEqual(argv,[str(self.binary),'fixture'])
+            self.assertEqual(options['env']['TZ'],'America/Chicago')
+            self.assertFalse({'NODE_OPTIONS','NODE_PATH','EXAMPLE_SECRET'} & options['env'].keys())
+            self.assertFalse(Path(options['cwd']).exists())
+            self.assertEqual(options['timeout'],10)
+            self.assertEqual(options['input_bytes' if R.WINDOWS else 'input'], b'{}')
+            if R.WINDOWS:
+                self.assertEqual(options['expected_sha256'],self.selection['sha256'])
+            run.return_value = subprocess.CompletedProcess([], 3, b'', b'')
+            with self.assertRaisesRegex(R.SourceRuntimeError, 'nonzero_exit'):
+                R.run_chart_node(self.selection, [], 'UTC')
+            with self.assertRaises(R.SourceRuntimeError):
+                R.run_chart_node(dict(self.selection,sha256='0'*64), [], 'UTC')
+            self.assertEqual(run.call_count,2)
+            run.side_effect = lambda *a, **kw: self.binary.write_bytes(b'changed')
+            with self.assertRaises(R.SourceRuntimeError):
+                R.run_chart_node(self.selection, [], 'UTC')
+
+    def summary(self, name, skips=(), completed=('Fixture.test_ok',), node=None):
+        result = R.SourceResult(io.StringIO(),False,0)
+        result.completed.update(completed)
+        result.testsRun = len(skips) + len(completed)
+        result.skipped.extend((Mock(id=Mock(return_value='source_case.'+method)), reason)
+                              for method,reason in skips)
+        return R.summarize(name,result,node)
+
+    def test_missing_chart_runtime_is_pending_only_for_exact_methods_and_reason(self):
+        name = 'custom-chart-rules'
+        method, = R.CHART_METHODS[name]
+        pending = [(method,R.NO_NODE)]
+        row = self.summary(name,pending)
+        self.assertTrue(row['passed'])
+        self.assertEqual(row['status'],'PENDING')
+        self.assertFalse(row['required_coverage'])
+        self.assertEqual(row['pending_runtime'],[{'method':method,'reason':R.NO_NODE}])
+        self.assertTrue(self.summary(name, completed=[method],node=self.selection)['required_coverage'])
+        for bad in (self.summary(name, pending, node=self.selection), self.summary('metadata', pending),
+                    self.summary(name, [(method, 'other reason')]), self.summary(name, pending*2),
+                    self.summary(name, [('Other.test', R.NO_NODE)]), self.summary(name),
+                    self.summary(name,pending,completed=()),self.summary('metadata',completed=())):
+            self.assertFalse(bad['passed'])
+
+    def test_managed_equivalent_is_required_for_exact_windows_platform_skip(self):
+        name = 'dashboard-visual-native'
+        packaged, managed = R.WINDOWS_EQUIVALENTS[name]
+        skipped = [(packaged,R.NO_PACKAGED_CLI)]
+        with patch.object(R,'WINDOWS',True):
+            row = self.summary(name,skipped,[managed])
+            self.assertTrue(row['required_coverage'])
+            self.assertEqual(len(row['platform_skips']),1)
+            self.assertFalse(self.summary(name,skipped)['passed'])
+            self.assertFalse(self.summary(name,[(packaged,'broken')],[managed])['passed'])
+            self.assertFalse(self.summary(name,[('Other.test',R.NO_PACKAGED_CLI)],[managed])['passed'])
+            name2 = 'custom-chart-render'
+            adapter, equivalent = R.WINDOWS_EQUIVALENTS[name2]
+            render = self.summary(name2, [(adapter,R.NO_PACKAGED_CLI)] +
+                                  [(method,R.NO_NODE) for method in R.CHART_METHODS[name2]], [equivalent])
+            self.assertEqual((render['status'],len(render['platform_skips']),len(render['pending_runtime'])),
+                             ('PENDING',1,2))
+        with patch.object(R,'WINDOWS',False):
+            self.assertFalse(self.summary(name,skipped,[managed])['passed'])
+            self.assertTrue(self.summary(name,completed=[packaged])['required_coverage'])
+
+    def test_intentional_timeout_reaps_a_synthetic_python_child(self):
+        with tempfile.TemporaryDirectory() as work, self.assertRaisesRegex(
+                T.ProcessError, 'windows_process.timeout|CLI deadline exceeded'):
+            R._bounded(T, str(Path(work).resolve()), [sys.executable, '-I', '-S', '-B', '-c',
+                       'import time; time.sleep(20)'], .25)
+
+    def test_timeout_cleanup_and_other_failures_have_distinct_receipts(self):
+        for message,status,reason in (
+            ('windows_process.timeout','TIMEOUT','case_timeout'),
+            ('CLI deadline exceeded; reconcile any write intent','TIMEOUT','case_timeout'),
+            ('windows_process.cleanup_timeout','FAILED','process_cleanup_failed'),
+            ('windows_process.cleanup_failed','FAILED','process_cleanup_failed'),
+            ('windows_process.pipe_or_output_limit','FAILED','bounded_check_failed')):
+            with self.subTest(message=message):
+                row, _ = self.run_case('metadata',effect=T.ProcessError(message))
+                self.assertEqual((row['status'],row['reason']),(status,reason))
+                self.assertIsNone(row['exit_code'])
+        row, _ = self.run_case('metadata',effect=lambda *a,**kw: subprocess.CompletedProcess([],7,b'',b''))
+        self.assertEqual((row['status'],row['exit_code']),('FAILED',7))
+        class IntentionalFailure(unittest.TestCase):
+            def runTest(self):
+                self.fail('intentional')
+        result = unittest.TextTestRunner(stream=io.StringIO(),resultclass=R.SourceResult).run(IntentionalFailure())
+        summary = R.summarize('fixture',result,None)
+        self.assertEqual((summary['failures'],summary['errors'],summary['status']),(1,0,'FAILED'))
+
+    def test_windows_only_multiplier_deadline_and_write_once_progress(self):
+        with patch.object(R, '_bounded', return_value=subprocess.CompletedProcess([],0,b'',b'')) as child, \
+                contextlib.redirect_stderr(io.StringIO()):
+            for native, timeout in ((False,30),(True,60)):
+                with patch.object(R,'WINDOWS',native):
+                    self.assertEqual(R.run_case('metadata',T,None,2)['timeout_seconds'],timeout)
+            child.side_effect = T.ProcessError('windows_process.timeout')
+            row = R.run_case('metadata',T,deadline=time.monotonic()+5)
+            self.assertEqual((row['status'],row['reason']),('TIMEOUT','package_deadline'))
+            self.assertLessEqual(row['timeout_seconds'],5)
+            child.reset_mock()
+            output = self.root/'report.json'
+            with patch.object(R,'CASES',{'metadata':'test','workflow':'test'}):
+                checks = R.package_checks(T,None,output,1,time.monotonic()-1)
+                self.assertEqual([c['status'] for c in checks],['UNRUN','UNRUN'])
+                for c in checks:
+                    self.assertIsNone(c['started_at'])
+                    file = self.root/'report.json.progress'/(c['case']+'.json')
+                    self.assertEqual(json.loads(file.read_bytes()),c)
+                with self.assertRaises(FileExistsError):
+                    R.package_checks(T,None,output,1,None)
+            child.assert_not_called()
+
+    def test_pending_does_not_pass_the_package_or_increment_failure_count(self):
+        args = ['validate_source.py','--full-package']
+        row = dict(case='custom-chart-rules',passed=True,status='PENDING',required_coverage=False)
+        with patch.object(sys,'argv',args), patch.object(sys,'meta_path',list(sys.meta_path)), \
+                patch.dict(os.environ), patch.object(R,'source_pins',return_value={}), \
+                patch.object(R,'_transport',return_value=T), patch.object(R,'package_checks',return_value=[row]), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(R.main(),1)
+        counts = json.loads(out.getvalue())['counts']
+        self.assertEqual((counts['PENDING'],counts['FAILED']),(1,0))
 
 
 if __name__ == '__main__':

@@ -140,6 +140,81 @@ def scope(raw, spec):
             'configuration_sha256':P.digest(spec),'assets':report}
 
 
+def looker_review(inventory):
+    """Review private inventory evidence without changing any migration decision.
+
+    The read-only collector supplies both inventories at one observation date.
+    Replaying a confirmed register must not depend on the current machine clock.
+    """
+    from datetime import date, datetime
+    def day(value):
+        try:
+            return date.fromisoformat(value) if len(value) == 10 else datetime.fromisoformat(
+                value.replace('Z', '+00:00')).date()
+        except (ValueError, TypeError, AttributeError):
+            raise ValueError('invalid_observation_date') from None
+
+    def names(values):
+        P.require(type(values) is list and all(type(v) is str and v and v == v.strip() for v in values)
+                  and len(values) == len(set(values)), 'ambiguous_topic_evidence')
+        return set(values)
+
+    meta = inventory['looker_review']
+    P.require(inventory['platform'].casefold() == 'looker' and type(meta) is dict
+              and meta.get('schema') == 'looker-source-status.v1'
+              and meta.get('instance') == inventory['instance']
+              and meta.get('scope') == inventory['scope']
+              and meta.get('captured_at') == inventory['captured_at']
+              and type(meta.get('model_id')) is str and meta['model_id'].strip()
+              and type(meta.get('model_revision')) is str and meta['model_revision'].strip()
+              and re.fullmatch('[0-9a-f]{64}', str(meta.get('evidence_sha256',''))),
+              'looker_inventory_scope_mismatch')
+    as_of = day(meta['captured_at'])
+    limit = meta.get('stale_after_days')
+    P.require(limit is None or type(limit) is int and limit > 0, 'invalid_customer_staleness_rule')
+    live = names(meta['live_topics']) if meta.get('live_topics') is not None else None
+    assets = {key(a['asset_type'], a['asset_id']) for a in inventory['assets']}
+    P.require(len(assets) == len(inventory['assets']) and type(meta.get('observations')) is list,
+              'invalid_source_inventory')
+    observations = {}
+    for row in meta['observations']:
+        asset = key(row['asset_type'], row['asset_id'])
+        P.require(asset in assets and asset not in observations and row.get('captured_at') == meta['captured_at'],
+                  'duplicate_stale_or_foreign_observation')
+        observations[asset] = row
+    result = []
+    for kind, ident in sorted(assets):
+        row = observations.get((kind,ident), {})
+        topics = names(row.get('topics', []))
+        known = live is not None and bool(topics)
+        covered = sorted(topics & live) if known else []
+        status = row.get('source_status','unknown')
+        P.require(status in ('present','confirmed_missing','unknown')
+                  and all(type(row.get(k,False)) is bool for k in ('retire_marker','never_seen')),
+                  'invalid_source_observation')
+        age, usage = None, 'unknown'
+        if row.get('last_used') is not None:
+            age = (as_of - day(row['last_used'])).days
+            P.require(age >= 0 and not row.get('never_seen'), 'conflicting_usage_observation')
+            usage = 'no_threshold' if limit is None else 'stale' if age > limit else 'current'
+        elif row.get('never_seen') is True:
+            usage = 'never_seen'
+        reasons = []
+        if status == 'confirmed_missing':
+            reasons.append('source_missing')
+        if usage == 'stale':
+            reasons.append('source_stale')
+        if row.get('retire_marker'):
+            reasons.append('retirement_marker')
+        result.append(dict(asset_type=kind,asset_id=ident,source_status=status,usage=usage,
+                           last_used=row.get('last_used'),days_since_use=age,coverage_known=known,
+                           covered_topics=covered,uncovered_topics=sorted(topics-live) if known else [],
+                           overlap_review=bool(covered),review_reasons=reasons,retirement_authorized=False))
+    return dict(schema=meta['schema'], captured_at=meta['captured_at'], stale_after_days=limit,
+                model_id=meta['model_id'],model_revision=meta['model_revision'],
+                evidence_sha256=meta['evidence_sha256'], assets=result)
+
+
 def target_id(target):
     P.require(isinstance(target, dict) and set(target)=={'drive','item','worksheet','table'} and
               all(isinstance(v,str) and 0<len(v)<=256 and v not in ('.','..') and
@@ -236,7 +311,8 @@ def graph_paths(target):
 
 class GraphSession:
     """Delegated, already-open Microsoft Graph session. A host owns approval and concurrency."""
-    def __init__(self, access_token, session_id, target, authorized_edit, write_policy, confirm_release=None):
+    def __init__(self, access_token, session_id, target, authorized_edit, write_policy, confirm_release=None,
+                 *, workbook_version=None, verify_looker_target=None):
         from http.client import HTTPSConnection
         for value in (access_token, session_id):
             P.require(isinstance(value, str) and value and all(32 < ord(c) < 127 for c in value),
@@ -250,6 +326,8 @@ class GraphSession:
         self._active = False
         self.write_policy = write_policy
         self.confirm_release = confirm_release
+        self.workbook_version = workbook_version
+        self.verify_looker_target = verify_looker_target
 
     @contextmanager
     def authorized_edit(self, target, pin):
@@ -292,6 +370,35 @@ class GraphSession:
         return self._request('PATCH', path, payload)
 
 
+def looker_signoff(snapshot, request, version):
+    """Preview a private, exportable two-cell patch. A preview grants no write access."""
+    k = key(request['asset_type'],request['asset_id'])
+    columns = request['columns']
+    P.require(request['platform'] == 'looker' and k[0] in ('dashboard','look')
+              and type(version) is str and version.strip() and target_id(request['target']) == snapshot['target']
+              and set(columns) == {'asset_type','asset_id','url','reworked','resolution'}
+              and request['reworked'] in ('Y','N'), 'invalid_looker_signoff')
+    safe_cell('notes',request['resolution'])
+    P.require(request['resolution'].strip(), 'resolution_required')
+    url = request['url']
+    safe_cell('url',url)
+    P.require(not urlsplit(url).query and not urlsplit(url).fragment and url == url.strip(),
+              'canonical_document_link_required')
+    idx, roster = table(snapshot['headers'],snapshot['rows'],columns)
+    matches = [identity for identity, (_, row) in roster.items()
+               if row[idx['url']].strip().rstrip('/') == url.rstrip('/')]
+    P.require(matches == [k], 'ambiguous_or_wrong_omni_link')
+    offset, row = roster[k]
+    P.require(row[idx['url']] == url, 'exact_omni_link_required')
+    cells = []
+    # Resolve the note before setting the flag, even when columns are reordered.
+    for role in ('resolution','reworked'):
+        address = excel_col(snapshot['start_col'] + idx[role]) + str(snapshot['start_row']+offset+1)
+        cells.append(dict(role=role,address=address,before=row[idx[role]],after=request[role]))
+    return dict(schema='looker-signoff-patch.v1', request=json.loads(json.dumps(request)),
+                version=version, snapshot_sha256=P.digest(snapshot), cells=cells)
+
+
 class GraphTable:
     """Use the trusted host's existing delegated Graph connection and persistent workbook session."""
     def __init__(self, host, target):
@@ -310,6 +417,60 @@ class GraphTable:
 
     def prepare(self, request):
         return plan(self.snapshot(), request)
+
+    def prepare_looker_signoff(self, request):
+        P.require(callable(getattr(self.host,'workbook_version',None)), 'signoff_version_reader_required')
+        version = self.host.workbook_version(self.target)
+        preview = looker_signoff(self.snapshot(), request, version)
+        P.require(version == self.host.workbook_version(self.target), 'signoff_version_changed')
+        return preview
+
+    def apply_looker_signoff(self, preview):
+        """Exclusive, versioned host edits only. Refuse generic tracker permissions."""
+        P.require(callable(getattr(self.host,'verify_looker_target',None))
+                  and callable(getattr(self.host,'workbook_version',None)), 'signoff_readback_host_required')
+        pin = P.digest(preview)
+        request = preview['request']
+        with self.host.authorized_edit(self.target, pin):
+            policy = self.host.write_policy(self.target)
+            cols = request['columns']
+            P.require(policy.get('looker_signoff_columns') == cols
+                      and not set(policy['release_roles']).intersection(('resolution','reworked')),
+                      'signoff_mapping_unapproved')
+            P.require(self.prepare_looker_signoff(request) == preview, 'signoff_preview_changed')
+            snap = self.snapshot()
+            P.require(P.digest(snap) == preview['snapshot_sha256'], 'signoff_snapshot_changed')
+            idx, roster = table(snap['headers'],snap['rows'],cols)
+            offset, values = roster[key(request['asset_type'],request['asset_id'])]
+            row = snap['start_row'] + offset
+            version = preview['version']
+            verified = []
+
+            def verify_row():
+                actual, start, cells, formulas = self.read_row(row, cols)
+                P.require(actual == idx and start == snap['start_col'] and cells == values
+                          and all(not str(formulas[col]).startswith('=') for col in idx.values()),
+                          'signoff_row_or_formula_changed')
+                P.require(self.host.verify_looker_target(self.target, pin, request['asset_type'],
+                          request['asset_id'], request['url']) is True, 'signoff_target_unverified')
+                P.require(self.host.workbook_version(self.target) == version, 'signoff_version_changed')
+
+            verify_row()
+            try:
+                for change in preview['cells']:
+                    verify_row()
+                    if change['before'] != change['after']:
+                        self.host.patch(f"{self.sheet}/range(address='{change['address']}')",
+                                        {'values':[[change['after']]]})
+                        values[idx[change['role']]] = change['after']
+                        version = self.host.workbook_version(self.target)
+                        P.require(type(version) is str and version.strip(), 'missing_signoff_version')
+                    verify_row()
+                    P.require(self.snapshot() == snap, 'signoff_unrelated_edit')
+                    verified.append(change['address'])
+            except Exception:
+                return dict(status='reconcile', plan_sha256=pin, verified=verified)
+            return dict(status='verified', plan_sha256=pin, verified=verified)
 
     def read_row(self, row, cols):
         header_range=self.host.get(self.table+'/headerRowRange')

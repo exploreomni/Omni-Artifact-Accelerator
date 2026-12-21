@@ -36,6 +36,36 @@ def reviewed(report, rule, key):
 
 
 class ChartRules(unittest.TestCase):
+    def test_native_legend_titles_explicit_hidden_blank_and_observed(self):
+        chart = {'type':'looker_column'}
+        for title in ('Revenue',''):
+            result = compile_tile(dict(chart,legend_title=title))
+            self.assertEqual(property_values(result,'chart.legend_title'),[title])
+        result = compile_tile(dict(chart,legend_title='Fee',show_legend_title=False))
+        self.assertEqual(property_values(result,'chart.legend_title'),[''])
+        self.assertEqual(property_values(compile_tile(chart),'chart.legend_title'),[])
+        self.assertEqual(property_values(compile_tile(dict(chart,legend_title='Fee',hide_legend=True)),
+                                         'chart.legend_title'),[])
+        self.assertEqual(property_values(compile_tile(chart,context=dict(observed_legend_title='Year',
+                          source_render_reference='verified source')),'chart.legend_title'),['Year'])
+        with self.assertRaisesRegex(ValueError,'observation_required'):
+            compile_tile(chart,context=dict(observed_legend_title='Year'))
+
+    def test_note_placement_visibility_and_markup(self):
+        def result(**attrs):
+            return compile_tile({'type':'looker_column'},element=attrs)
+        for location in ('above','below','hover'):
+            content = ('Daily\n'+'a'*3000)
+            r = result(note_text=content,note_text_as_html='<p>Alternate</p>',note_display=location,
+                       note_state='expanded')
+            self.assertEqual(property_values(r,'tile.note'),[dict(display=location,state='expanded',text=content)])
+        for value in ('','   ','<script>bad</script>','{{ query }}','[link](javascript:run)'):
+            self.assertEqual(property_values(result(note_text=value,note_display='above'),'tile.note'),[])
+        for attrs in (dict(note_visible=False),dict(note_state='hidden'),dict(note_hidden=True)):
+            r = result(note_text='HIDDEN',note_display='below',**attrs)
+            self.assertNotIn('HIDDEN',str(r))
+        self.assertTrue(result(note_text='unknown')['handoffs'])
+
     def test_shape_axis_assignment_sort_grids_and_labels(self):
         # CH-1, CH-2, CH-3, CH-7. A horizontal bar uses a physical y category axis.
         r=compile_tile({'type':'looker_bar','x_axis_label':'Site','x_axis_gridlines':False,'y_axis_gridlines':True,

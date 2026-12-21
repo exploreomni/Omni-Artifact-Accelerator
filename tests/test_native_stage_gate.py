@@ -7,6 +7,7 @@ import copy
 import importlib.util
 import json
 from pathlib import Path
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -28,11 +29,29 @@ P = native.WORKFLOW.ap
 HTML = '<main><!--owned:start--><h1>Before</h1><!--owned:end--></main>'
 
 
+class ManagedStageHost:
+    """Exercise managed qualification and approval, keeping all I/O synthetic."""
+    allow = True
+
+    def qualify_execution(self, policy):
+        return {'qualified': True, 'binding_sha256': native.digest(policy), 'executable_sha256': 'a'*64}
+
+    def authorize(self, binding):
+        return {'authorized': self.allow, 'binding_sha256': native.digest(binding), 'reference': 'synthetic-only'}
+
+    def execute_bounded(self, *args):
+        raise AssertionError('The stage fixture must never dispatch a real operation')
+
+
 class SyntheticTransport:
     """Only transport and unrelated validators are replaced; guards stay real."""
-    def __init__(self, root, kind):
+    def __init__(self, root, kind, managed=False):
         target = native.TargetConfig('https://synthetic.invalid', 'test', 'doc', 'draft', 'model', 'member', 'branch')
-        super().__init__(root, target, runner=self.unexpected, http=self.unexpected)
+        if managed:
+            self.stage_host = ManagedStageHost()
+            super().__init__(root, target, managed_host=self.stage_host)
+        else:
+            super().__init__(root, target, runner=self.unexpected, http=self.unexpected)
         self.kind, self.calls, self.http_calls, self.patch_count = kind, [], [], 0
         self.state = {'name': 'Before', 'modelId': 'model', 'workbookModelId': 'workbook',
                       'queryPresentations': {'data': {}, 'order': []}}
@@ -110,12 +129,14 @@ class AppAdapter(SyntheticTransport, app.AppNativeAdapter):
 
 
 class NativeStageGateTests(unittest.TestCase):
-    def fixture(self, kind):
+    def fixture(self, kind, *, managed=None):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         root = Path(folder.name).resolve() / 'engagement'
         P.init(root, 'Original native gate fixture', 'migration', 'dashboard' if kind == 'dashboard' else 'app')
-        adapter = (DashboardAdapter if kind == 'dashboard' else AppAdapter)(root, kind)
+        if managed is None:
+            managed = sys.platform == 'win32'
+        adapter = (DashboardAdapter if kind == 'dashboard' else AppAdapter)(root, kind, managed=managed)
         fixture = SimpleNamespace(root=root, adapter=adapter, fake=adapter, kind=kind, gates=G.Lifecycle(root, P))
         def write(path, value):
             (root / path).write_text(json.dumps(value))

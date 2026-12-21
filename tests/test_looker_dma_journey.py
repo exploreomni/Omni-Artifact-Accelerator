@@ -33,7 +33,7 @@ class LookerDmaJourney(e.MigrationJourney):
         original = Path(captured["output"])
         inventory_path = self.root / "inputs/looker-inventory.json"
         inventory_path.write_bytes(p.b.encoded(captured["inventory"]))
-        self.source_paths = [str(original.relative_to(self.root)), str(inventory_path.relative_to(self.root))]
+        self.source_paths = [original.relative_to(self.root).as_posix(), inventory_path.relative_to(self.root).as_posix()]
         for index, path in enumerate(self.source_paths):
             e.ap.register(self.root, "sources", path, "looker-" + str(index))
         self.source_pins = {path: e.sha(self.root / path) for path in self.source_paths}

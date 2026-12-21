@@ -117,6 +117,38 @@ def pinned(root, n=1, *, promote=False, assessment=None):
 
 
 class AuditTests(unittest.TestCase):
+    def test_observed_access_warnings_are_classified_without_exposing_warning_text(self):
+        project, spec, pages, docs = fixture(audience='viewer')
+        doc = docs['doc-1']
+        observed = dict(scope_sha256=doc['observations']['tiles']['1']['scope_sha256'], complete=True,
+                        warnings=['TOPIC_CHANGES', {'code': 'FORBIDDEN_OPERATOR'},
+                                  {'code': 'PARSE_ERROR', 'message': 'Cannot parse CAST(private_sql AS int)'},
+                                  {'code': 'FUTURE_WARNING', 'message': 'private_warning'}])
+        doc['access_inspection'] = observed
+        report = run(project, spec, pages, docs)
+        asset = report['documents'][0]
+        self.assertEqual(asset['workbook_verdict'], 'pass')  # Inferred edits only.
+        self.assertEqual(asset['access_inspection']['status'], 'warnings')
+        self.assertEqual(asset['access_inspection']['counts'], dict.fromkeys(A.WARNING_TYPES, 1))
+        self.assertEqual(asset['access_inspection']['warnings_sha256'], A.digest(observed['warnings']))
+        self.assertNotIn('private_', json.dumps(A._summary(report, False)))
+
+    def test_missing_partial_or_stale_inspection_does_not_infer_clean_access(self):
+        project, spec, pages, docs = fixture()
+        doc = docs['doc-1']
+        doc['layer']['authored'] = {'orders.view': {'dimensions': {'id': {'label': 'Order ID'}}}}
+        scope = run(project, spec, pages, docs)['documents'][0]['scope_sha256']
+        clean = dict(scope_sha256=scope, complete=True, warnings=[])
+        for observation in (None, {}, dict(clean, complete=False), dict(clean, scope_sha256='0'*64),
+                            dict(clean, warnings=None), dict(clean, warnings=''), clean):
+            with self.subTest(inspection=observation):
+                doc['access_inspection'] = observation
+                asset = run(project, spec, pages, docs)['documents'][0]
+                self.assertEqual(asset['verdicts'], {'viewer': 'block', 'querier': 'pass'})
+                inspection = asset['access_inspection']
+                self.assertEqual(inspection['status'], 'clean' if observation == clean else 'unavailable')
+                self.assertEqual(inspection['warnings_sha256'], A.digest([]) if observation == clean else None)
+
     def test_saved_scope_and_querier_exception_are_revision_specific(self):
         project, spec, pages, documents = fixture(promote=True)
         audit, _ = happy_path(promote=True)
@@ -428,6 +460,56 @@ class CaptureTests(unittest.TestCase):
 
     def snapshot(self):
         return {p.relative_to(self.root).as_posix(): p.read_bytes() for p in self.root.rglob('*') if p.is_file()}
+
+    def test_same_workbook_id_after_publish_requires_new_revision_scope_and_stable_readback(self):
+        def pin(name, value):
+            path = 'evidence/' + name + '.json'
+            P.write_json(self.root / path, value)
+            return {'path': path, 'sha256': P.digest(P.json_bytes(value))}
+
+        key = self.spec['documents'][0]
+        doc = A.R.pinned_doc(self.root, key['pin'])
+        target = doc['target']
+        before = dict(doc, target=dict(target, revision='earlier'))
+        current = dict(doc, layer=dict(doc['layer'], document_id=target['document_id'],
+                                       document_revision=target['revision']))
+        scope = doc['observations']['tiles']['1']['scope_sha256']
+        current['access_inspection'] = dict(scope_sha256=scope, complete=True, warnings=[])
+        old = pin('old', before)
+        live = pin('new', doc)
+        host = Mock()
+        for i, (change, expected) in enumerate((
+                ({}, 'workbook_rechecked'),
+                ({'layer': dict(current['layer'], document_revision='earlier')}, 'stale_workbook_capture'),
+                ({'layer': dict(current['layer'], id='another-model')}, 'published_binding_changed'),
+                ({'layer': None}, 'workbook_recapture_required'),
+                ({'layer': dict(current['layer'], revision='layer-2')}, 'verify_workbook_access'),
+                ({'access_inspection': dict(current['access_inspection'], warnings=['TOPIC_CHANGES'])},
+                 'review_workbook_warnings'),
+                ({}, 'published_binding_changed'))):
+            with self.subTest(reason=expected):
+                key['pin'] = pin('observed-' + str(i), dict(current, **change))
+                host.capture_workbook.return_value = pin('capture-' + str(i), self.spec)
+                host.observe_published.side_effect = [live, old if i == 6 else live]
+                result = A.recheck_publication(self.root, host, before, doc)
+                self.assertEqual(result['reason'], expected, result)
+                self.assertEqual(result['status'], 'verified' if i == 0 else 'held')
+                self.assertFalse(result['authorization_granted'])
+        asset = self.spec['assets'][0]
+        old_record = dict(source=asset['source'], target=asset['target'], capture_sha256='0'*64)
+        A.R._save(self.root, {A.R.identity(asset): old_record})
+        self.assertEqual(A.audit_captures(self.root, self.spec)['status'], 'incomplete')
+        host.observe_published.side_effect = [live, live]
+        refreshed = A.recheck_publication(self.root, host, before, doc, source=asset['source'],
+                                          capture_sha256=asset['capture_sha256'])
+        self.assertEqual(refreshed['status'], 'verified')
+        self.assertEqual(A.R.registry(self.root)[A.R.identity(asset)], old_record)
+        host.reset_mock()
+        self.assertEqual(A.recheck_publication(self.root, host, doc, doc)['status'], 'held')
+        host.observe_published.assert_not_called()
+        host.observe_published.side_effect = [old]
+        self.assertEqual(A.recheck_publication(self.root, host, before, doc)['status'], 'held')
+        host.capture_workbook.assert_not_called()
 
     def test_cli_reads_actual_project_and_only_writes_named_new_report(self):
         before = self.snapshot()

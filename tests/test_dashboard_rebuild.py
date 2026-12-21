@@ -71,6 +71,39 @@ class RebuildTests(unittest.TestCase):
         (self.root / path).write_bytes(raw)
         return {'path':path,'sha256':R.P.digest(raw)}
 
+    def workbook_fixture(self, restored=False):
+        """Bind independent published states and a newly captured workbook to the same candidate."""
+        self.doc['state'].update(identifier='doc', modelId='model', workbookModelId='A')
+        self.asset['published'] = self.pin('before-wb', self.doc)
+        self.provenance['document_sha256'] = R.hash_json(self.doc['state'])
+        self.delivery['build'] = self.prepared['build'] = self.pin('build-wb', self.provenance)
+        actual = R.pinned_doc(self.root, self.after)
+        actual['state'].update(identifier='doc', modelId='model', workbookModelId='B')
+        self.after = self.pin('after-wb', actual)
+        post = R.pinned_doc(self.root, self.delivery['review'])
+        self.delivery['review'] = self.pin('wb-review', dict(post, readback=self.after))
+        candidate = dict(actual, phase='candidate', state=dict(actual['state'], workbookModelId='A'))
+        self.prepared['review'] = self.pin('wb-stage', dict(post, readback=self.pin('wb-candidate', candidate)))
+        baseline = dict(instance_url=self.target['origin'], model_id='model', revision='main', branch_id=None,
+                        schema={}, authored={}, resolved={'view.view': '{"dimensions":{"field":{"sql":"FIELD"}}}'})
+        edits = {'view.view': {'dimensions': {'field': {'sql': 'OTHER_FIELD'}}}} if restored else {}
+        layer = dict(id='B', revision='layer2', model_id='model', authored=edits, complete=True,
+                     baseline_sha256=R.hash_json(baseline), document_id='doc', document_revision='next')
+        observed = dict(actual, access_sha256='a'*64, layer=layer, drafts=[], dependencies_complete=True,
+                        helper_paths=[], source=self.source)
+        asset = dict(self.asset, capture_sha256=self.asset['capture']['sha256'], source_revision='r1')
+        page = dict(records=[actual['target']], pageInfo={'hasNextPage': False})
+        spec = dict(schema_version='looker-workbook-pilot.v1', project_id=R.P.load_project(self.root)[1]['id'],
+                    baseline=self.pin('wb-base', baseline), assets=[asset], audience='viewer',
+                    pages=[dict(folder_id='folder', cursor=None, pin=self.pin('wb-page', page))],
+                    documents=[dict(folder_id='folder', document_id='doc', pin=self.pin('wb-doc', observed))])
+        audit = R.sibling('looker_workbook_audit')
+        scope = audit.audit_captures(self.root, spec)['documents'][0]['scope_sha256']
+        observed['access_inspection'] = dict(scope_sha256=scope, complete=True, warnings=[])
+        spec['documents'][0]['pin'] = self.pin('wb-warnings', observed)
+        self.delivery['workbook_captures'] = self.pin('wb-captures', spec)
+        return audit
+
     def test_cli_private_queue_and_limit(self):
         portfolio = self.pin('portfolio',self.port)
         cmd = [sys.executable,'-I','-S','-B',str(SCRIPT),'--project',str(self.root),'plan',
@@ -104,10 +137,22 @@ class RebuildTests(unittest.TestCase):
             R.source_matches(self.root,look)
 
     def test_verified_stamp_retry_drift_and_source_change(self):
+        audit = self.workbook_fixture()
+        old, new = copy.deepcopy(self.doc['state']), copy.deepcopy(self.doc['state'])
+        old['queryPresentations']['data']['1']['model_extension_id'] = 'A'
+        new['workbookModelId'] = 'B'
+        new['queryPresentations']['data']['1']['model_extension_id'] = 'B'
+        self.assertEqual(R._compare_workbook_binding(old, new), old)
+        self.assertEqual(new['queryPresentations']['data']['1']['model_extension_id'], 'B')
+        for unrelated in ('A', 'another-model'):
+            new['queryPresentations']['data']['1']['model_extension_id'] = unrelated
+            with self.assertRaisesRegex(ValueError, 'published_workbook_reference_changed'):
+                R._compare_workbook_binding(old, new)
         render = Mock()
         self.report['custom_charts']=[{'tile_key':'1','post_publish_hover':'verified'}]
         render.review.return_value = self.report
-        with patch.object(R,'sibling',return_value=render), patch.object(R,'freeze_check') as freeze:
+        with patch.object(R,'sibling',side_effect=lambda n: render if n == 'dashboard_render' else audit), \
+                patch.object(R,'freeze_check') as freeze:
             stamp = R.record(self.root,self.port,self.delivery)
             self.assertEqual(R.registry(self.root)[R.hash_json(self.source)]['custom_charts'],self.report['custom_charts'])
             self.assertEqual(freeze.call_args.args[-1],self.report['candidate_sha256'])
@@ -246,31 +291,41 @@ class RebuildTests(unittest.TestCase):
         self.assertEqual(host.reserve_once.call_count,3)
 
     def test_verified_publish_and_no_write_requalification(self):
+        audit = self.workbook_fixture()
         host = Mock()
         host.list_drafts.return_value = []
         host.prepare_candidate.return_value = self.prepared
-        host.observe_published.return_value = self.asset['published']
+        host.observe_published.side_effect = [self.asset['published'], self.after, self.after]
+        host.capture_workbook.return_value = self.delivery['workbook_captures']
         host.authorize_publication.return_value = host.reserve_once.return_value = True
         host.publish_candidate.return_value = self.delivery['review']
         renderer = Mock()
         renderer.review.side_effect = [dict(self.report,phase='candidate'), self.report]
         gate = {'release_ready':True,'required':True,'candidate_sha256':self.report['candidate_sha256']}
-        with patch.object(R,'sibling',return_value=renderer), patch.object(R,'freeze_check'), \
+        with patch.object(R,'sibling',side_effect=lambda n: renderer if n == 'dashboard_render' else audit), \
+                patch.object(R,'freeze_check'), \
                 patch.object(R.P,'stage_require',return_value=gate):
             result = R.run_batch(self.root,self.port,host)
             self.assertEqual(result['status'],'complete',result)
             self.assertTrue(result['results'][0]['published_new_revision'])
+            host.capture_workbook.assert_called_once()
+            self.assertEqual(host.capture_workbook.call_args.args[0]['workbook_model_id'], 'B')
+            proof = R.registry(self.root)[R.hash_json(self.source)]['workbook_review']
+            self.assertEqual((proof['status'], proof['workbook_model_id']), ('verified', 'B'))
             host.publish_candidate.assert_called_once()
             self.assertEqual(R.run_batch(self.root,self.port,host)['blocked_assets'],1)
             self.asset['published'] = self.after
             self.assertEqual(R.run_batch(self.root,self.port,host)['results'],[])
             version = '5'*64
             baseline = R.pinned_doc(self.root,self.after)
+            noop = self.pin('noop-state', dict(baseline, phase='candidate'))
+            self.prepared['review'] = self.pin('noop-stage', dict(
+                R.pinned_doc(self.root, self.delivery['review']), readback=noop))
             self.provenance.update(builder_sha256=version,revision='next',document_sha256=R.hash_json(baseline['state']))
             self.provenance['pins']['payload'] = self.pin('noop',{})
             self.delivery['build'] = self.pin('noop-build',self.provenance)
             self.prepared['build'] = self.delivery['build']
-            host.observe_published.return_value = self.after
+            host.observe_published.side_effect = [self.after]
             host.review_published.return_value = self.delivery['review']
             renderer.review.side_effect = [dict(self.report,phase='candidate'), self.report]
             with patch.object(R,'builder_sha256',return_value=version):
@@ -281,6 +336,45 @@ class RebuildTests(unittest.TestCase):
             host.authorize_publication.assert_called_once()
             host.reserve_once.assert_called_once()
             host.publish_candidate.assert_called_once()
+            host.capture_workbook.assert_called_once()
+
+    def test_post_publish_hold_reconciles_without_retry_or_stamping_stale_state(self):
+        for restored in (False, True):
+            with self.subTest(restored=restored):
+                audit = self.workbook_fixture(restored)
+                host, renderer = Mock(), Mock()
+                host.list_drafts.return_value = []
+                host.prepare_candidate.return_value = self.prepared
+                host.observe_published.side_effect = [self.asset['published'], self.after, self.after]
+                host.capture_workbook.return_value = self.delivery['workbook_captures'] if restored else None
+                host.authorize_publication.return_value = host.reserve_once.return_value = True
+                host.publish_candidate.return_value = self.delivery['review']
+                renderer.review.side_effect = [dict(self.report, phase='candidate'), self.report]
+                gate = {'release_ready': True, 'required': True, 'candidate_sha256': self.report['candidate_sha256']}
+                with patch.object(R, 'sibling', side_effect=lambda n: renderer if n == 'dashboard_render' else audit), \
+                        patch.object(R, 'freeze_check'), patch.object(R.P, 'stage_require', return_value=gate):
+                    result = R.run_batch(self.root, self.port, host)
+                self.assertEqual((result['status'], result['blocked_assets']), ('held', 1))
+                row = result['results'][0]
+                self.assertTrue(row['published_new_revision'])
+                self.assertEqual(row['workbook_review']['status'], 'held')
+                if restored:
+                    self.assertTrue(row['workbook_review']['dma_review'])
+                    self.assertEqual(len(row['workbook_review']['dma_review_edits']), 1)
+                    self.assertEqual(row['workbook_review']['counts']['must_promote'], 1)
+                    renderer.review.side_effect = [self.report, self.report]
+                    path = 'evidence/held-workbook.json'
+                    with patch.object(R, 'sibling', side_effect=lambda n: renderer if n == 'dashboard_render' else audit), \
+                            patch.object(R, 'freeze_check'):
+                        for saved in (True, False):
+                            retry = R.record(self.root, self.port, self.delivery, workbook_output=path)
+                            self.assertEqual(retry['status'], 'held')
+                            self.assertEqual(retry['workbook_review'].get('workbook_report_saved', False), saved)
+                    report = R.P.read_json(self.root / path)[0]
+                    self.assertEqual(report['audit_sha256'], row['workbook_review']['audit_sha256'])
+                    self.assertEqual(report['documents'][0]['edits'][0]['id'], row['workbook_review']['dma_review_edits'][0])
+                host.publish_candidate.assert_called_once()
+                self.assertFalse((self.root/R.STATE).exists())
 
     def test_published_filter_drift_and_mismatched_bindings_block_stamp(self):
         renderer = Mock()

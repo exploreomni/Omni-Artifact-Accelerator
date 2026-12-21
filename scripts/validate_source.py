@@ -5,6 +5,8 @@ Run with python3 -I -S -B. This is a cooperating developer check, not a sandbox
 for arbitrary repository code or an authenticated release/approval service.
 """
 import argparse
+from datetime import datetime, timezone
+from functools import partial
 import hashlib
 import importlib.util
 import importlib.machinery
@@ -199,6 +201,22 @@ CASE_TIMEOUTS.update({'context-packets': 90, 'design-intent': 90,
 # The explicit existing-Node lane verifies its large native binary before use.
 CASE_TIMEOUTS['native-input-handoff'] = 60
 NODE_CASE = 'native-input-handoff'
+WINDOWS = os.name == 'nt' and sys.platform == 'win32'
+NO_NODE = 'Node runtime not selected'
+NO_PACKAGED_CLI = 'Packaged Omni CLI adapter unavailable on native Windows; use the host version preview'
+CHART_METHODS = {
+    'custom-chart-rules': {'RulesTest.test_dates_and_instants_in_native_js_runtime'},
+    'custom-chart-render': {
+        'CustomReview.test_offline_renderer_port_contracts',
+        'CustomReview.test_real_utc_midnight_objects_place_svg_marks_and_titles_on_the_query_day'},
+}
+# A platform omission is allowed only alongside its passing managed-host counterpart.
+WINDOWS_EQUIVALENTS = {
+    'custom-chart-render': ('CustomReview.test_frozen_preserved_tile_is_distinguished_from_a_generated_replica',
+                            'CustomReview.test_managed_frozen_preservation'),
+    'dashboard-visual-native': ('VisualTest.test_frozen_unreviewed_draft_requires_real_preview_authorization',
+                                'VisualTest.test_managed_frozen_preview'),
+}
 NODE_PATH_ENV = 'OAA_SOURCE_NODE_PATH'
 NODE_SHA_ENV = 'OAA_SOURCE_NODE_SHA256'
 MAX_SOURCE_RUNTIME = 256 * 1024 * 1024
@@ -270,7 +288,7 @@ def verify_node_runtime(selection):
     if (not p.is_absolute() or str(p) != path or '..' in p.parts
             or any(part.is_symlink() for part in (p, *p.parents))):
         raise SourceRuntimeError('source_runtime_requires_canonical_path_without_links')
-    if os.name == 'nt':
+    if WINDOWS:
         from contextlib import ExitStack
         proc = load('_source_windows', 'skills/omni-artifact-accelerator/scripts/windows_process.py')
         try:
@@ -318,41 +336,157 @@ def verify_node_runtime(selection):
         os.close(fd)
 
 
-def run_case(name, transport, node=None):
-    timeout = CASE_TIMEOUTS.get(name, 30)
+def _transport():
+    if WINDOWS:
+        return load('source_process', 'skills/omni-artifact-accelerator/scripts/windows_process.py')
+    return load('source_process', 'skills/omni-bi-engineer/scripts/cli_process.py')
+
+
+def _bounded(transport, folder, argv, timeout, *, digest=None, zone=None, data=None):
+    options = dict(timeout=timeout, max_stdout=128 * 1024, max_stderr=128 * 1024)
+    if WINDOWS:
+        work = Path(folder) / 'isolated'
+        transport._files().mkdir_private(work)
+        env = {k: str(work) for k in ('TEMP','TMP','HOME','USERPROFILE','APPDATA','LOCALAPPDATA')}
+        options.update(expected_sha256=digest or transport.python_digest, input_bytes=data)
+    else:
+        work = folder
+        env = transport.environment(folder)
+        options.update(input=data)
+    if zone is not None:
+        env['TZ'] = zone
+    return transport.run(argv, cwd=work, env=env, **options)
+
+
+def run_chart_node(selection, args, zone, data=None):
+    """Run only the explicitly selected binary in a bounded, empty test workspace."""
+    node = verify_node_runtime(selection)
+    with tempfile.TemporaryDirectory(prefix='oaa-chart-check-') as folder:
+        result = _bounded(_transport(), folder, [node['path'], *args], 10,
+                          digest=node['sha256'], zone=zone, data=data)
+    verify_node_runtime(selection)
+    if result.returncode:
+        raise SourceRuntimeError('chart_runtime_nonzero_exit')
+    return result.stdout
+
+
+class SourceResult(unittest.TextTestResult):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.completed = set()
+
+    def addSuccess(self, test):
+        self.completed.add(test.id().removeprefix('source_case.'))
+        super().addSuccess(test)
+
+
+def summarize(name, result, node):
+    """Only the exact unavailable methods count as a documented exception."""
+    runtime = CHART_METHODS.get(name, set())
+    packaged, managed = WINDOWS_EQUIVALENTS.get(name, (None, None))
+    completed = result.completed
+    pending, platform, unexpected = [], [], []
+    for test, reason in result.skipped:
+        method = test.id().removeprefix('source_case.')
+        row = {'method': method, 'reason': reason}
+        if not node and method in runtime and reason == NO_NODE:
+            pending.append(row)
+        elif WINDOWS and method == packaged and managed in completed and reason == NO_PACKAGED_CLI:
+            platform.append(row)
+        else:
+            unexpected.append(row)
+    missing = runtime - (completed if node else {r['method'] for r in pending})
+    if packaged:
+        if WINDOWS:
+            if managed not in completed or len(platform) != 1:
+                missing.add(managed)
+        elif packaged not in completed:
+            missing.add(packaged)
+    passed = bool(completed and result.wasSuccessful() and not result.expectedFailures
+                  and not unexpected and not missing and len(completed) + len(result.skipped) == result.testsRun
+                  and len({r['method'] for r in pending}) == len(pending))
+    return dict(case=name, tests_run=result.testsRun, tests_passed=len(completed),
+                failures=len(result.failures), errors=len(result.errors), skipped=len(result.skipped),
+                expected_failures=len(result.expectedFailures), unexpected_successes=len(result.unexpectedSuccesses),
+                pending_runtime=pending, platform_skips=platform, unexpected_skips=unexpected,
+                missing_methods=sorted(missing), required_coverage=passed and not pending,
+                status='FAILED' if not passed else 'PENDING' if pending else 'PASSED',
+                passed=passed)
+
+
+def _utc():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def run_case(name, transport, node=None, multiplier=1, deadline=None, queued_at=None):
+    timeout = CASE_TIMEOUTS.get(name, 30) * (multiplier if WINDOWS else 1)
     started = time.monotonic()
-    check = {'case': name, 'passed': False}
-    print(f"source check: {name} (limit {timeout}s)", file=sys.stderr, flush=True)
-    with tempfile.TemporaryDirectory(prefix="oaa-source-check-") as folder:
-        try:
-            argv = [sys.executable, '-I', '-S', '-B', str(Path(__file__).resolve()), '--case', name]
-            if name == NODE_CASE:
-                if node is None:
-                    raise SourceRuntimeError('existing_node_runtime_not_selected')
-                check['runtime'] = verify_node_runtime(node)
-                argv.extend(['--node-runtime', node['path'], '--node-sha256', node['sha256']])
-            if os.name == 'nt':
-                work = Path(folder) / 'isolated'
-                files = transport._files()
-                files.mkdir_private(work)
-                env = {k: str(work) for k in ('TEMP','TMP','HOME','USERPROFILE','APPDATA','LOCALAPPDATA')}
-                result = transport.run(argv, cwd=work, env=env, expected_sha256=transport.python_digest,
-                                       timeout=timeout, max_stdout=128 * 1024, max_stderr=128 * 1024)
-            else:
-                result = transport.run(argv, env=transport.environment(folder), cwd=folder,
-                                       timeout=timeout, max_stdout=128 * 1024, max_stderr=128 * 1024)
-            if name == NODE_CASE:
-                verify_node_runtime(node)
-                check['runtime']['bytes_verified_before_and_after'] = True
-            check.update(passed=result.returncode == 0, exit_code=result.returncode,
-                         output=result.stdout.decode('utf-8', 'replace'))
-        except SourceRuntimeError as error:
-            check.update(reason='source_runtime_unavailable', detail=str(error))
-        except (OSError, transport.ProcessError):
+    check = dict(case=name, passed=False, status='FAILED', required_coverage=False, exit_code=None,
+                 queued_at=queued_at or _utc(), started_at=None, timeout_seconds=timeout, cleanup='not_started')
+    selected = name == NODE_CASE or (name in CHART_METHODS and node is not None)
+    try:
+        if deadline is not None and started >= deadline:
+            check.update(status='UNRUN', reason='package_deadline')
+            return check
+        print(f"source check: {name} (limit {timeout}s)", file=sys.stderr, flush=True)
+        argv = [sys.executable, '-I', '-S', '-B', str(Path(__file__).resolve()), '--case', name]
+        if selected:
+            if node is None:
+                raise SourceRuntimeError('existing_node_runtime_not_selected')
+            check['runtime'] = verify_node_runtime(node)
+            argv.extend(['--node-runtime', node['path'], '--node-sha256', node['sha256']])
+        with tempfile.TemporaryDirectory(prefix='oaa-source-check-') as folder:
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    check.update(status='UNRUN', reason='package_deadline')
+                    return check
+                if remaining < timeout:
+                    timeout = remaining
+                    check.update(timeout_seconds=timeout, limited_by_package_deadline=True)
+            check.update(started_at=_utc(), cleanup='unconfirmed')
+            result = _bounded(transport, folder, argv, timeout)
+            check.update(exit_code=result.returncode, output=result.stdout.decode('utf-8', 'replace'),
+                         cleanup='process_finished')
+        check['cleanup'] = 'complete'
+        if selected:
+            verify_node_runtime(node)
+            check['runtime']['bytes_verified_before_and_after'] = True
+        if name == 'metadata':
+            passed = result.returncode == 0
+            check.update(passed=passed, required_coverage=passed, status='PASSED' if passed else 'FAILED')
+        else:
+            try:
+                summary = json.loads(check['output'].strip().splitlines()[-1])
+                if summary['case'] != name or summary['status'] not in ('PASSED', 'PENDING', 'FAILED'):
+                    raise ValueError()
+                check['coverage'] = summary
+                if (result.returncode == 0 and summary['passed'] is True and summary['tests_passed'] > 0
+                        and summary['status'] in ('PASSED','PENDING')
+                        and summary['required_coverage'] is (summary['status'] == 'PASSED')):
+                    check.update(passed=True, status=summary['status'],
+                                 required_coverage=summary['required_coverage'] is True)
+            except (ValueError, KeyError, IndexError, TypeError):
+                check['reason'] = 'missing_or_invalid_test_summary'
+    except SourceRuntimeError as error:
+        check.update(reason='source_runtime_unavailable', detail=str(error))
+    except transport.ProcessError as error:
+        if str(error) in ('windows_process.timeout', 'CLI deadline exceeded; reconcile any write intent'):
+            check.update(status='TIMEOUT', reason='package_deadline' if check.get('limited_by_package_deadline')
+                         else 'case_timeout', cleanup='transport_returned')
+        elif str(error) in ('windows_process.cleanup_failed', 'windows_process.cleanup_timeout'):
+            check.update(reason='process_cleanup_failed', cleanup='failed')
+        else:
             check.update(reason='bounded_check_failed')
-    check.update(elapsed_seconds=round(time.monotonic() - started, 3), timeout_seconds=timeout)
-    print(f"source check: {name} {'passed' if check['passed'] else 'FAILED'} "
-          f"in {check['elapsed_seconds']}s", file=sys.stderr, flush=True)
+    except OSError:
+        if check['cleanup'] == 'process_finished':
+            check.update(reason='workspace_cleanup_failed', cleanup='failed')
+        else:
+            check.update(reason='bounded_check_failed')
+    finally:
+        check.update(elapsed_seconds=round(time.monotonic() - started, 3), finished_at=_utc())
+        if check['status'] != 'UNRUN':
+            print(f"source check: {name} {check['status']} in {check['elapsed_seconds']}s", file=sys.stderr, flush=True)
     return check
 
 
@@ -376,20 +510,60 @@ def parallel_engagement(engagement, output):
     return {'job': 'package_validation', 'artifact_start_sha256': pointer['sha256']}
 
 
+def _write_new(path, value, transport):
+    raw = (json.dumps(value, indent=2) + '\n').encode()
+    if WINDOWS:
+        transport._files().private_write(path, raw)
+    else:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+
+
+def package_checks(transport, node, output, multiplier, deadline):
+    queued_at = _utc()
+    if output:
+        progress = output.with_name(output.name + '.progress')
+        if WINDOWS:
+            transport._files().mkdir_private(progress)
+        else:
+            progress.mkdir(mode=0o700)
+        _write_new(progress / 'queue.json', {'cases': list(CASES), 'queued_at': queued_at}, transport)
+    checks = []
+    for name in CASES:
+        check = run_case(name, transport, node, multiplier, deadline, queued_at)
+        checks.append(check)
+        if output:
+            _write_new(progress / (name + '.json'), check, transport)
+    return checks
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--case", choices=CASES, metavar="NAME", help="Run one package regression case.")
     mode.add_argument("--full-package", action="store_true", help="Run all accelerator package regression cases for maintenance or release.")
     parser.add_argument("--report", help="New output JSON outside repository; never overwrites")
-    parser.add_argument('--node-runtime', help='Explicit existing native Node path for its original-source lane only')
+    parser.add_argument('--node-runtime', help='Explicit existing native Node path for handoff and chart checks only')
     parser.add_argument('--node-sha256', help='SHA-256 of that existing runtime; integrity is not approval')
+    parser.add_argument('--windows-timeout-multiplier', type=int, choices=range(1,5), default=1,
+                        help='Native Windows package checks only. Select 1 to 4 from measured timings.')
+    parser.add_argument('--package-timeout-seconds', type=int,
+                        help='Optional outer time budget for the package suite, 1 to 86400 seconds')
     parser.add_argument('--alongside-engagement', help='For concurrent maintenance, check the separate artifact engagement and checkout before starting')
     args = parser.parse_args()
     if not sys.flags.isolated or not sys.flags.no_site or not sys.dont_write_bytecode:
         parser.error("use the existing interpreter with -I -S -B")
     if bool(args.node_runtime) != bool(args.node_sha256):
         parser.error('provide both --node-runtime and --node-sha256')
+    if args.package_timeout_seconds is not None and not 1 <= args.package_timeout_seconds <= 86400:
+        parser.error('package budget must be between 1 and 86400 seconds')
+    if args.case and (args.package_timeout_seconds is not None or args.windows_timeout_multiplier != 1):
+        parser.error('timeout settings apply to package checks only')
+    if args.windows_timeout_multiplier != 1 and not WINDOWS:
+        parser.error('timeout multiplier applies to native Windows only')
     # Preserve the documented full release command with its explicit runtime pin.
     # An unscoped invocation during artifact authoring should finish immediately.
     if not (args.case or args.full_package or args.node_runtime):
@@ -409,41 +583,54 @@ def main():
         except (ValueError, OSError, KeyError, TypeError) as exc:
             parser.error(str(exc))
     if args.case:
-        if args.case == NODE_CASE:
+        if args.case == NODE_CASE or (args.case in CHART_METHODS and node is not None):
             if node is None:
                 parser.error('this required case needs explicit --node-runtime and --node-sha256')
             try:
                 verify_node_runtime(node)
             except (OSError, SourceRuntimeError):
                 parser.error('selected existing Node runtime did not pass byte/path checks')
-            os.environ[NODE_PATH_ENV], os.environ[NODE_SHA_ENV] = node['path'], node['sha256']
+            if args.case == NODE_CASE:
+                os.environ[NODE_PATH_ENV], os.environ[NODE_SHA_ENV] = node['path'], node['sha256']
         if args.case == "metadata":
             sys.argv = [str(ROOT / CASES[args.case])]
             runpy.run_path(sys.argv[0], run_name="__main__")
         else:
             module = load("source_case", CASES[args.case])
-            result = unittest.TextTestRunner(stream=sys.stdout, verbosity=2).run(
+            if args.case in CHART_METHODS and node is not None:
+                module.RUN_NODE = partial(run_chart_node, node)
+            result = unittest.TextTestRunner(stream=sys.stdout, verbosity=2, resultclass=SourceResult).run(
                 unittest.defaultTestLoader.loadTestsFromModule(module))
-            print(json.dumps({"tests_run": result.testsRun, "skipped": len(result.skipped),
-                              "required_coverage": result.testsRun > 0 and not result.skipped}))
-            return int(not result.wasSuccessful() or result.testsRun == 0 or bool(result.skipped))
+            summary = summarize(args.case, result, node)
+            if summary['status'] == 'PENDING':
+                print(f"Passed, runtime coverage pending (Node). {summary['tests_passed']} passed, "
+                      f"{len(summary['pending_runtime'])} pending.")
+            print(json.dumps(summary))
+            return int(not summary['passed'])
         return 0
     output = None
     if args.report:
         output = Path(args.report).absolute()
-        if (output.resolve().is_relative_to(ROOT) or output.exists() or not output.parent.is_dir()
+        if (output.resolve().is_relative_to(ROOT) or output.exists() or output.is_symlink()
+                or output.with_name(output.name + '.progress').exists() or not output.parent.is_dir()
                 or any(p.is_symlink() for p in (output, *output.parents))):
             parser.error("report must be a new file in an existing canonical directory outside repository")
+    start = time.monotonic()
+    deadline = start + args.package_timeout_seconds if args.package_timeout_seconds else None
     before = source_pins()
-    if os.name == 'nt':
-        transport = load('source_process', 'skills/omni-artifact-accelerator/scripts/windows_process.py')
+    transport = _transport()
+    if WINDOWS:
         transport.python_digest = hashlib.sha256(transport._files().read_path(
             Path(sys.executable), MAX_SOURCE_RUNTIME)).hexdigest()
-    else:
-        transport = load("source_process", "skills/omni-bi-engineer/scripts/cli_process.py")
-    checks = [run_case(name, transport, node) for name in CASES]
+    checks = package_checks(transport, node, output, args.windows_timeout_multiplier, deadline)
     after = source_pins()
-    report = {"kind": "oaa_source_security_validation", "passed": all(c["passed"] for c in checks) and before == after,
+    counts = {status:sum(c['status'] == status for c in checks)
+              for status in ('PASSED','PENDING','FAILED','TIMEOUT','UNRUN')}
+    complete = bool(checks) and all(c['passed'] and c['required_coverage'] and c['status'] == 'PASSED' for c in checks)
+    report = {"kind": "oaa_source_security_validation", "passed": complete and before == after,
+              "counts": counts, "windows_timeout_multiplier": args.windows_timeout_multiplier,
+              "package_timeout_seconds": args.package_timeout_seconds, "elapsed_seconds": round(time.monotonic()-start,3),
+              "required_coverage": complete,
               "checks": checks, "source_unchanged_during_checks": before == after,
               "source_sha256": before, "interpreter": {"path": sys.executable, "version": sys.version.split()[0]},
               "qualification": {"source_local": True, "dependency_approval": False, "host_isolation": False,
@@ -451,14 +638,9 @@ def main():
     if parallel:
         report['concurrent_work'] = parallel
     if output:
-        if os.name == 'nt':
-            transport._files().private_write(output, (json.dumps(report, indent=2)+'\n').encode())
-        else:
-            fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-            with os.fdopen(fd, "w") as stream:
-                json.dump(report, stream, indent=2)
-                stream.write("\n")
-    print(json.dumps({"passed": report["passed"], "checks": [{"case": c["case"], "passed": c["passed"]} for c in checks],
+        _write_new(output, report, transport)
+    print(json.dumps({"passed": report["passed"], "counts": counts,
+                      "checks": [{"case": c["case"], "passed": c["passed"], "status": c["status"]} for c in checks],
                       "source_unchanged": before == after, "report": str(output) if output else None}, indent=2))
     if not report["passed"]:
         for check in checks:

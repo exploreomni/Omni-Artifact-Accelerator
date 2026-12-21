@@ -120,6 +120,11 @@ def exercise(oaa_root, dma_root, scratch):
     inventory = scratch / 'inventory.json'
     inventory.write_bytes(encoded({'platform': 'Looker', 'instance': 'demo.invalid', 'scope': 'synthetic',
         'captured_at': '2026-01-02T00:00:00Z', 'coverage': 'complete',
+        'looker_review': {'schema':'looker-source-status.v1', 'instance':'demo.invalid', 'scope':'synthetic',
+            'captured_at':'2026-01-02T00:00:00Z', 'model_id':'synthetic', 'model_revision':'r1',
+            'evidence_sha256':'a'*64, 'live_topics':['orders'], 'stale_after_days':30,
+            'observations':[{'asset_type':'dashboard', 'asset_id':'0007', 'topics':['orders','fees'],
+                'captured_at':'2026-01-02T00:00:00Z', 'source_status':'present', 'last_used':'2025-11-01'}]},
         'assets': [{'asset_type': kind, 'asset_id': ident, 'title': f'Synthetic {kind} {ident}'}
                    for kind, ident, *_ in CASES]}))
     dma_script = dma_root / 'skills/data-model-accelerator/scripts/guided_workflow.py'
@@ -149,6 +154,11 @@ def exercise(oaa_root, dma_root, scratch):
         stream.truncate()
     review = read_json(workbook('preview')['preview']['path'])
     check(keys(review['proposed']) == EXPECTED, 'Incorrect first-wave membership or ordering')
+    by_asset = {(r['asset_type'],r['asset_id']):r for r in review['source_review']['assets']}
+    observed = by_asset['dashboard','0007']
+    check(observed['covered_topics']==['orders'] and observed['uncovered_topics']==['fees'] and
+          observed['usage']=='stale' and not observed['retirement_authorized'] and
+          by_asset['look','0007']['usage']=='unknown', 'Source review lost typed identity or evidence')
     held = {(v['asset_type'], v['asset_id']): v['reason'] for v in review['held']}
     check(held == {(r[0], r[1]): r[-1] for r in CASES if r[-1]}, 'Incorrect hold reasons')
 
@@ -164,6 +174,7 @@ def exercise(oaa_root, dma_root, scratch):
     receipt_file = Path(confirmation['path'])
     receipt = read_json(receipt_file)
     check(receipt['confirmation_ref'] == owner_reply and keys(receipt['assets']) == EXPECTED, 'Incorrect DMA receipt')
+    check(receipt['source_review'] == review['source_review'], 'DMA changed the reviewed inventory')
     check(dma('resume')['migration_workbook']['confirmation'] == confirmation, 'DMA lost confirmation on resume')
     claim_path.write_bytes(encoded(dict(claim, migration_assets=[{'asset_type':'dashboard','asset_id':'0010'}])))
     dma('claim-work', '--document', claim_path, error='outside the confirmed first batch')
@@ -205,6 +216,9 @@ def exercise(oaa_root, dma_root, scratch):
     # The only decision reference and digest available to OAA are from DMA's retained receipt.
     reuse = {'digest': receipt['preview_sha256'], 'confirmation_ref': receipt['confirmation_ref']}
     oaa('confirm', handoff='inputs/wrong.json', error='handoff_confirmation_mismatch', **reuse)
+    altered = dict(receipt, source_review=dict(receipt['source_review'], model_revision='other'))
+    save('inputs/altered.json', encoded(altered))
+    oaa('confirm', handoff='inputs/altered.json', error='handoff_confirmation_mismatch', **reuse)
     check(oaa('status')['status'] == 'preview', 'Changed handoff incorrectly enabled work')
     adopted = oaa('confirm', handoff='inputs/wave.json', **reuse)
     check(read_json(project / adopted['wave']['path']) == receipt, 'OAA retained a different receipt')

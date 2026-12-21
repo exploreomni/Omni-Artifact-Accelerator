@@ -2,10 +2,7 @@
 import copy
 import importlib.util
 import json
-import os
 from pathlib import Path
-import shutil
-import subprocess
 import unittest
 
 BASE = Path(__file__).resolve().parents[1]
@@ -13,6 +10,7 @@ spec = importlib.util.spec_from_file_location('visual_for_chart_rules', BASE / '
 VIS = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(VIS)
 C = VIS.CHART_RULES
+RUN_NODE = None  # Set only by validate_source with an explicit runtime selection.
 FIELDS = {'activity.day':'DATE','activity.quantity':'number','activity.when':{'type':'timestamp','display_zone':'UTC'}}
 VEGA = {'mark':'bar','encoding':{'x':{'type':'temporal','field':'activity.day'},
         'y':{'field':'activity.quantity','type':'quantitative'},'tooltip':[{'field':'activity.when','type':'temporal'}]}}
@@ -101,9 +99,8 @@ class RulesTest(unittest.TestCase):
             C.prepare_config("omni-custom-vis",{"module":code},fields,"clock")
 
     def test_dates_and_instants_in_native_js_runtime(self):
-        node = shutil.which('node')
-        if not node:
-            self.skipTest('Existing Node runtime unavailable')
+        if RUN_NODE is None:
+            self.skipTest('Node runtime not selected')
         script = C.JS_HELPERS + r"""
 const day = oaaCalendarDate;
 const ymd = x => [x.getFullYear(),x.getMonth()+1,x.getDate(),x.getHours()].join("-");
@@ -125,8 +122,7 @@ if (!oaaTimestampLabel(ts,"America/Chicago").includes("18:30:00")) throw Error("
 if (!oaaTimestampLabel(ts,"UTC").includes("23:30:00")) throw Error("wrong timestamp timezone");
 """
         for zone in ('America/Chicago','Asia/Tokyo','UTC'):
-            env = {k:v for k,v in os.environ.items() if k not in ('NODE_OPTIONS','NODE_PATH')}
-            subprocess.run([node,'-e',script],env={**env,'TZ':zone},check=True,capture_output=True)
+            RUN_NODE(['-e',script],zone)
 
     def test_rewrites_data_channels_filters_tooltip_and_leaves_timestamp_an_instant(self):
         chart = copy.deepcopy(VEGA)

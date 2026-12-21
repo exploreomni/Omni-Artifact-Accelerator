@@ -133,7 +133,7 @@ class BusinessObjectsNumericWorkflow(unittest.TestCase):
         self.root = Path(tmp.name).resolve() / 'engagement'
         ap.init(self.root, 'Synthetic state-bound comparison', 'migration', 'both')
         self.fixture = capture_fixture.capture_fixture(self.root / 'inputs/fixture')
-        original = str(self.fixture['capture_path'].relative_to(self.root))
+        original = self.fixture['capture_path'].relative_to(self.root).as_posix()
         inventory = t.translate(self.fixture['capture_path'].read_bytes(), 'businessobjects-capture')
         put(self.root, 'inputs/inventory.json', inventory)
         for path in (original, 'inputs/inventory.json'):
@@ -160,7 +160,7 @@ class BusinessObjectsNumericWorkflow(unittest.TestCase):
             'columns': [{'name': 'district', 'type': 'string', 'source': 'district', 'target': 'district'},
                         {'name': 'yield', 'type': 'number', 'source': 'yield', 'target': 'yield'}],
             'source': {'file': v.pin(self.root, 'evidence/normalized.json'), 'format': 'businessobjects-normalized',
-                'raw_file': v.pin(self.root, str(self.fixture['raw_path'].relative_to(self.root))),
+                'raw_file': v.pin(self.root, self.fixture['raw_path'].relative_to(self.root).as_posix()),
                 'context': context, 'complete': True, 'completeness_reference': 'Synthetic full scoped results'},
             'target': {'file': v.pin(self.root, 'evidence/target.json'), 'format': 'json',
                 'context': {**copy.deepcopy(context), 'cache': 'Independent target policy'},

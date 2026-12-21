@@ -58,6 +58,21 @@ class PilotJourney(unittest.TestCase):
         edit['id'] = dma.W.digest([scope, edit['path'], edit['kind'], edit['field'], None])
         plan = pilot.planner.prepare_branch(pilot.seal(audit), baseline, 'dev', 'current', registration)['proposal']
         host = dma.branch(plan)
+        # Exercise the private, revision-bound handoff without a live grant.
+        import test_looker_wave_host as scoped
+        material = bridge.bridge.private_regression_inputs([(capture.adapter, 'current')], mode='simulation')
+        request = dict(plan, action='regress')
+        operator = scoped.Operator(request)
+        validate = host.validate_model
+        host.validate_model = lambda target, branch: dict(validate(target, branch), issues=[], warnings=0, errors=0)
+        adapter = scoped.LookerWaveHost(request, host, operator, material)
+        result = dma.W.execute(request, adapter)
+        checked = bridge.bridge.W.verify_receipt(json.loads(json.dumps(result)), request)
+        self.assertEqual(checked['observed_status'], 'regression_verified', result.get('finding'))
+        self.assertEqual(result['regression']['data_calls'], 0)
+        self.assertIn(result['regression']['checks_sha256'], operator.store)
+        self.assertNotIn('principal_ref', json.dumps(result))
+        host.validate_model = validate
         receipt = dma.run(plan, host)
         output = bridge.bridge.W.verify_receipt(json.loads(json.dumps(receipt)), dict(plan, action='merge'))
         self.assertEqual(output['observed_status'], 'merged_verified')

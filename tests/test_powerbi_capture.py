@@ -4,6 +4,8 @@ No tenant, native rendering, customer data or native acceptance is represented.
 """
 
 import base64
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 import copy
 from datetime import datetime, timedelta, timezone
 import importlib.util
@@ -14,6 +16,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+from threading import Barrier
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
@@ -332,6 +335,75 @@ class Transport:
                 "reportType": "PowerBIReport",
             }
         )
+
+
+class WriteOnceTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.directory = F.private_directory(Path(temp.name).resolve() / "evidence")
+
+    def test_concurrent_final_install_keeps_one_immutable_receipt(self):
+        windows = F.windows_files()
+        owner, operation = (windows, "_rename") if windows else (F.os, "link")
+        install = getattr(owner, operation)
+        ready = Barrier(2, timeout=10)
+
+        def install_together(*args, **kwargs):
+            ready.wait()  # Both attempts have finished staging their private bytes.
+            return install(*args, **kwargs)
+
+        def write(raw):
+            try:
+                return F.write_once(self.directory, "intent.json", raw)
+            except F.CaptureError as exc:
+                self.assertEqual(str(exc), "evidence_already_exists")
+                return None
+
+        bodies = (b"first", b"second")
+        with patch.object(owner, operation, install_together), ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(write, bodies))
+        self.assertEqual(results.count(None), 1)
+        winner = 1 - results.index(None)
+        self.assertEqual(F.read_pin(self.directory, results[winner]), bodies[winner])
+        self.assertEqual([p.name for p in self.directory.iterdir()], ["intent.json"])
+        self.assertIsNone(write(b"retry"))
+        self.assertEqual(F.read_pin(self.directory, results[winner]), bodies[winner])
+
+    def test_native_collision_mapping_is_specific_to_the_destination(self):
+        # Exercise the actual Windows writer's exception paths on either platform.
+        path = SCRIPT.parents[2] / "omni-artifact-accelerator/scripts/windows_files.py"
+        loader = importlib.util.spec_from_file_location("write_once_windows", path)
+        windows = importlib.util.module_from_spec(loader)
+        loader.loader.exec_module(windows)
+        parent = windows.Directory(self.directory, "directory")
+        with patch.object(F, "windows_files", return_value=windows), \
+                patch.object(windows, "pinned_directory", return_value=nullcontext(parent)), \
+                patch.object(windows, "_child", return_value=nullcontext("temp")) as child, \
+                patch.object(windows, "_write"), patch.object(windows, "_remove") as remove, \
+                patch.object(windows, "_rename", side_effect=FileExistsError()) as rename:
+            with self.assertRaisesRegex(F.CaptureError, "^evidence_already_exists$"):
+                F.write_once(self.directory, "intent.json", b"payload")
+            rename.assert_called_once_with("temp", "intent.json", False)
+            remove.assert_called_once_with("temp")
+            for error in (PermissionError(), OSError()):
+                rename.side_effect = error
+                with self.assertRaises(type(error)) as failed:
+                    F.write_once(self.directory, "intent.json", b"payload")
+                self.assertIs(failed.exception, error)
+            child.side_effect = FileExistsError("temporary name")
+            with self.assertRaisesRegex(FileExistsError, "temporary name"):
+                F.write_once(self.directory, "intent.json", b"payload")
+
+    def test_invalid_path_and_permission_denial_remain_distinct(self):
+        with self.assertRaisesRegex(F.CaptureError, "^private_filename_rejected$"):
+            F.write_once(self.directory, "../intent.json", b"payload")
+        windows = F.windows_files()
+        owner, operation = (windows, "_rename") if windows else (F.os, "link")
+        with patch.object(owner, operation, side_effect=PermissionError()):
+            with self.assertRaises(PermissionError):
+                F.write_once(self.directory, "intent.json", b"payload")
+        self.assertEqual(list(self.directory.iterdir()), [])
 
 
 class CaptureTests(unittest.TestCase):

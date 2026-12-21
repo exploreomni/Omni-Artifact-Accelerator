@@ -11,6 +11,18 @@ Use this path for a preserve-mode migration to a native dashboard. One source da
 
 For a selected-tile migration, record the reviewed IDs in `dashboard_scope.element_ids_by_dashboard` and use the same tile set in the fidelity recipe and render spec. Full dashboards include every element by default. A partial export or a supplied LookML file can still support the existing migration workflow. To qualify its presentation, also retain a dashboard export that identifies the source elements and their placements.
 
+## Legend titles and notes
+
+For native charts preserve an explicit legend title or its deliberate suppression. Where a title depends on the source default, bind `observed_legend_title` to the reviewed source render. Leave missing or conflicting evidence for review. Keep the native chart. For visible expanded notes use an empty, owned text slot in the matching position. Verify the note appears once. Preserve hidden content as hidden and flag unsupported hover, collapsed, ambiguous or unsafe notes for review.
+
+## Batch guide for QA
+
+For a Looker dashboard migration, supply the optional pinned `source_inventory` described in [migration workbook review](migration-workbook.md) to each dashboard review spec. Check stale, missing and retirement flags with the owner before QA. The guide groups observed platform limitations with their affected tiles and retains each dashboard's blockers. Verify product version and behavior before attributing a difference to the platform. A guide grants no release approval.
+
+```text
+python -I -S -B dashboard_rebuild.py --project PROJECT review-batch --spec first.json --spec second.json --output evidence/guide.json
+```
+
 ## Review a candidate or published dashboard
 
 The QA reviewer collects evidence independently of the translation. The review spec is a private JSON file relative to the engagement. Every file pointer is `{"path":"…","sha256":"…"}`, relative to the engagement root. Store captures once and reuse pointers. The [executable render fixtures](../../../tests/test_dashboard_render.py) illustrate a complete spec and independent observations.
@@ -54,6 +66,8 @@ The planner compares the current builder fingerprint and source capture against 
 For a build with an empty patch, the host supplies `review_published(operation)` for the existing revision. Requalification can update the local stamp with zero publication calls. A changed payload uses `authorize_publication`, `reserve_once` and `publish_candidate`. Both paths reconcile the published document against the complete expected state, including saved queries, controls and access-related metadata. Inspect `blocked_assets` and `remaining_eligible` before closing the portfolio. A bounded run can finish its batch while other eligible dashboards await processing.
 
 For an operator-assisted run, `delivery` contains the same `source`, the planner’s `previous_stamp_sha256` (null for initial enrollment), a `build` pin for the frozen compile receipt and a `review` pin for the **published** review spec. Record after readback and saved-query audit. The helper checks the original target, current frozen artifacts and published evidence under a cooperating process lock. Repeating the same delivery leaves the stamp intact.
+
+For a changed Looker dashboard, also [recapture the newly published workbook](looker-workbook-pilot.md#recheck-after-a-confirmed-publish). Supply its `workbook_captures` pin when recording offline. If the batch reports `published_new_revision` with a held workbook review, reconcile that publication before resuming. Repeating the write could replace analyst work.
 
 Provide a source-broken or retirement recommendation to its owner with the evidence.
 

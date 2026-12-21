@@ -40,7 +40,7 @@ function sceneItems(node, probe, items) {
 function calendarTicks(node, probe, ticks) {
   const value = node.datum?.value;
   if (node.mark?.role === "axis-label" && (value instanceof Date ||
-      (probe.axis_mark_name && Number.isSafeInteger(value))) &&
+      ((probe.axis_mark_name || probe.single_calendar_axis === true) && Number.isSafeInteger(value))) &&
       (!probe.axis_mark_name || node.mark.name === probe.axis_mark_name) && node.opacity !== 0) {
     const d = new Date(value);
     check(Number.isFinite(+d), "invalid calendar axis datum");
@@ -80,6 +80,7 @@ export async function renderVega(request, fixture, spec, {vega, vegaLite, profil
     const items = [];
     sceneItems(view.scenegraph().root, probe, items);
     const scale = view.scale(probe.scale_name);
+    const instants = [];
     const marks = request.sample_indices.map(i => {
       const row = fixture.rows[i];
       const matches = items.filter(item => row[probe.record_id] != null &&
@@ -93,11 +94,13 @@ export async function renderVega(request, fixture, spec, {vega, vegaLite, profil
       const tip = mark.tooltip;
       check(Number.isFinite(coordinate) && Number.isFinite(expected) && tip &&
         Object.hasOwn(tip, probe.axis_title) && Object.hasOwn(tip, probe.value_title), "unobservable coordinate or tooltip");
+      if (calendar && probe.instant_title) instants.push(tip[probe.instant_title]);
       return {row_index:i, coordinate, axis_coordinate:expected,
         tooltip:{axis:String(tip[probe.axis_title]), value:String(tip[probe.value_title])}};
     });
     const result = observed(request, {engine:"vega-scenegraph", version:vega.version + "/" + vegaLite.version,
       profile_sha256:profileSha256}, marks);
+    if (instants.length) result.instants = instants;
     if (calendar && fixture.field_types[probe.axis_field] === "DATE") {
       result.ticks = [];
       calendarTicks(view.scenegraph().root, probe, result.ticks);

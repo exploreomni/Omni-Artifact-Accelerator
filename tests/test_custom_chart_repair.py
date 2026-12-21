@@ -7,8 +7,8 @@ import json
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import unittest
+from unittest.mock import patch
 from urllib.error import HTTPError
 
 
@@ -16,6 +16,9 @@ path = Path(__file__).resolve().parents[1] / 'skills/omni-artifact-accelerator/s
 spec = importlib.util.spec_from_file_location('oaa_chart_repair_test', path)
 repair = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(repair)
+project_spec = importlib.util.spec_from_file_location('repair_project_fixture', Path(__file__).with_name('private_project.py'))
+projects = importlib.util.module_from_spec(project_spec)
+project_spec.loader.exec_module(projects)
 TARGET = {'origin': 'https://example.invalid', 'folder_id': 'team', 'document_id': 'report', 'owner_id': 'author'}
 COPY = dict(TARGET, folder_id='private', document_id='rehearsal')
 REQUEST = {'tile_key': '2', 'rule': 'vega-calendar-calculate', 'field_type': 'DATE', 'field': 'orders.day'}
@@ -363,36 +366,65 @@ class LookerRepairTests(unittest.TestCase):
         self.args = TARGET, [REQUEST], self.copy, SAMPLES
 
     def test_cli_requires_opt_in_and_a_matching_migration(self):
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder).resolve()
-            project = {'schema_version':1,'kind':'omni_analyst_project','id':'repair','name':'test',
-                       'sources':[],'artifacts':[],'decisions':[],'open_questions':[]}
-            config = self.tiles['5']['visConfig']['visConfig']['config']
-            config['module'] = config['module'].replace('new Date(', 'Date.parse(')
-            requests = repair.looker_repair_requests('5',self.tiles['5'],'orders.day')
-            (root/'requests.json').write_text(json.dumps(requests))
-            for mode, surface, platform, source, flag, status in (
-                ('net-new','dashboard','looker','looker',True,None),
-                ('migration','app','looker','looker',True,None),
-                ('migration','dashboard','tableau','looker',True,None),
-                ('migration','dashboard','looker','tableau',True,None),
-                ('migration','dashboard','looker','looker',False,'skipped'),
-                ('migration','dashboard','looker','looker',True,'proposed')):
-                with self.subTest(mode=mode,surface=surface,platform=platform,source=source,flag=flag):
-                    project.update(mode=mode,surfaces=[surface],surface_routing={'source_platform':platform})
-                    (root/'project.json').write_text(json.dumps(project))
-                    (root/'published.json').write_text(json.dumps(dict(self.doc,source={'platform':source})))
-                    output = 'proposal-'+str(flag)+'.json'
-                    cmd = [sys.executable,'-I','-S','-B',str(path),'--project',str(root),
-                           '--requests','requests.json','--published','published.json','--output',output]
-                    run = subprocess.run(cmd+(['--looker'] if flag else []),capture_output=True)
-                    self.assertEqual(run.returncode,2 if status is None else 0,run.stderr)
-                    if status is not None:
-                        proposal = json.loads((root/output).read_bytes())
-                        self.assertEqual(proposal['rows'][0]['status'],status)
-                        self.assertEqual(proposal['writes'],0)
-                    else:
-                        self.assertFalse((root/output).exists())
+        root = projects.private_project(self)
+        project = {'schema_version':1,'kind':'omni_analyst_project','id':'repair','name':'test',
+                   'sources':[],'artifacts':[],'decisions':[],'open_questions':[]}
+        config = self.tiles['5']['visConfig']['visConfig']['config']
+        config['module'] = config['module'].replace('new Date(', 'Date.parse(')
+        requests = repair.looker_repair_requests('5',self.tiles['5'],'orders.day')
+        (root/'requests.json').write_text(json.dumps(requests))
+        for mode, surface, platform, source, flag, status in (
+            ('net-new','dashboard','looker','looker',True,None),
+            ('migration','app','looker','looker',True,None),
+            ('migration','dashboard','tableau','looker',True,None),
+            ('migration','dashboard','looker','tableau',True,None),
+            ('migration','dashboard','looker','looker',False,'skipped'),
+            ('migration','dashboard','looker','looker',True,'proposed')):
+            with self.subTest(mode=mode,surface=surface,platform=platform,source=source,flag=flag):
+                project.update(mode=mode,surfaces=[surface],surface_routing={'source_platform':platform})
+                (root/'project.json').write_text(json.dumps(project))
+                (root/'published.json').write_text(json.dumps(dict(self.doc,source={'platform':source})))
+                output = 'proposal-'+str(flag)+'.json'
+                cmd = [sys.executable,'-I','-S','-B',str(path),'--project',str(root),
+                       '--requests','requests.json','--published','published.json','--output',output]
+                run = subprocess.run(cmd+(['--looker'] if flag else []),capture_output=True)
+                self.assertEqual(run.returncode,2 if status is None else 0,run.stderr)
+                if status is not None:
+                    proposal = json.loads((root/output).read_bytes())
+                    self.assertEqual(proposal['rows'][0]['status'],status)
+                    self.assertEqual(proposal['writes'],0)
+                else:
+                    self.assertFalse((root/output).exists())
+
+    def test_cli_explains_only_known_acl_refusals(self):
+        root = projects.private_project(self)
+        inherited = root.parent / 'inherited'
+        inherited.mkdir()
+        cmd = [str(path),'--project',str(inherited),'--requests','requests.json',
+               '--published','published.json','--output','proposal.json']
+        code = 'current_user_only_windows_acl_required'
+        if sys.platform == 'win32':
+            # Exercise the actual guard on a child inheriting its parent's DACL.
+            run = subprocess.run([sys.executable,'-I','-S','-B',*cmd],capture_output=True,text=True)
+            self.assertEqual(run.returncode,2)
+            self.assertIn(code,run.stderr)
+            self.assertNotIn(str(inherited),run.stderr)
+            self.assertFalse((inherited/'proposal.json').exists())
+        for reason in (code, 'private_windows_dacl_required', code + ': private detail'):
+            with self.subTest(reason=reason), patch.object(sys,'argv',cmd), \
+                    patch.object(sys,'stderr',new_callable=io.StringIO) as errors, \
+                    patch.object(repair,'_module') as project, self.assertRaises(SystemExit) as stop:
+                project.return_value.load_project.side_effect = ValueError(reason)
+                repair.main()
+            self.assertEqual(stop.exception.code,2)
+            message = errors.getvalue()
+            self.assertNotIn(str(inherited),message)
+            self.assertNotIn('private detail',message)
+            if reason.endswith('_required'):
+                self.assertIn(code,message)
+                self.assertIn('private local project folder',message)
+            else:
+                self.assertNotIn(code,message)
 
     def test_date_rules_are_explicit_single_match_and_preserve_number_semantics(self):
         config = self.tiles['5']['visConfig']['visConfig']['config']
@@ -575,6 +607,224 @@ class LookerRepairTests(unittest.TestCase):
         self.assertEqual(report['reason'],'model_topic_or_effective_data_scope_changed')
         self.assertEqual(self.host.calls,['create','delete'])
         self.assertEqual(self.host.read_published(TARGET),self.doc)
+
+
+class ScopedOperator(Host):
+    """Synthetic HTTP shapes. Deliberately no network or real grants."""
+    mode = 'simulation'
+    origin = TARGET['origin']
+    project_root = 'synthetic'
+    destination = dict(COPY, document_id='zz-unique')
+
+    def __init__(self):
+        super().__init__()
+        self.docs['report']['state']['modelId'] = 'demo'
+        self.requests, self.archived = [], []
+        self.deny = self.archive_fail = self.owner_override = self.stale = None
+        self.cleanup_failed = self.conflict = False
+        self.layer = 'a'*64
+
+    def exclusive_edit(self,target):
+        return nullcontext('exclusive')
+
+    def confirm_absent(self,target):
+        return self.absent(target)
+
+    def confirm_draft_owner(self,op,approval):
+        return op['action']=='archive_draft' and approval['approver']=='test user'
+
+    def identify_snapshot(self,target,draft,workbook,pin):
+        revision = self.docs[target['document_id']]['target']['revision']
+        return dict(target=target, draft_id=draft, revision=revision, state_sha256=pin,
+                    draft_owner_id=self.owner_override or 'test user', workbook_access_sha256='b'*64,
+                    workbook_layer_sha256=self.layer if draft else 'a'*64)
+
+    def authorize(self,op):
+        return None if self.deny == op['action'] else super().authorize(op)
+
+    def send_omni(self,request):
+        self.requests.append(deepcopy(request))
+        target, verb = request['target'], request['method']
+        key, body, route = target['document_id'], request['body'], request['path']
+        assert target in (TARGET, self.destination)
+        def result(output, status=200):
+            return dict(request_sha256=repair.digest(request), status=status, body=output)
+        if verb != 'GET':
+            assert request['lease']=='exclusive'
+            op = self.intents[request['operation_sha256']]
+            assert op['target']==target
+        if route=='/api/v2/documents' and verb=='POST':
+            assert 'folderId' not in body and body['identifier']==key and 'workbookModelId' not in body
+            self.create_private_copy(target,{k:v for k,v in body.items() if k!='identifier'},TARGET,op)
+            return result(dict(identifier=key,name=body['name']),201)
+        if route=='/api/v1/documents/'+key and verb=='DELETE':
+            if self.cleanup_failed:
+                return result({},403)
+            self.delete_created_copy(target,op['creation'])
+            return result({'success':True})
+        if route=='/api/v1/documents/'+key+'/drafts' and verb=='GET':
+            return result([dict(r,draftOutOfDate=bool(self.stale)) for r in self.list_drafts(target)])
+        if route=='/api/v1/documents/report/draft' and verb=='DELETE':
+            assert body == {}
+            self.archived = [dict(r,status='archived') for r in self.list_drafts(target)]
+            self.archive_main_draft(target,'working')
+            return result(dict(message='Draft deleted successfully'))
+        if route=='/api/v1/documents/report/drafts?include=archived' and verb=='GET':
+            return result([] if self.archive_fail else self.archived)
+        if route=='/api/v2/documents/report/draft/working' and verb=='GET':
+            return result(dict(self.read_draft(target,'working')['state'],draftOf={'identifier':'report'},
+                               workbookModelId='draft-model'))
+        if route=='/api/v2/documents/'+key and verb=='GET':
+            if key not in self.docs:
+                return result({},404)
+            return result(dict(self.read_published(target)['state'],workbookModelId='model-'+key))
+        if route=='/api/v2/documents/report/draft' and verb=='PATCH':
+            if self.conflict:
+                self.store_draft(TARGET,state())
+                return result({},409)
+            draft = self.stage_new_main_draft(target,body,op['baseline_sha256'])
+            return result(dict(identifier=key,draftIdentifier=draft))
+        if route=='/api/v2/documents/report/draft/publish' and verb=='POST':
+            assert body is None
+            previous = self.docs[key]['target']['revision']
+            self.publish_exact_main(target,'working',op,repair.digest(self.read_draft(target,'working')))
+            self.docs[key]['target']['revision'] = 'next-' + previous
+            return result(dict(identifier=key))
+        raise AssertionError((verb,route))
+
+
+class ScopedTransportTests(unittest.TestCase):
+    project = dict(mode='migration',surfaces=['dashboard'],surface_routing={'source_platform':'looker'})
+
+    def setup_route(self):
+        op = ScopedOperator()
+        flow = repair.looker_repair_session(self.project,op,TARGET,op.destination)
+        flow.host.workbook_check = lambda *args: {'status':'verified'}
+        return op, flow
+
+    def run_route(self,op,flow):
+        return flow.run_reviewed(TARGET,[REQUEST],op.destination,SAMPLES)
+
+    def test_private_cleanup_verified_before_exact_live_patch_and_workbook_readback(self):
+        op, flow = self.setup_route()
+        before = op.read_published(TARGET)
+        call = []
+        def verify(root,operator,original,current):
+            call.append(current['state']['workbookModelId'])
+            self.assertNotEqual(current['target']['revision'],original['target']['revision'])
+            return {'status':'verified'}
+        flow.host.workbook_check = verify
+        result = self.run_route(op,flow)
+        self.assertEqual(result['status'],'verified',result)
+        self.assertEqual(call,['model-report'])
+        self.assertEqual(result['transport_mode'],'simulation')
+        op.mode = 'qualified_host'
+        with self.assertRaisesRegex(ValueError,'wrong_transport_mode'):
+            repair.looker_repair_session(self.project,op,TARGET,op.destination).rollback(result['write_evidence'])
+        op.mode = 'simulation'
+        self.assertEqual(op.calls,['create','delete','stage','publish'])
+        self.assertEqual(repair.changes(before['state'],op.read_published(TARGET)['state'])['tiles'],['2'])
+        self.assertEqual([req['method'] for req in op.requests if req['method']!='GET'],['POST','DELETE','PATCH','POST'])
+        self.assertEqual(flow.rollback(result['write_evidence'])['status'],'verified_readback')
+        self.assertEqual(op.read_published(TARGET)['state'],before['state'])
+
+    def test_exact_inventory_fingerprint_survives_v2_read_shape_normalization(self):
+        op, flow = self.setup_route()
+        tile = op.docs['report']['state']['queryPresentations']['data']['2']
+        tile['model_extension_id'] = 'model-report'
+        vis = tile['visConfig']['visConfig']
+        vis.update(vis.pop('config'))
+        requests = repair.looker_repair_requests('2',tile,'orders.day')
+        snapshot = flow.host.read_published(TARGET)
+        row = repair.dry_run(snapshot,requests,looker=True)['rows'][0]
+        self.assertEqual((row['status'],row['before_sha256']),('proposed',repair.digest(tile)))
+        tile['model_extension_id'] = 'changed'
+        newer = repair.dry_run(flow.host.read_published(TARGET),requests,looker=True)
+        self.assertEqual(newer['rows'][0]['reason'],'tile_changed_since_inventory')
+        self.assertFalse(op.calls)
+
+    def test_denied_unverified_and_stale_copies_never_dispatch_live(self):
+        for case in ('private','render','cleanup','drift','refused','cleanup_denied','copy_drift'):
+            with self.subTest(case):
+                op, flow = self.setup_route()
+                if case=='private':
+                    op.private = False
+                if case=='render':
+                    op.bad_render.add(op.destination['document_id'])
+                if case=='cleanup':
+                    op.cleanup_failed = True
+                if case=='drift':
+                    op.post_approval = lambda action: op.docs['report']['state'].update(name='outside') if (
+                        action['action']=='publish_chart_repair') else None
+                if case=='refused':
+                    op.deny = 'publish_chart_repair'
+                if case=='cleanup_denied':
+                    op.deny = 'delete_rehearsal_copy'
+                if case=='copy_drift':
+                    op.post_approval = lambda action: op.docs['zz-unique']['state'].update(name='outside') if (
+                        action['action']=='delete_rehearsal_copy') else None
+                report = self.run_route(op,flow)
+                self.assertNotEqual(report['status'],'verified')
+                self.assertFalse(any(r['method']=='PATCH' for r in op.requests))
+                if case in ('cleanup','cleanup_denied','copy_drift'):
+                    self.assertEqual(report['cleanup'],'pending')
+                    self.assertIn('zz-unique',op.docs)
+                    self.assertLessEqual(sum(r['method']=='DELETE' for r in op.requests),1)
+
+    def test_workbook_held_conflict_and_non_looker_isolation(self):
+        op, flow = self.setup_route()
+        op.after_staging = lambda state: state['queryPresentations']['data']['8'].update(model_extension_id='foreign')
+        self.assertEqual(self.run_route(op,flow)['reason'],'staged_readback_differs_outside_repair')
+        self.assertNotIn('publish',op.calls)
+        op,flow = self.setup_route()
+        flow.host.workbook_check = lambda *_: {'status':'held'}
+        self.assertEqual(self.run_route(op,flow)['status'],'workbook_review_held')
+        op,flow = self.setup_route()
+        op.conflict = True
+        report = self.run_route(op,flow)
+        self.assertEqual(report['status'],'blocked_by_draft')
+        self.assertEqual(report['draft']['drafts'][0]['draft_id'],'working')
+        self.assertTrue(op.list_drafts(TARGET))
+        for project in (dict(self.project,mode='new'),dict(self.project,surfaces=['app']),
+                        dict(self.project,surface_routing={'source_platform':'tableau'})):
+            with self.assertRaisesRegex(ValueError,'looker_dashboard'):
+                repair.looker_repair_session(project,op,TARGET,op.destination)
+
+    def test_exact_owner_archive_preserves_private_backup_and_blocks_unreviewable_drafts(self):
+        for case in ('approved','changed','owner','stale','denied','branch','workbook','late'):
+            with self.subTest(case):
+                op,flow = self.setup_route()
+                published = op.read_published(TARGET)
+                body = deepcopy(published['state'])
+                if case=='changed':
+                    body['controls']['data']['new'] = {}
+                op.store_draft(TARGET,body)
+                if case=='branch':
+                    op.drafts['report']['working'][0]['branch'] = dict(id='dev')
+                    with self.assertRaisesRegex(ValueError,'named_current_main'):
+                        flow.inspect_draft(TARGET,'working')
+                    self.assertFalse(op.calls)
+                    continue
+                if case=='owner':
+                    op.owner_override = 'another'
+                if case=='denied':
+                    op.deny = 'archive_draft'
+                if case=='workbook':
+                    op.layer = 'c'*64
+                if case=='stale':
+                    op.stale = True
+                if case=='late':
+                    op.post_approval = lambda _: op.store_draft(TARGET,dict(body,name='late change'))
+                snapshot = flow.inspect_draft(TARGET,'working')['archive_snapshot']
+                self.assertEqual(op.load_private(snapshot)['data']['draft']['raw']['workbookModelId'],'draft-model')
+                if case=='approved':
+                    self.assertTrue(flow.archive_reviewed_draft(snapshot))
+                    self.assertEqual(op.calls,['archive'])
+                    self.assertEqual(op.read_published(TARGET),published)
+                else:
+                    with self.assertRaises(ValueError):
+                        flow.archive_reviewed_draft(snapshot)
+                    self.assertFalse(op.calls)
 
 
 if __name__ == '__main__':

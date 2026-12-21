@@ -496,6 +496,10 @@ def _rename(source, name, replace):
     _api().nt(_api().NtSetInformationFile(source, C.byref(ios), buf, len(buf), 65))
 
 
+class DestinationExists(FileExistsError):
+    """A no-replace rename collided with the requested destination."""
+
+
 def atomic_write(root, name, data, *, replace, require_existing=False):
     name = _component(name)
     if replace:
@@ -510,7 +514,13 @@ def atomic_write(root, name, data, *, replace, require_existing=False):
                 private=True, share=0) as handle:
         try:
             _write(handle, data)
-            _rename(handle, name, replace)
+            try:
+                _rename(handle, name, replace)
+            except FileExistsError as exc:
+                if replace:
+                    raise
+                # A collision creating the random temporary must remain an I/O error.
+                raise DestinationExists(*exc.args) from exc
         except BaseException:
             _remove(handle)
             raise

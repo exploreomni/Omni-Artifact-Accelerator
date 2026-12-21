@@ -391,7 +391,10 @@ def write_once(root, name, raw):
     windows = windows_files()
     if windows is not None:
         with windows.pinned_directory(root, private_root=True) as parent:
-            windows.atomic_write(parent, name, raw, replace=False)
+            try:
+                windows.atomic_write(parent, name, raw, replace=False)
+            except windows.DestinationExists as exc:
+                raise CaptureError("evidence_already_exists") from exc
         return {"path": name, "sha256": raw_sha(raw), "bytes": len(raw)}
     target = no_links(root / name)
     need(not target.exists(), "evidence_already_exists")
@@ -401,7 +404,11 @@ def write_once(root, name, raw):
             stream.write(raw)
             stream.flush()
             os.fsync(stream.fileno())
-        os.link(temporary, target, follow_symlinks=False)
+        try:
+            os.link(temporary, target, follow_symlinks=False)
+        except FileExistsError as exc:
+            # Another writer may have installed its evidence since the precheck.
+            raise CaptureError("evidence_already_exists") from exc
         fd = os.open(root, os.O_RDONLY)
         try:
             os.fsync(fd)

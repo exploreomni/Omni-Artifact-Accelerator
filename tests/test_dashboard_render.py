@@ -5,7 +5,8 @@ import importlib.util
 import json
 from pathlib import Path
 import struct
-import tempfile
+import subprocess
+import sys
 import unittest
 import zlib
 
@@ -26,6 +27,9 @@ L = load("looker_parity", "omni-artifact-translator")
 fixture_spec = importlib.util.spec_from_file_location("render_capture_fixture",Path(__file__).with_name("test_looker_capture.py"))
 FIX = importlib.util.module_from_spec(fixture_spec)
 fixture_spec.loader.exec_module(FIX)
+project_spec = importlib.util.spec_from_file_location("render_project_fixture",Path(__file__).with_name("private_project.py"))
+projects = importlib.util.module_from_spec(project_spec)
+project_spec.loader.exec_module(projects)
 
 
 def png(width, blank=False):
@@ -54,9 +58,7 @@ class RenderReview(unittest.TestCase):
 
     def engagement(self, linked_filters=False, source_type="single_value", root=None):
         if root is None:
-            temporary = tempfile.TemporaryDirectory()
-            self.addCleanup(temporary.cleanup)
-            root = Path(temporary.name).resolve()
+            root = projects.private_project(self)
         self.root = root
         self.scope = {"candidate_sha256":"a"*64, "phase":"published", "target":{
             "origin":"https://analytics.example", "folder_id":"f", "document_id":"d", "owner_id":"lead", "revision":"r7"}}
@@ -169,6 +171,48 @@ class RenderReview(unittest.TestCase):
 
     def update_obs(self,n):
         self.spec["contexts"][n]["observation"] = self.pin("obs"+str(R.WIDTHS[n]),self.observations[n])
+
+    def test_review_inventory_and_batch_guide_keep_defects_open(self):
+        meta = dict(schema='looker-source-status.v1', instance=FIX.request()['source_instance'],
+                    scope='selected', captured_at='2026-12-15',model_id='model', model_revision='r7',
+                    stale_after_days=10,evidence_sha256='b'*64)
+        asset = dict(asset_type='dashboard',asset_id='daily')
+        for day, expected in [('04','stale'),('05','current'),('06','current')]:
+            meta['observations'] = [dict(asset,source_status='present',last_used='2026-12-'+day,
+                                         captured_at=meta['captured_at'])]
+            inventory = dict(platform='looker',instance=meta['instance'],scope='selected',
+                             captured_at=meta['captured_at'],assets=[asset],looker_review=meta)
+            self.spec['source_inventory'] = self.pin('inventory'+day,inventory)
+            report = R.review(self.root,self.spec)
+            self.assertEqual(report['source_health']['inventory']['usage'],expected)
+            self.assertFalse(report['source_health']['retirement_authorized'])
+        limit = dict(rule='TB-6',version='verified version',effect='Visible rows only',workaround='Reconcile',
+                     evidence={'sha256':'a'*64},decision={'sha256':'b'*64},element_id='sales')
+        report.update(platform_limits=[limit])
+        second = copy.deepcopy(report)
+        second['target']['document_id']='other'
+        second.update(status='held',blockers=['total_mismatch'])
+        guide = R.batch_guide([report,second])
+        self.assertEqual(len(guide['limits']),1)
+        self.assertEqual(len(guide['limits'][0]['tiles']),2)
+        self.assertIn('total_mismatch',guide['reviews'][1]['blockers'])
+        self.assertEqual(guide['status'],'held')
+        with self.assertRaisesRegex(ValueError,'duplicate_batch'):
+            R.batch_guide([report,report])
+        root = self.root / 'Looker review'
+        R.P.init(root,'Portfolio','migration','dashboard','none',migration_treatment='preserve',
+                 source_platform='looker')
+        self.engagement(root=root)
+        self.pin('review.json', self.spec)
+        command = [sys.executable,'-I','-S','-B',str(R.HERE / 'dashboard_rebuild.py'),
+                   '--project',str(root),'review-batch','--spec','review.json','--output','guide.json']
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertFalse(json.loads(result.stdout)['publication_authorized'])
+        self.assertEqual(json.loads((root/'guide.json').read_text()),R.batch_guide([R.review(root,self.spec)]))
+        duplicate = subprocess.run(command[:-1]+['duplicate.json','--spec','review.json'],capture_output=True)
+        self.assertEqual(duplicate.returncode,2)
+        self.assertFalse((root/'duplicate.json').exists())
 
     def test_two_widths_and_exact_saved_query_and_html(self):
         result = R.review(self.root,self.spec)

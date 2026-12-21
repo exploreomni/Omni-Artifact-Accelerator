@@ -35,6 +35,12 @@ def chart_api():
     return _load("dashboard_render_inventory", HERE / "custom_chart_inventory.py")
 
 
+def qualify_looker_runtime(project, operator):
+    """Independent synthetic AU-2 runtime gate. A tenant observation cannot satisfy this check."""
+    runtime = _load("looker_chart_runtime", HERE / "looker_chart_runtime.py")
+    return runtime.qualify(project, operator, chart_api(), CUSTOM)
+
+
 WIDTHS = (1280, 1440)
 CONTEXT = {"width", "page", "filters", "time_window", "timezone", "persona", "theme", "data_cutoff"}
 CHECKS = {"content", "clipping", "scroll", "images", "chart_error"}
@@ -887,6 +893,33 @@ def _map_checks(evidence, spec, scope, presentations, tiles, blockers):
             blockers.append("map_interaction_mismatch:"+key)
 
 
+def batch_guide(reports):
+    """Consolidate reviewed evidence without turning any defect into a platform exception."""
+    need(type(reports) is list and reports, "batch_reports_required")
+    groups, reviews, seen = {}, [], set()
+    for report in reports:
+        need(report.get("schema_version") == "dashboard-render-review.v1", "invalid_batch_report")
+        target = report["target"]
+        identity = (target["origin"], target["document_id"])
+        need(identity not in seen, "duplicate_batch_document")
+        seen.add(identity)
+        reviews.append(dict(document_id=identity[1], origin=identity[0], status=report["status"],
+                            blockers=report["blockers"], source_health=report["source_health"],
+                            report_sha256=digest(report)))
+        for limit in report["platform_limits"]:
+            rule = limit["rule"]
+            need(limit["element_id"] in report["element_ids"] and sha(limit["evidence"]["sha256"])
+                 and sha(limit["decision"]["sha256"]), "unbound_batch_limit")
+            item = groups.setdefault(rule, dict(rule=rule, name=LIMIT_EXAMPLES.get(rule,rule), tiles=[]))
+            ref = dict(document_id=identity[1], origin=identity[0], element_id=limit["element_id"],
+                       **{key:limit[key] for key in ("version","effect","workaround","evidence","decision")})
+            if ref not in item["tiles"]:
+                item["tiles"].append(ref)
+    status = "verified" if all(r["status"] == "verified" and not r["blockers"] for r in reviews) else "held"
+    return dict(schema_version="looker-batch-guide.v1", status=status, limits=[groups[k] for k in sorted(groups)],
+                reviews=reviews, publication_authorized=False)
+
+
 def review(root, spec):
     """Reconcile source-derived obligations, pinned target readback and supplied observations."""
     with P.validation_operation(root):
@@ -913,6 +946,19 @@ def review(root, spec):
                 parity = original
         source_health = (_source_findings(parity, case_scope, {row["element_id"] for row in fidelity["assets"]}) if parity else
                          {"status":"unassessed", "cases":[],"owner_retirement_review":False,"retirement_authorized":False})
+        if spec.get("source_inventory"):
+            inventory = evidence.document(spec["source_inventory"])
+            tracker = _load("render_looker_tracker", HERE / "migration_tracker.py")
+            need(inventory["instance"] == capture["request"]["source_instance"], "wrong_usage_origin")
+            report = tracker.looker_review(inventory)
+            status = [r for r in report["assets"] if r["asset_type"] == "dashboard"
+                      and r["asset_id"] == str(fidelity["dashboard_id"])]
+            need(len(status) == 1, "missing_usage_asset")
+            source_health["inventory"] = {**status[0], "captured_at":report["captured_at"],
+                                         "stale_after_days":report["stale_after_days"],
+                                         "evidence_sha256":report["evidence_sha256"]}
+            if status[0]["source_status"] == "confirmed_missing":
+                blockers.append("source_missing_requires_review")
         if any(row["kind"] in ("source_broken","access_requires_review") for row in source_health["cases"]):
             blockers.append("source_health_requires_review")
         comparisons = _compare(evidence, spec.get("contexts", []), case_scope, tiles, limits, blockers)

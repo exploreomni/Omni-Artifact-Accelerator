@@ -49,6 +49,24 @@ class Dependencies(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'case_binding'):
             B.regression_scope(inventory, scope['bindings'])
 
+    def test_optional_promotion_and_broader_topic_regression_require_bound_scope(self):
+        groups = [(self.adapter, 'current')]
+        ordinary = B.migration_portfolio(groups)
+        key = self.case['case_id']
+        item = dict(source_limit=100, target_limit=1000, comparison_limit=1001,
+                    approval_sha256=W.digest('approval'))
+        expanded = B.migration_portfolio(groups, promotions={key:item},
+                                         topic_regression=dict(topics=['catalog'], prior={}))
+        scope = expanded.pop('looker_regression')
+        self.assertEqual(scope.pop('promotions'), {key:item})
+        self.assertEqual(scope.pop('topic_regression')['topics'], ['catalog'])
+        self.assertEqual(scope, ordinary.pop('looker_regression'))
+        self.assertEqual(expanded, ordinary)
+        with self.assertRaisesRegex(ValueError, 'promotion_limits'):
+            B.migration_portfolio(groups, promotions={key:dict(item, comparison_limit=100)})
+        with self.assertRaisesRegex(ValueError, 'topic_scope'):
+            B.migration_portfolio(groups, topic_regression=dict(topics=['catalog'], prior={'other':{}}))
+
     def test_mixed_destinations_duplicate_groups_and_unpinned_changes_hold(self):
         with self.assertRaisesRegex(ValueError, 'portfolio_case'):
             B.migration_portfolio([(self.adapter, 'current')]*2)

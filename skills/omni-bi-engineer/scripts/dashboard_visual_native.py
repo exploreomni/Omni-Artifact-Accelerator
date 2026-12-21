@@ -684,6 +684,7 @@ def fingerprint(value):
 # Qualify destination-specific properties against an exact, previously observed display setting in
 # this named draft. Only settings under a rule's narrow display subtree are transferable.
 PROFILE_BRANCHES = {
+    'CH-15':{'legend','color','legendTitle'},
     'CH-4':{'x','y'}, 'CH-5':{'color','series'}, 'CH-7':{'x','y'}, 'CH-8':{'x','y','mark','size'},
     'CH-9':{'color','behaviors'}, 'CH-10':{'series'}, 'CH-12':{'color'}, 'CH-13':{'pastry','innerRadiusPercent','dataLabelPercentage'},
     'TB-1':{'columnFormats'}, 'TB-3':{'tableType'}, 'TB-4':{'conditionalFormatters'}, 'TB-5':{'columnFormats','headerFormat'},
@@ -758,6 +759,11 @@ def observed_option(tile, op, binding, state, owned):
             dst = dst.setdefault(k,{})
             check(isinstance(src,dict) and isinstance(dst,dict),'qualified_option_shape')
         value = src[path[-1]]
+        if op['rule_id']=='CH-15':
+            check(op['property']=='chart.legend_title' and len(q['paths'])==1
+                  and path in (['legendTitle'],['legend','title'],['color','legend','title'],
+                               ['color','legendTitle'],['legend','title','value'],['color','legend','title','value'])
+                  and isinstance(value,str) and value==op['value'], 'unqualified_legend_title')
         check(inert_option(value),'qualified_option_not_passive')
         dst[path[-1]] = copy.deepcopy(value)
     return True
@@ -765,6 +771,26 @@ def observed_option(tile, op, binding, state, owned):
 
 def change_container(node, prop, value, binding, owned_keys):
     key = binding['query_key']
+    if prop == 'tile.note':
+        # Fill one expressly owned native text slot. Never expand hover-only
+        # content or replace an existing analyst note.
+        slot = binding.get('note_container_key')
+        if not key or not slot or slot not in owned_keys or not isinstance(value,dict):
+            return False
+        content = value.get('text')
+        placement = value.get('display')
+        if (placement not in ('above','below') or value.get('state') not in (None,'expanded')
+                or not isinstance(content,str) or not content.strip() or not inert_option(content)
+                or re.search(r'(?<!\\)[\[\]{}]|\x00',content)):
+            return False
+        children = node.get('children',[])
+        slots = [v for v in children if v.get('instanceKey') == slot]
+        if (len(slots)!=1 or slots[0].get('type')!='inline-text'
+                or slots[0].get('content') not in (None,'',content)
+                or children[0 if placement=='above' else -1] is not slots[0]):
+            return False
+        slots[0]['content'] = content
+        return True
     if prop == 'tile.title_visible' and value is False and key is None and node.get('type')=='inline-text':
         return True
     if prop == 'tile.title_visible' and type(value) is bool and key:
