@@ -1071,7 +1071,7 @@ def _subject(provider, binding, receipt_ref):
     try:
         subject = provider.verify_choice(dict(binding), receipt_ref)
     except Exception:
-        return None  # provider failures never leak host secrets or turn into approval
+        return None  # Keep host secrets private and withhold approval on provider errors.
     return subject if _text(subject, 256) else None
 
 

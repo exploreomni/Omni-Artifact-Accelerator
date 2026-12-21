@@ -128,7 +128,7 @@ def pin_valid(value):
 
 
 def scan(raw):
-    # A conservative leak check, not a claim of exhaustive secret sanitization.
+    # This check covers known patterns. Other sensitive content still needs review.
     patterns = (rb'-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----',
                 rb'(?i)\b(?:authorization\s*:\s*bearer|api[_-]?key|client[_-]?secret|access[_-]?token|password)\s*[=:]\s*[\"\x27]?[A-Za-z0-9_./+\-=]{12,}',
                 rb'\b(?:AKIA|ASIA)[A-Z0-9]{16}\b', rb'\bgh[pousr]_[A-Za-z0-9]{30,}\b',

@@ -108,4 +108,4 @@ Follow the workspace instructions and the [dependency policy](skills/omni-artifa
 - Keep runtime, security, numerical, visual and native qualification distinct. Source checks and synthetic fixtures cannot certify isolation or visual quality.
 - Honor any CLI/API-only constraint. Never use a browser or headless renderer to bypass restrictions. Optional migration QA may use only the user-approved source and Omni tabs through a permitted host, read-only. No live app changes or push without corresponding authorization.
 
-Planning documents, customer assets, real query results and release archives belong outside this repository. Maintain useful product instructions and original fixtures inside it.
+Planning documents, private assets, real query results and release archives belong outside this repository. Maintain useful product instructions and original fixtures inside it.

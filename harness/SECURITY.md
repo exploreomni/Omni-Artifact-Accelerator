@@ -113,16 +113,16 @@ Residual risks remain in language parsers, hypervisors, OS/browser/GPU drivers a
 the renderer. A valid GLB or no-finding review cannot certify safety. Retain the
 specific evidence, scope and outstanding risks rather than a blanket secure claim.
 
-## Rollback and incident handling
+## Rollback and recovery
 
 For the current source-only candidate, retain the previous source revision and
 reviewed change manifest; no active skill, tenant or runtime has been changed by
 these modules. Reverting source must preserve unrelated local edits. Do not
-restore automatic dependency installation as an incidental rollback.
+restore automatic dependency installation during rollback.
 
 Once a real host exists, the operator first stops admissions and revokes affected
 grants, then terminates workers and verifies ephemeral cleanup. Preserve bounded
-receipts and incident evidence in protected storage; do not expose input data in
+receipts and supporting evidence in protected storage. Keep input data out of
 logs. Quarantine all outputs affected by changed input/toolchain/runtime pins.
 The App engineer disposes the viewer and exposes the non-canvas information path.
 Reactivation requires a reviewed prior or repaired revision with current approval

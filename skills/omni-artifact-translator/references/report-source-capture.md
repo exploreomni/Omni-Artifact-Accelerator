@@ -101,7 +101,7 @@ bytes cap at 8 MiB and polls at 50. These limits are planned, not transport-enfo
 
 Export submission needs an execution_ref as retained review context, never as
 permission. A future executor must externally authorize, bind status/file IDs to
-actual submission receipts, reject redirects/token leakage, enforce byte/time/rate
+actual submission receipts, reject redirects, keep tokens private, enforce byte/time/rate
 budgets, record uncertainty before requests and avoid blind POST retries. No such
 executor is provided here. Definition/download scope, report type, capacity and
 actual server/API version remain to be qualified.

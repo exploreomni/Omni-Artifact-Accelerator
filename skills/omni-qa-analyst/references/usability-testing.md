@@ -55,7 +55,7 @@ Scenario: an operations viewer compares completed orders delivered on time acros
 
 **Participant prompt:** “How did overall on-time performance change? Which team would you investigate, and why? Show the evidence behind your answer.”
 
-**Moderator expectations, hidden during the task:** overall current rate is `91/110 = 82.7%`; previous is `78/110 = 70.9%`. The change is **+11.8 percentage points** (or **+16.7% relative**, if explicitly labeled). Harbor fell from 80% to 10% despite the improving total. Averaging current team percentages gives 50%, which is the wrong aggregation for this definition. Investigation is warranted by the discrepancy; its cause and any contractual breach remain unknown.
+**Moderator expectations, hidden during the task:** overall current rate is `91/110 = 82.7%`; previous is `78/110 = 70.9%`. The change is **+11.8 percentage points** (or **+16.7% relative**, if explicitly labeled). Harbor fell from 80% to 10% despite the improving total. Averaging current team percentages gives 50%, which is the wrong aggregation for this definition. Investigate the discrepancy. The figures alone cannot establish the cause or whether the team met its contractual obligations.
 
 **Critique hypothesis:** a green overall KPI without visible team context may conceal the local decline. Proposed refinement: identify the comparison period beside the KPI and make the team breakdown discoverable, using stable category identity and labeled change. Test whether this actually helps; no participant observation or preferred layout is asserted here.
 

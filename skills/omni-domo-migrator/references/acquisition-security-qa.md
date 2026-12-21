@@ -69,7 +69,7 @@ not an invented universal cache TTL.
 | Numerical | Original expectations for detail and summary outputs, totals, null/empty cases and meaningful slices; source/target state, complete population, exact precision and approved tolerances |
 | Interaction | Filter/default/reset/drill/navigation and persistence cases per affected placement, including exceptions and state labels |
 | Visual and accessibility | Actual source/target pixels at agreed contexts; readable hierarchy, labels, scales, semantic colors, focus/keyboard and nonvisual alternatives |
-| Access | Allowed and denied personas; PDP/sharing equivalence and derived/exported-data leakage checks; admin visibility is insufficient |
+| Access | Test allowed and denied personas. Verify PDP and sharing rules on derived and exported values. Admin visibility alone is insufficient. |
 | Application/operations | Included store/action/workflow/asset/export dependencies, failure handling and owner; separately authorized tests for effects |
 | Performance and delivery | Observed query/render/export behavior, native target readback, candidate/version binding and per-output coverage |
 
