@@ -3,10 +3,13 @@ import copy
 import importlib.util
 import json
 from pathlib import Path
+from runpy import run_path
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+
+write_utf8 = run_path(str(Path(__file__).with_name('text_fixtures.py')))['write_utf8']
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'skills/omni-bi-engineer/scripts/omni_native.py'
 spec = importlib.util.spec_from_file_location('native_visual_test_adapter', SCRIPT)
@@ -47,7 +50,7 @@ class VisualTest(unittest.TestCase):
                     'assets':[{'element_id':'e','visual_parity':self.presentation}]}
 
     def write(self,name,obj):
-        (self.root/name).write_text(json.dumps(obj))
+        write_utf8(self.root/name, json.dumps(obj))
 
     def build(self):
         self.write('f.json',self.fid)

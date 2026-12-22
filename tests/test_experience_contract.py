@@ -6,6 +6,7 @@ from pathlib import Path
 import struct
 import tempfile
 import unittest
+from unittest.mock import patch
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -194,13 +195,46 @@ class ExperienceEvidenceTests(unittest.TestCase):
         self.root = Path(self.temp.name).resolve()
         (self.root / 'concepts').mkdir()
         (self.root / 'contracts').mkdir()
-        (self.root / 'concepts/a.svg').write_text(SVG)
+        (self.root / 'concepts/a.svg').write_text(SVG, encoding='utf-8')
         self.spec = specimen()
         self.write('concepts/a.json', concept())
         self.write('contracts/design.json', design())
 
     def write(self, path, value):
-        (self.root / path).write_text(json.dumps(value))
+        (self.root / path).write_text(json.dumps(value), encoding='utf-8')
+
+    def test_concept_svg_is_utf8_and_legacy_single_byte_middle_dot_is_rejected(self):
+        path = self.root / 'concepts/a.svg'
+        self.assertIn(b'\xc2\xb7', path.read_bytes())
+        path.write_bytes(SVG.encode('cp1252'))
+        with self.assertRaisesRegex(ValueError, 'experience_contract.svg_invalid'):
+            N.validate_concept(self.root, 'concepts/a.json', self.spec, P)
+
+    def test_stage_concepts_keep_utf8_for_single_and_combined_surfaces(self):
+        loader = importlib.util.spec_from_file_location('experience_stage_fixture', ROOT / 'tests/stage_gate_fixture.py')
+        fixture = importlib.util.module_from_spec(loader)
+        loader.loader.exec_module(fixture)
+        (self.root / 'evidence').mkdir()
+        # Exercise a legacy Windows default even on UTF-8 hosts.
+        read, write = Path.read_text, Path.write_text
+        for surfaces in (['app'], ['dashboard'], ['app', 'dashboard']):
+            spec = specimen(surfaces)
+            spec['product']['visual_experience'] = {'schema_version': 1, 'family_requirement_ids': ['family'],
+                'follow_up': {'disposition': 'answered', 'requirement_ids': ['treatment']}}
+            spec['requirements'] += [requirement('family', {'family': 'compare_track'}, surfaces=surfaces),
+                                     requirement('treatment', {'treatment': 'refined_2d'}, surfaces=surfaces)]
+            self.write('contracts/draft.json', spec)
+            with self.subTest(surfaces=surfaces):
+                project = (self.root, {'design_intent_draft': 'contracts/draft.json'})
+                with patch.object(P, 'load_project', return_value=project), \
+                        patch.object(Path, 'read_text', lambda p, encoding='cp1252': read(p, encoding=encoding)), \
+                        patch.object(Path, 'write_text', lambda p, data, encoding='cp1252': write(p, data, encoding=encoding)):
+                    option, = fixture.concept_options(self.root, P, ['a'])
+                result = N.validate_concept(self.root, option['evidence'], spec, P)
+                visuals = [self.root / pin['path'] for pin in result['dependencies'] if pin['path'].endswith('.svg')]
+                self.assertEqual(len(visuals), len(surfaces))
+                for path in visuals:
+                    self.assertIn(b' \xc2\xb7 2025 \xc2\xb7 ', path.read_bytes())
 
     def test_static_concept_and_handoff_pin_actual_bytes_without_render_claims(self):
         result = N.validate_concept(self.root, 'concepts/a.json', self.spec, P)
@@ -209,7 +243,7 @@ class ExperienceEvidenceTests(unittest.TestCase):
         handoff = N.validate_handoff(self.root, 'contracts/design.json', self.spec, P)
         self.assertEqual(handoff['metadata']['destination_ids'], ['main'])
         old = result['dependencies'][-1]['sha256']
-        (self.root / 'concepts/a.svg').write_text(SVG.replace('170', '171'))
+        (self.root / 'concepts/a.svg').write_text(SVG.replace('170', '171'), encoding='utf-8')
         self.assertNotEqual(N.validate_concept(self.root, 'concepts/a.json', self.spec, P)['dependencies'][-1]['sha256'], old)
 
     def test_preserve_uses_source_handoff_and_requires_views_and_controls(self):
@@ -333,7 +367,7 @@ class ExperienceEvidenceTests(unittest.TestCase):
             '<svg><rect width="20" height="20"/></svg>',
             SVG.replace('2025', '2099')]
         for value in examples:
-            (self.root / 'concepts/a.svg').write_text(value)
+            (self.root / 'concepts/a.svg').write_text(value, encoding='utf-8')
             with self.subTest(value=value), self.assertRaises(ValueError):
                 N.validate_concept(self.root, 'concepts/a.json', self.spec, P)
 
@@ -367,7 +401,8 @@ class ExperienceEvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'rendered_capture_evidence_required'):
             N.validate_concept(self.root, 'concepts/a.json', self.spec, P)
         c['representative']['observation_path'] = 'concepts/observation.md'
-        (self.root / 'concepts/observation.md').write_text('Original synthetic fixture; not a real render observation.')
+        (self.root / 'concepts/observation.md').write_text(
+            'Original synthetic fixture; not a real render observation.', encoding='utf-8')
         self.write('concepts/a.json', c)
         result = N.validate_concept(self.root, 'concepts/a.json', self.spec, P)
         self.assertEqual(len(result['dependencies']), 3)
@@ -421,7 +456,7 @@ class ExperienceEvidenceTests(unittest.TestCase):
             N.validate_concept(self.root, 'concepts/a.json', self.spec, P)
         dashboard = concept('dashboard')
         dashboard['representative']['path'] = 'concepts/dashboard.svg'
-        (self.root / 'concepts/dashboard.svg').write_text(SVG.replace('170', '240'))
+        (self.root / 'concepts/dashboard.svg').write_text(SVG.replace('170', '240'), encoding='utf-8')
         self.write('concepts/dashboard.json', dashboard)
         wrapper = {'schema_version': 1, 'kind': 'analyst_concept_set', 'option_id': 'a',
             'analytical_scope': concept()['analytical_scope'], 'structure': 'Companion monitoring and investigation',

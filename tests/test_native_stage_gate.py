@@ -7,10 +7,13 @@ import copy
 import importlib.util
 import json
 from pathlib import Path
+from runpy import run_path
 import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+
+write_utf8 = run_path(str(Path(__file__).with_name('text_fixtures.py')))['write_utf8']
 
 TESTS = Path(__file__).resolve().parent
 
@@ -139,7 +142,7 @@ class NativeStageGateTests(unittest.TestCase):
         adapter = (DashboardAdapter if kind == 'dashboard' else AppAdapter)(root, kind, managed=managed)
         fixture = SimpleNamespace(root=root, adapter=adapter, fake=adapter, kind=kind, gates=G.Lifecycle(root, P))
         def write(path, value):
-            (root / path).write_text(json.dumps(value))
+            write_utf8(root / path, json.dumps(value))
         for path in ('source.json', 'semantic.json', 'requirements.json', 'runtime.json'):
             write(path, {'synthetic': True})
         if kind == 'dashboard':
@@ -261,7 +264,7 @@ class NativeStageGateTests(unittest.TestCase):
         for kind in ('dashboard', 'patch', 'initial'):
             with self.subTest(kind=kind):
                 fixture = self.fixture(kind)
-                (fixture.root / 'deliverables/other.txt').write_text('Different reviewed artifact')
+                write_utf8(fixture.root / 'deliverables/other.txt', 'Different reviewed artifact')
                 with P.trusted_stage_provider(fixture.gates.host):
                     fixture.gates.through()
                     self.stage(fixture, 'deliverables/other.txt')

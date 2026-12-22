@@ -51,7 +51,8 @@ class SourceBoundaryTests(unittest.TestCase):
         reader = SimpleNamespace(_http_request=send)
         def execute(argv, **kw):
             self.assertEqual(argv[1:4], ["-I", "-S", "-B"])
-            self.assertEqual(len(argv), 5)
+            self.assertEqual(argv[4:6], ["-X", "utf8"])
+            self.assertEqual(len(argv), 7)
             self.assertLessEqual(set(kw["env"]), {"SSL_CERT_FILE", "SSL_CERT_DIR"})
             self.assertTrue(Path(kw["cwd"]).is_dir())
             self.assertEqual(kw["expected_sha256"], hashlib.sha256(image).hexdigest())

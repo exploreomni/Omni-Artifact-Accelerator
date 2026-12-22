@@ -860,7 +860,11 @@ def rows(root, record):
     elif record.get("format") == "csv":
         raw = file.read_bytes()
         need(ap.digest(raw) == record['file']['sha256'], 'results.pinned_bytes_changed')
-        reader = csv.DictReader(io.StringIO(raw.decode('utf-8-sig'), newline=""))
+        try:
+            decoded = raw.decode('utf-8-sig')
+        except UnicodeDecodeError:
+            raise ValueError('Please select a fresh UTF-8 CSV export and verify its source again.') from None
+        reader = csv.DictReader(io.StringIO(decoded, newline=""))
         names = reader.fieldnames
         need(names and all(names) and len(names) == len(set(names)), "results.invalid_csv_header")
         value = list(reader)

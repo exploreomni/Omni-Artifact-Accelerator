@@ -39,7 +39,7 @@ def command(environment):
         pinned_file(interpreter, environment.get("OAA_OMNI_RUNTIME_SHA256"), executable=True)
         if Path(script).suffix.lower() != ".py":
             raise ValueError("source.pinned_python_entrypoint_required")
-        return [interpreter, script]
+        return [interpreter, "-X", "utf8", script]
     return [script]
 
 

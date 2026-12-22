@@ -44,7 +44,7 @@ class SourceRunnerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'outside the artifact'):
             R.parallel_engagement(root, root / 'report.json')
         self.assertEqual(R.parallel_engagement(root, self.root / 'report.json')['job'], 'package_validation')
-        (root / path).write_text('{}')
+        (root / path).write_text('{}', encoding='utf-8')
         with self.assertRaisesRegex(ValueError, 'startup changed'):
             R.parallel_engagement(root, None)
 
@@ -62,6 +62,7 @@ class SourceRunnerTests(unittest.TestCase):
                 self.assertFalse(report.exists())
 
     def test_explicit_and_legacy_package_release_select_every_case(self):
+        self.assertEqual(R.CASES['text-encoding'],'tests/test_text_encoding.py')
         args_with_pin = ['--node-runtime', str(self.binary), '--node-sha256', self.selection['sha256']]
         for args in (['--full-package', *args_with_pin], args_with_pin, ['--full-package']):
             with self.subTest(args=args), patch.object(sys, 'argv', ['validate_source.py', *args]), \
@@ -72,6 +73,7 @@ class SourceRunnerTests(unittest.TestCase):
                     contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(R.main(), 0)
             self.assertEqual([call.args[0] for call in run.call_args_list], list(R.CASES))
+            self.assertEqual(sum(call.args[0]=='text-encoding' for call in run.call_args_list),1)
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -288,9 +290,20 @@ class SourceRunnerTests(unittest.TestCase):
         skipped = [(packaged,R.NO_PACKAGED_CLI)]
         with patch.object(R,'WINDOWS',True):
             row = self.summary(name,skipped,[managed])
-            self.assertTrue(row['required_coverage'])
-            self.assertEqual(len(row['platform_skips']),1)
-            self.assertFalse(self.summary(name,skipped)['passed'])
+            self.assertEqual((row['status'],row['passed'],row['required_coverage']),('PENDING',True,False))
+            self.assertEqual(row['platform_skips'],[dict(method=packaged,reason=R.NO_PACKAGED_CLI,
+                                                        managed_method=managed,managed_passed=True)])
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                R._print_summary(row)
+            self.assertIn(R.NO_PACKAGED_CLI,out.getvalue())
+            self.assertNotIn('Node',out.getvalue())
+            missing = self.summary(name,skipped)
+            self.assertEqual((missing['status'],missing['missing_methods'],missing['unexpected_skips']),
+                             ('FAILED',[managed],[]))
+            self.assertFalse(missing['platform_skips'][0]['managed_passed'])
+            self.assertEqual(self.summary(name,completed=[managed])['missing_methods'],[packaged])
+            self.assertFalse(self.summary(name,skipped*2,[managed])['passed'])
+            self.assertFalse(self.summary(name,skipped,[managed,packaged])['passed'])
             self.assertFalse(self.summary(name,[(packaged,'broken')],[managed])['passed'])
             self.assertFalse(self.summary(name,[('Other.test',R.NO_PACKAGED_CLI)],[managed])['passed'])
             name2 = 'custom-chart-render'
@@ -299,15 +312,52 @@ class SourceRunnerTests(unittest.TestCase):
                                   [(method,R.NO_NODE) for method in R.CHART_METHODS[name2]], [equivalent])
             self.assertEqual((render['status'],len(render['platform_skips']),len(render['pending_runtime'])),
                              ('PENDING',1,2))
+            self.assertFalse(render['required_coverage'])
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                R._print_summary(render)
+            self.assertIn(R.NO_PACKAGED_CLI,out.getvalue())
+            self.assertIn(R.NO_NODE,out.getvalue())
+            render = self.summary(name2,[(adapter,R.NO_PACKAGED_CLI)],
+                                  [equivalent,*R.CHART_METHODS[name2]],node=self.selection)
+            self.assertEqual((render['status'],render['pending_runtime']),('PENDING',[]))
         with patch.object(R,'WINDOWS',False):
             self.assertFalse(self.summary(name,skipped,[managed])['passed'])
             self.assertTrue(self.summary(name,completed=[packaged])['required_coverage'])
+
+    def test_managed_failure_does_not_relabel_the_platform_exclusion(self):
+        for case, (packaged, managed) in R.WINDOWS_EQUIVALENTS.items():
+            result = R.SourceResult(io.StringIO(),False,0)
+            result.completed.add('Fixture.test_ok')
+            result.testsRun = 3
+            result.skipped.append((Mock(id=Mock(return_value='source_case.'+packaged)),R.NO_PACKAGED_CLI))
+            result.errors.append((Mock(id=Mock(return_value='source_case.'+managed)), 'fixture error'))
+            with self.subTest(case=case), patch.object(R,'WINDOWS',True):
+                row = R.summarize(case,result,None)
+                self.assertEqual((row['status'],row['errors'],row['unexpected_skips']),('FAILED',1,[]))
+                self.assertEqual(row['platform_skips'][0]['managed_method'],managed)
+                self.assertFalse(row['platform_skips'][0]['managed_passed'])
+                self.assertIn(managed,row['missing_methods'])
 
     def test_intentional_timeout_reaps_a_synthetic_python_child(self):
         with tempfile.TemporaryDirectory() as work, self.assertRaisesRegex(
                 T.ProcessError, 'windows_process.timeout|CLI deadline exceeded'):
             R._bounded(T, str(Path(work).resolve()), [sys.executable, '-I', '-S', '-B', '-c',
                        'import time; time.sleep(20)'], .25)
+
+    def test_utf8_child_round_trip_does_not_hide_implicit_file_encodings_from_the_gate(self):
+        source = ("from pathlib import Path\nimport sys\n"
+                  "path = Path('synthetic.txt')\n"
+                  "value = 'R\\xe9sidence \\xb7 Spring \\u201927 \\u2014 \\u6771\\u4eac'\n"
+                  "path.write_text(value)\n"
+                  "assert path.read_text() == value and path.read_bytes() == value.encode('utf-8')\n"
+                  "print(sys.flags.utf8_mode)")
+        with tempfile.TemporaryDirectory() as work:
+            result = R._bounded(T, str(Path(work).resolve()),
+                                [sys.executable, '-I', '-S', '-B', '-X', 'utf8', '-c', source], 10)
+        self.assertEqual((result.returncode,result.stdout.strip()),(0,b'1'))
+        lint = R.load('synthetic_utf8_review','scripts/check_text_encoding.py')
+        self.assertEqual({(row['line'],row['reason']) for row in lint.inspect_source(source, 'fixture.py')},
+                         {(5,'missing_encoding'),(6,'missing_encoding')})
 
     def test_timeout_cleanup_and_other_failures_have_distinct_receipts(self):
         for message,status,reason in (
@@ -335,6 +385,8 @@ class SourceRunnerTests(unittest.TestCase):
             for native, timeout in ((False,30),(True,60)):
                 with patch.object(R,'WINDOWS',native):
                     self.assertEqual(R.run_case('metadata',T,None,2)['timeout_seconds'],timeout)
+                    cmd = child.call_args.args[2]
+                    self.assertEqual(cmd[1:-3],['-I','-S','-B'] + (['-X','utf8'] if native else []))
             child.side_effect = T.ProcessError('windows_process.timeout')
             row = R.run_case('metadata',T,deadline=time.monotonic()+5)
             self.assertEqual((row['status'],row['reason']),('TIMEOUT','package_deadline'))
@@ -352,16 +404,93 @@ class SourceRunnerTests(unittest.TestCase):
                     R.package_checks(T,None,output,1,None)
             child.assert_not_called()
 
+    def test_default_focused_case_runs_in_process_without_a_wrapper(self):
+        for native in (False,True):
+            with self.subTest(native=native), patch.object(R,'WINDOWS',native), \
+                    patch.object(sys,'argv',['validate_source.py','--case','metadata']), \
+                    patch.object(sys,'meta_path',list(sys.meta_path)), patch.dict(os.environ), \
+                    patch.object(R.runpy,'run_path') as run, patch.object(R,'_case_transport') as transport:
+                self.assertEqual(R.main(),0)
+                run.assert_called_once_with(str(R.ROOT/R.CASES['metadata']),run_name='__main__')
+                transport.assert_not_called()
+
+    def test_focused_windows_multiplier_scales_once_and_keeps_flat_summary(self):
+        name = 'dashboard-visual-native'
+        packaged, managed = R.WINDOWS_EQUIVALENTS[name]
+        with patch.object(R,'WINDOWS',True):
+            summary = self.summary(name,[(packaged,R.NO_PACKAGED_CLI)],[managed])
+        data = b'fixture output\n' + json.dumps(summary).encode() + b'\n'
+        transport = Mock(ProcessError=T.ProcessError)
+        transport._files.return_value.read_path.return_value = b'fixture interpreter'
+        for factor in range(1,5):
+            argv = ['validate_source.py','--case',name,'--windows-timeout-multiplier',str(factor)]
+            with self.subTest(factor=factor), patch.object(sys,'argv',argv), patch.object(R,'WINDOWS',True), \
+                    patch.object(sys,'meta_path',list(sys.meta_path)), patch.dict(os.environ), \
+                    patch.object(R,'_transport',return_value=transport), \
+                    patch.object(R,'_bounded',return_value=subprocess.CompletedProcess([],0,data,b'')) as child, \
+                    contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(R.main(),0)
+                child.assert_called_once()
+                tx, folder, cmd, timeout = child.call_args.args
+                self.assertEqual(tx.python_digest,hashlib.sha256(b'fixture interpreter').hexdigest())
+                self.assertFalse(Path(folder).exists())
+                self.assertEqual(cmd,[sys.executable,'-I','-S','-B','-X','utf8',
+                                      str(R.ROOT/'scripts/validate_source.py'),'--case',name])
+                self.assertEqual(timeout,120*factor)
+                log, line = out.getvalue().splitlines()
+                self.assertEqual(log,'fixture output')
+                row = json.loads(line)
+                self.assertEqual(row['timeout_seconds'],timeout)
+                self.assertEqual(row['cleanup'],'complete')
+                self.assertEqual({k:row[k] for k in summary},summary)
+
+    def test_focused_multiplier_rejects_invalid_bounds_and_package_budget(self):
+        for native, options in ((True,['--windows-timeout-multiplier','0']),
+                                (True,['--windows-timeout-multiplier','5']),
+                                (False,['--windows-timeout-multiplier','3']),
+                                (True,['--package-timeout-seconds','60','--windows-timeout-multiplier','2'])):
+            with self.subTest(options=options), patch.object(R,'WINDOWS',native), \
+                    patch.object(sys,'argv',['validate_source.py','--case','metadata',*options]), \
+                    patch.object(R,'_transport') as transport, contextlib.redirect_stderr(io.StringIO()), \
+                    self.assertRaises(SystemExit) as caught:
+                R.main()
+            self.assertEqual(caught.exception.code,2)
+            transport.assert_not_called()
+
+    def test_focused_timeout_cleanup_and_assertion_failure_exit_nonzero(self):
+        args = ['validate_source.py','--case','custom-chart-render','--windows-timeout-multiplier','3']
+        failed = dict(case='custom-chart-render',status='FAILED',tests_passed=1,passed=False,
+                      required_coverage=False,failures=1)
+        for result,status,reason in ((T.ProcessError('windows_process.timeout'),'TIMEOUT','case_timeout'),
+                (T.ProcessError('windows_process.cleanup_timeout'),'FAILED','process_cleanup_failed'),
+                (subprocess.CompletedProcess([],1,json.dumps(failed).encode(),b''),'FAILED',None)):
+            with self.subTest(reason=reason), patch.object(sys,'argv',args), patch.object(R,'WINDOWS',True), \
+                    patch.object(sys,'meta_path',list(sys.meta_path)), patch.dict(os.environ), \
+                    patch.object(R,'_case_transport',return_value=T), patch.object(R,'_bounded',side_effect=[result]), \
+                    contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(R.main(),1)
+                row = json.loads(out.getvalue())
+                self.assertEqual((row['status'],row.get('reason'),row['timeout_seconds']),(status,reason,360))
+                if reason is None:
+                    self.assertEqual(row['failures'],1)
+
     def test_pending_does_not_pass_the_package_or_increment_failure_count(self):
         args = ['validate_source.py','--full-package']
         row = dict(case='custom-chart-rules',passed=True,status='PENDING',required_coverage=False)
+        with patch.object(R,'WINDOWS',True):
+            case = 'dashboard-visual-native'
+            packaged, managed = R.WINDOWS_EQUIVALENTS[case]
+            coverage = self.summary(case,[(packaged,R.NO_PACKAGED_CLI)],[managed])
+            platform = dict(row,case=case,coverage=coverage)
         with patch.object(sys,'argv',args), patch.object(sys,'meta_path',list(sys.meta_path)), \
                 patch.dict(os.environ), patch.object(R,'source_pins',return_value={}), \
-                patch.object(R,'_transport',return_value=T), patch.object(R,'package_checks',return_value=[row]), \
+                patch.object(R,'_transport',return_value=T), patch.object(R,'package_checks',return_value=[row,platform]), \
                 contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(R.main(),1)
-        counts = json.loads(out.getvalue())['counts']
-        self.assertEqual((counts['PENDING'],counts['FAILED']),(1,0))
+        report = json.loads(out.getvalue())
+        self.assertFalse(report['required_coverage'])
+        self.assertEqual(report['checks'][1]['platform_skips'],coverage['platform_skips'])
+        self.assertEqual((report['counts']['PENDING'],report['counts']['FAILED']),(2,0))
 
 
 if __name__ == '__main__':

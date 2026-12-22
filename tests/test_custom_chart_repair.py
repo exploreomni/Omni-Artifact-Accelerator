@@ -5,12 +5,15 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+from runpy import run_path
 import subprocess
 import sys
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
 
+
+write_utf8 = run_path(str(Path(__file__).with_name('text_fixtures.py')))['write_utf8']
 
 path = Path(__file__).resolve().parents[1] / 'skills/omni-artifact-accelerator/scripts/custom_chart_repair.py'
 spec = importlib.util.spec_from_file_location('oaa_chart_repair_test', path)
@@ -372,7 +375,7 @@ class LookerRepairTests(unittest.TestCase):
         config = self.tiles['5']['visConfig']['visConfig']['config']
         config['module'] = config['module'].replace('new Date(', 'Date.parse(')
         requests = repair.looker_repair_requests('5',self.tiles['5'],'orders.day')
-        (root/'requests.json').write_text(json.dumps(requests))
+        write_utf8(root/'requests.json', json.dumps(requests))
         for mode, surface, platform, source, flag, status in (
             ('net-new','dashboard','looker','looker',True,None),
             ('migration','app','looker','looker',True,None),
@@ -382,8 +385,8 @@ class LookerRepairTests(unittest.TestCase):
             ('migration','dashboard','looker','looker',True,'proposed')):
             with self.subTest(mode=mode,surface=surface,platform=platform,source=source,flag=flag):
                 project.update(mode=mode,surfaces=[surface],surface_routing={'source_platform':platform})
-                (root/'project.json').write_text(json.dumps(project))
-                (root/'published.json').write_text(json.dumps(dict(self.doc,source={'platform':source})))
+                write_utf8(root/'project.json', json.dumps(project))
+                write_utf8(root/'published.json', json.dumps(dict(self.doc,source={'platform':source})))
                 output = 'proposal-'+str(flag)+'.json'
                 cmd = [sys.executable,'-I','-S','-B',str(path),'--project',str(root),
                        '--requests','requests.json','--published','published.json','--output',output]

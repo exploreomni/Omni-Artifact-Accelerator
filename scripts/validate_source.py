@@ -25,6 +25,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 CASES = {
     "source-runner": "tests/test_source_runner.py",
+    "text-encoding": "tests/test_text_encoding.py",
+    "text-recovery": "tests/test_text_recovery.py",
     "workspace-setup": "tests/test_workspace_setup.py",
     "accelerator-setup": "tests/test_accelerator_setup.py",
     "accelerator-start": "tests/test_accelerator_start.py",
@@ -342,6 +344,14 @@ def _transport():
     return load('source_process', 'skills/omni-bi-engineer/scripts/cli_process.py')
 
 
+def _case_transport():
+    transport = _transport()
+    if WINDOWS:
+        transport.python_digest = hashlib.sha256(transport._files().read_path(
+            Path(sys.executable), MAX_SOURCE_RUNTIME)).hexdigest()
+    return transport
+
+
 def _bounded(transport, folder, argv, timeout, *, digest=None, zone=None, data=None):
     options = dict(timeout=timeout, max_stdout=128 * 1024, max_stderr=128 * 1024)
     if WINDOWS:
@@ -386,32 +396,52 @@ def summarize(name, result, node):
     packaged, managed = WINDOWS_EQUIVALENTS.get(name, (None, None))
     completed = result.completed
     pending, platform, unexpected = [], [], []
+    seen = set(completed)
     for test, reason in result.skipped:
         method = test.id().removeprefix('source_case.')
         row = {'method': method, 'reason': reason}
-        if not node and method in runtime and reason == NO_NODE:
+        if method in seen:
+            unexpected.append(row)
+        elif not node and method in runtime and reason == NO_NODE:
             pending.append(row)
-        elif WINDOWS and method == packaged and managed in completed and reason == NO_PACKAGED_CLI:
+        elif WINDOWS and method == packaged and reason == NO_PACKAGED_CLI:
+            # Record the exclusion independently from the managed test's result.
+            row.update(managed_method=managed, managed_passed=managed in completed)
             platform.append(row)
         else:
             unexpected.append(row)
+        seen.add(method)
     missing = runtime - (completed if node else {r['method'] for r in pending})
     if packaged:
         if WINDOWS:
-            if managed not in completed or len(platform) != 1:
+            if managed not in completed:
                 missing.add(managed)
+            if len(platform) != 1:
+                missing.add(packaged)
         elif packaged not in completed:
             missing.add(packaged)
     passed = bool(completed and result.wasSuccessful() and not result.expectedFailures
-                  and not unexpected and not missing and len(completed) + len(result.skipped) == result.testsRun
-                  and len({r['method'] for r in pending}) == len(pending))
-    return dict(case=name, tests_run=result.testsRun, tests_passed=len(completed),
+                  and not unexpected and not missing and len(completed) + len(result.skipped) == result.testsRun)
+    incomplete = bool(pending or platform)
+    return dict(case=name, tests_run=result.testsRun, tests_passed=len(completed), utf8_mode=sys.flags.utf8_mode,
                 failures=len(result.failures), errors=len(result.errors), skipped=len(result.skipped),
                 expected_failures=len(result.expectedFailures), unexpected_successes=len(result.unexpectedSuccesses),
                 pending_runtime=pending, platform_skips=platform, unexpected_skips=unexpected,
-                missing_methods=sorted(missing), required_coverage=passed and not pending,
-                status='FAILED' if not passed else 'PENDING' if pending else 'PASSED',
+                missing_methods=sorted(missing), required_coverage=passed and not incomplete,
+                status='FAILED' if not passed else 'PENDING' if incomplete else 'PASSED',
                 passed=passed)
+
+
+def _print_summary(summary):
+    if summary['status'] == 'PENDING':
+        items = summary['pending_runtime'] + summary['platform_skips']
+        kind = 'platform' if summary['platform_skips'] else 'runtime'
+        if summary['platform_skips'] and summary['pending_runtime']:
+            kind = 'platform and runtime'
+        print(f"Passed, {kind} coverage pending. {summary['tests_passed']} passed, {len(items)} pending.")
+        for item in items:
+            print(f"  {item['method']}: {item['reason']}")
+    print(json.dumps(summary))
 
 
 def _utc():
@@ -429,7 +459,10 @@ def run_case(name, transport, node=None, multiplier=1, deadline=None, queued_at=
             check.update(status='UNRUN', reason='package_deadline')
             return check
         print(f"source check: {name} (limit {timeout}s)", file=sys.stderr, flush=True)
-        argv = [sys.executable, '-I', '-S', '-B', str(Path(__file__).resolve()), '--case', name]
+        argv = [sys.executable, '-I', '-S', '-B']
+        if WINDOWS:
+            argv.extend(['-X', 'utf8'])
+        argv.extend([str(Path(__file__).resolve()), '--case', name])
         if selected:
             if node is None:
                 raise SourceRuntimeError('existing_node_runtime_not_selected')
@@ -548,8 +581,8 @@ def main():
     parser.add_argument("--report", help="New output JSON outside repository; never overwrites")
     parser.add_argument('--node-runtime', help='Explicit existing native Node path for handoff and chart checks only')
     parser.add_argument('--node-sha256', help='SHA-256 of that existing runtime; integrity is not approval')
-    parser.add_argument('--windows-timeout-multiplier', type=int, choices=range(1,5), default=1,
-                        help='Native Windows package checks only. Select 1 to 4 from measured timings.')
+    parser.add_argument('--windows-timeout-multiplier', type=int, choices=range(1,5),
+                        help='Bound a focused case or scale package case deadlines on native Windows (1 to 4).')
     parser.add_argument('--package-timeout-seconds', type=int,
                         help='Optional outer time budget for the package suite, 1 to 86400 seconds')
     parser.add_argument('--alongside-engagement', help='For concurrent maintenance, check the separate artifact engagement and checkout before starting')
@@ -560,9 +593,10 @@ def main():
         parser.error('provide both --node-runtime and --node-sha256')
     if args.package_timeout_seconds is not None and not 1 <= args.package_timeout_seconds <= 86400:
         parser.error('package budget must be between 1 and 86400 seconds')
-    if args.case and (args.package_timeout_seconds is not None or args.windows_timeout_multiplier != 1):
-        parser.error('timeout settings apply to package checks only')
-    if args.windows_timeout_multiplier != 1 and not WINDOWS:
+    if args.case and args.package_timeout_seconds is not None:
+        parser.error('package budget applies to package checks only')
+    multiplier = args.windows_timeout_multiplier or 1
+    if multiplier != 1 and not WINDOWS:
         parser.error('timeout multiplier applies to native Windows only')
     # Preserve the documented full release command with its explicit runtime pin.
     # An unscoped invocation during artifact authoring should finish immediately.
@@ -583,6 +617,18 @@ def main():
         except (ValueError, OSError, KeyError, TypeError) as exc:
             parser.error(str(exc))
     if args.case:
+        if WINDOWS and args.windows_timeout_multiplier is not None:
+            # run_case passes only --case and any selected runtime pins to the child.
+            # Keep the final line in the same flat format as an in-process result.
+            check = run_case(args.case, _case_transport(), node, multiplier)
+            output = check.pop('output', '').rstrip()
+            if 'coverage' in check:
+                output = output.rpartition('\n')[0]
+                check = {**check.pop('coverage'), **check}
+            if output:
+                print(output)
+            print(json.dumps(check))
+            return int(not check['passed'])
         if args.case == NODE_CASE or (args.case in CHART_METHODS and node is not None):
             if node is None:
                 parser.error('this required case needs explicit --node-runtime and --node-sha256')
@@ -602,10 +648,7 @@ def main():
             result = unittest.TextTestRunner(stream=sys.stdout, verbosity=2, resultclass=SourceResult).run(
                 unittest.defaultTestLoader.loadTestsFromModule(module))
             summary = summarize(args.case, result, node)
-            if summary['status'] == 'PENDING':
-                print(f"Passed, runtime coverage pending (Node). {summary['tests_passed']} passed, "
-                      f"{len(summary['pending_runtime'])} pending.")
-            print(json.dumps(summary))
+            _print_summary(summary)
             return int(not summary['passed'])
         return 0
     output = None
@@ -618,17 +661,14 @@ def main():
     start = time.monotonic()
     deadline = start + args.package_timeout_seconds if args.package_timeout_seconds else None
     before = source_pins()
-    transport = _transport()
-    if WINDOWS:
-        transport.python_digest = hashlib.sha256(transport._files().read_path(
-            Path(sys.executable), MAX_SOURCE_RUNTIME)).hexdigest()
-    checks = package_checks(transport, node, output, args.windows_timeout_multiplier, deadline)
+    transport = _case_transport()
+    checks = package_checks(transport, node, output, multiplier, deadline)
     after = source_pins()
     counts = {status:sum(c['status'] == status for c in checks)
               for status in ('PASSED','PENDING','FAILED','TIMEOUT','UNRUN')}
     complete = bool(checks) and all(c['passed'] and c['required_coverage'] and c['status'] == 'PASSED' for c in checks)
     report = {"kind": "oaa_source_security_validation", "passed": complete and before == after,
-              "counts": counts, "windows_timeout_multiplier": args.windows_timeout_multiplier,
+              "counts": counts, "windows_timeout_multiplier": multiplier,
               "package_timeout_seconds": args.package_timeout_seconds, "elapsed_seconds": round(time.monotonic()-start,3),
               "required_coverage": complete,
               "checks": checks, "source_unchanged_during_checks": before == after,
@@ -639,8 +679,11 @@ def main():
         report['concurrent_work'] = parallel
     if output:
         _write_new(output, report, transport)
-    print(json.dumps({"passed": report["passed"], "counts": counts,
-                      "checks": [{"case": c["case"], "passed": c["passed"], "status": c["status"]} for c in checks],
+    print(json.dumps({"passed": report["passed"], "counts": counts, "required_coverage": complete,
+                      "checks": [{"case": c["case"], "passed": c["passed"], "status": c["status"],
+                                  "required_coverage": c["required_coverage"],
+                                  **{key: c['coverage'][key] for key in ('platform_skips', 'pending_runtime')
+                                     if c.get('coverage', {}).get(key)}} for c in checks],
                       "source_unchanged": before == after, "report": str(output) if output else None}, indent=2))
     if not report["passed"]:
         for check in checks:

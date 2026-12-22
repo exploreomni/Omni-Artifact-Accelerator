@@ -49,6 +49,25 @@ def migration_portfolio(groups, **options):
     return {**portfolio, 'looker_regression':regression_scope(portfolio, bindings, **options)}
 
 
+def branch_registration(groups, *, target, wave_id, mode, authenticate=None):
+    """Reopen the saved dashboard evidence for an existing-branch comparison.
+
+    Only a trusted host passes this in-memory result to DMA. The independent
+    roster must still match. Never downgrade a missing prior to a new wave.
+    """
+    W.checked_target(target)
+    groups = list(groups)
+    main = dict(target, branch_id=None)
+    W.need(groups and all(isinstance(adapter, LookerWave) and adapter.main == main
+                          for adapter, _ in groups), 'parity_main_destination_required')
+    inputs = private_regression_inputs(groups, mode=mode, authenticate=authenticate)
+    portfolio = inputs['portfolio']
+    W.need(wave_id in portfolio['wave_ids'] and set(inputs['prior']) == set(inputs['requests']),
+           'parity_prior_result_required')
+    return dict(portfolio=portfolio, looker_regression=regression_scope(portfolio, inputs['bindings']),
+                inputs=inputs)
+
+
 def private_regression_inputs(groups, *, mode, initial_waves=(), authenticate=None):
     """Rebuild private request material from checked OAA pins. Never serialize in a wave plan.
 

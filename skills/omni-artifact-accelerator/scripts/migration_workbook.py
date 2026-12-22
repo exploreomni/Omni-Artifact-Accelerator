@@ -322,7 +322,11 @@ def apply(root, request):
                     config = request.get('config')
                     if action == 'use_existing':
                         mapping = P.read_json(P.relative_file(root, config))[0] if config else None
-                        register.preview(inventory, P.relative_file(root, tracker), mapping)
+                        prior = next((p['sha256'] for p in state.get('review_inputs', []) if p['path'] == tracker), None)
+                        review = register.preview(inventory, P.relative_file(root, tracker), mapping,
+                                                  guided=True, reviewed_sha256=prior)
+                        if review.get('next_action') in ('review_encoding', 'select_export'):
+                            return review
                     if (state.get('tracker'), state.get('config')) == (tracker, config) and state['status'] != 'continued':
                         return status(root, project)
                     state = {k: state[k] for k in ('schema', 'project_id', 'source', 'inventory')}
@@ -340,7 +344,10 @@ def apply(root, request):
                         config, raw_config = P.read_json(P.relative_file(root, state['config']))
                         inputs.append({'path': state['config'], 'sha256': P.digest(raw_config)})
                     if action == 'preview':
-                        result = register.preview(inventory, tracker, config)
+                        prior = next((p['sha256'] for p in state.get('review_inputs', []) if p['path'] == state['tracker']), None)
+                        result = register.preview(inventory, tracker, config, guided=True, reviewed_sha256=prior)
+                        if result.get('next_action') in ('review_encoding', 'select_export'):
+                            return result
                         if state.get('status') == 'confirmed' and state['preview_sha256'] == result['preview_sha256'] and state['review_inputs'] == inputs:
                             return result
                         state.pop('wave', None)

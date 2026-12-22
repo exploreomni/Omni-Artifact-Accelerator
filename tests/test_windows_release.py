@@ -185,7 +185,7 @@ class Release(unittest.TestCase):
             with self.assertRaises(ValueError):
                 command._windows_capture(args[:2]+['update'],shell=False,**kw)
             command._windows_capture(args,shell=False,**kw)
-        transport.run.assert_called_once_with([args[0],'-I','-S','-B',*args[1:]],cwd=self.root,
+        transport.run.assert_called_once_with([args[0],'-I','-S','-B','-X','utf8',*args[1:]],cwd=self.root,
             timeout=4,expected_sha256='4'*64,env={},input_bytes=b'synthetic',
             max_stdout=bridge.MAX_MESSAGE,max_stderr=65536)
 
