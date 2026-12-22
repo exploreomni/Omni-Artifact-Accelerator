@@ -454,7 +454,7 @@ def status(root, output=None):
         destination = ap.no_links(root / output)
         ap.need(destination.parent.is_dir() and destination.suffix == '.html', 'Existing status directory and HTML path required')
         if destination.exists():
-            ap.need(destination.read_text().startswith('<!doctype html><!-- oaa-task-status-v1 -->'), 'Do not overwrite unrelated HTML')
+            ap.need(destination.read_text(encoding='utf-8').startswith('<!doctype html><!-- oaa-task-status-v1 -->'), 'Do not overwrite unrelated HTML')
         esc = lambda value: html.escape(str(value), quote=True)
         from urllib.parse import quote
         def extras(row):
@@ -465,11 +465,11 @@ def status(root, output=None):
             return '<td>' + '<br>'.join(links) + '</td><td>' + '<br>'.join(esc(v) for v in row['unknowns']) + '</td>'
         body = ''.join('<tr>' + ''.join('<td>' + esc(row[key]) + '</td>' for key in ('domain_id', 'task_id', 'stage', 'role', 'status', 'authoring_mode', 'review_status', 'next_action')) + extras(row) + '</tr>' for row in rows)
         page = '<!doctype html><!-- oaa-task-status-v1 --><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; base-uri \'none\'"><title>Task progress</title><style>body{font:18px system-ui;margin:2rem;line-height:1.5}main{max-width:1200px;margin:auto}table{border-collapse:collapse;min-width:800px}th,td{padding:12px;border:1px solid #ccd;text-align:left;vertical-align:top}.scroll{overflow:auto}small{color:#555}</style><main><h1>Task progress</h1><p>' + esc(result['qualification']) + '</p><small>Snapshot ' + esc(result['snapshot_at']) + '</small><div class="scroll"><table><tr>' + ''.join('<th>' + title + '</th>' for title in ('Domain', 'Task', 'Stage', 'Specialist', 'Progress', 'Candidate', 'Review', 'Next action', 'Recorded outputs', 'Open questions')) + '</tr>' + body + '</table></div></main></html>'
-        ap.private_write(destination, page.encode(), replace=destination.exists())
+        ap.private_write(destination, page.encode('utf-8'), replace=destination.exists())
         entry = ap.relative_file(root, 'START_HERE.md')
         link = '\n- [Task progress and recorded outputs](<' + quote(output, safe='/') + '>)\n'
-        content = entry.read_text()
+        content = entry.read_text(encoding='utf-8')
         if link not in content:
-            ap.private_write(entry, (content + link).encode(), replace=True)
+            ap.private_write(entry, (content + link).encode('utf-8'), replace=True)
         result['html'] = output
     return result

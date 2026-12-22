@@ -4,12 +4,15 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
+from runpy import run_path
 import struct
 import subprocess
 import sys
 import unittest
 import zlib
 
+
+read_utf8 = run_path(str(Path(__file__).with_name('text_fixtures.py')))['read_utf8']
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -209,7 +212,7 @@ class RenderReview(unittest.TestCase):
         result = subprocess.run(command, capture_output=True, text=True)
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertFalse(json.loads(result.stdout)['publication_authorized'])
-        self.assertEqual(json.loads((root/'guide.json').read_text()),R.batch_guide([R.review(root,self.spec)]))
+        self.assertEqual(json.loads(read_utf8(root/'guide.json')),R.batch_guide([R.review(root,self.spec)]))
         duplicate = subprocess.run(command[:-1]+['duplicate.json','--spec','review.json'],capture_output=True)
         self.assertEqual(duplicate.returncode,2)
         self.assertFalse((root/'duplicate.json').exists())
@@ -276,8 +279,8 @@ class RenderReview(unittest.TestCase):
         type_id = 'fixture::range_bands'
         self.engagement(source_type=type_id)
         spec = self.spec
-        recipe = json.loads((self.root/spec['fidelity_spec']['path']).read_text())
-        binding = json.loads((self.root/spec['bindings']['path']).read_text())
+        recipe = json.loads(read_utf8(self.root/spec['fidelity_spec']['path']))
+        binding = json.loads(read_utf8(self.root/spec['bindings']['path']))
         registration = {'origin':'looker_manifest','source_instance':FIX.request()['source_instance'],
                         'project':'fixture','visualization':{'id':'range_bands','file':'charts/ranges.js'}}
         pin = self.pin('registered-visualization',registration)
@@ -373,7 +376,7 @@ class RenderReview(unittest.TestCase):
         target = self.scope["target"]
         config = native.TargetConfig(target["origin"],"fixture",target["document_id"],"draft","model",target["owner_id"],None)
         destination = {k:v for k,v in target.items() if k != "revision"}
-        binds = json.loads((self.root/"bindings").read_text())
+        binds = json.loads(read_utf8(self.root/"bindings"))
         binds.update(target=destination, revision=target["revision"])
         pin_scope = []
         for node, b in zip(before["containers"],binds["placements"]):
@@ -397,12 +400,12 @@ class RenderReview(unittest.TestCase):
         for path in paths:
             data = (self.root/path).read_bytes()
             artifacts.append({"path":path,"sha256":R.P.digest(data),"bytes":len(data)})
-        frozen = json.loads((self.root/emitted["visual_build"]).read_text())
+        frozen = json.loads(read_utf8(self.root/emitted["visual_build"]))
         self.assertEqual(frozen["pins"]["payload"],artifacts[0])
         for key in ("bindings","fidelity"):
             self.assertEqual(frozen["pins"][key]["sha256"],self.spec[key]["sha256"])
         self.assertTrue(any(op["result"]=="compiled" for op in frozen["report"]["operations"]))
-        actual = native.expected_state(before,json.loads((self.root/emitted["payload"]).read_text()),own)
+        actual = native.expected_state(before,json.loads(read_utf8(self.root/emitted["payload"])),own)
         self.assertEqual(actual["queryPresentations"]["data"]["1"]["query"],self.query)
         self.assertEqual(actual["queryPresentations"]["data"]["7"],before["queryPresentations"]["data"]["7"])
         self.assertEqual(actual["containers"][0]["children"],[])
@@ -512,7 +515,7 @@ class RenderReview(unittest.TestCase):
     def test_matched_crop_without_interaction_or_numerical_evidence_cannot_close(self):
         self.engagement(linked_filters=True)
         self.assertIn("sales:FL-1:clear_parent:unverified",R.review(self.root,self.spec)["blockers"])
-        qualification = json.loads((self.root/"qualification").read_text())
+        qualification = json.loads(read_utf8(self.root/"qualification"))
         qualification["interactions"] = []
         for action in R.ACTIONS["FL-1"]:
             receipt = {**self.case_scope,"element_id":"sales","rule":"FL-1","action":action,"persona":"restricted",
@@ -521,7 +524,7 @@ class RenderReview(unittest.TestCase):
             qualification["interactions"].append(self.pin("interaction-"+action,receipt))
         self.spec["qualification"] = self.pin("qualification",qualification)
         self.assertEqual(R.review(self.root,self.spec)["status"],"verified")
-        data = json.loads((self.root/"data").read_text())
+        data = json.loads(read_utf8(self.root/"data"))
         data["cases"][0]["observed"] = [2,5]
         qualification["data"]["evidence"] = self.pin("data",data)
         self.spec["qualification"] = self.pin("qualification",qualification)
@@ -530,7 +533,7 @@ class RenderReview(unittest.TestCase):
     def test_an_accepted_platform_difference_is_scoped_and_keeps_numeric_gate(self):
         setting = next(row for row in self.visual["settings"] if row["path"] == "/element/title_hidden")
         rule, path = setting["rule_ids"][0], setting["path"]
-        q = json.loads((self.root/"qualification").read_text())
+        q = json.loads(read_utf8(self.root/"qualification"))
         difference = {"element_id":"sales","rule":rule,"path":path,"owner":"document owner","version":"observed renderer",
                       "effect":"duplicate title","workaround":"Use native header","evidence":self.pin("paired-evidence",b"pair digest record")}
         decision = {**difference, **self.case_scope,"schema_version":"dashboard-visual-decision.v1",
@@ -562,13 +565,13 @@ class RenderReview(unittest.TestCase):
                     "model_id":"model","branch_id":None},"status":"matched",
                     "cases":[{"element_id":"sales","binding_id":"q","status":"matched"}],"retirement_candidate":False}
         source = self.pin("model-parity",original)
-        q = json.loads((self.root/"qualification").read_text())
+        q = json.loads(read_utf8(self.root/"qualification"))
         q["data"] = {"status":"passed","evidence":source}
         self.spec["qualification"] = self.pin("qualification",q)
         held = R.review(self.root,self.spec)
         self.assertIn("data_unverified",held["blockers"])
         self.assertEqual(held["source_health"]["status"],"assessed")
-        current = json.loads((self.root/"data").read_text())
+        current = json.loads(read_utf8(self.root/"data"))
         current["source_parity_sha256"] = source["sha256"]
         for field in ("document_id","revision"):
             wrong = copy.deepcopy(current)

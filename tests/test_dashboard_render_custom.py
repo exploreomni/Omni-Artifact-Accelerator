@@ -3,11 +3,14 @@ import copy
 import importlib.util
 import json
 from pathlib import Path
+from runpy import run_path
 import sys
 import unittest
 from unittest.mock import Mock, patch
 from xml.etree import ElementTree
 
+
+read_utf8 = run_path(str(Path(__file__).with_name('text_fixtures.py')))['read_utf8']
 
 def module(name, path):
     spec = importlib.util.spec_from_file_location(name, path)
@@ -468,7 +471,7 @@ class CustomReview(unittest.TestCase):
                      '</title></rect>';
             });
             console.log('<svg>'+svg.join('')+'</svg>');
-        """.replace("HARNESS",(HERE / "dashboard_render_custom.mjs").as_uri()).replace("HELPERS",path.read_text())
+        """.replace("HARNESS",(HERE / "dashboard_render_custom.mjs").as_uri()).replace("HELPERS",read_utf8(path))
         def render(before,shape,zone):
             result = RUN_NODE(["--input-type=module","-e",script,"before" if before else "after",shape],
                               zone,json.dumps(self.fixture).encode())

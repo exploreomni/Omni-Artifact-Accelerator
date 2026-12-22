@@ -6,6 +6,8 @@ Creating or reviewing an artifact does not require rerunning the package suite.
 
 Use the [package-use policy](../skills/omni-artifact-accelerator/references/dependency-policy.md) before every runtime/import path. No automatic installation or unapproved imports. The current manual CI workflow records the selected revision only; **it does not run code validation**. A dependency-backed CI job remains disabled until its host-enforced human approval gate is qualified. Existing remote required-check settings are not changed by this source work.
 
+For changes to file handling, run the [portable and desktop Windows text checks](windows-encoding.md).
+
 For source-only package review with an existing Python runtime:
 
 ```sh
@@ -38,8 +40,12 @@ requires the same two arguments. The standalone test command below remains a
 separate existing-runtime diagnostic, not a complete validation receipt.
 
 Without a selection, focused chart checks run their Python tests and report
-`PENDING` for the three named Node methods. A zero exit in this case means
-the available source tests passed. Inspect `required_coverage` before sign-off.
+`PENDING` for the three named Node methods in `pending_runtime`. Native Windows
+also reports `PENDING` for each packaged CLI exclusion in `platform_skips`.
+Each record names the managed test and its result. A missing or failed managed
+test fails the case. A zero exit with `passed: true` and `required_coverage: false`
+means the available source tests passed. Pending cases prevent a complete
+package pass and appear separately from failures.
 The package requires full runtime coverage and still fails the required
 `native-input-handoff` case without a selection. A supplied invalid pin,
 runtime error, unexpected skip or broken assertion fails the case. Even a
@@ -53,8 +59,11 @@ The complete lane prints each suite's start and result to stderr and records its
 elapsed time and finite deadline in the receipt. Longer lifecycle suites receive
 explicit whole-suite allowances; production transport deadlines, output limits,
 required assertions and activation gates remain separate and unchanged. A focused
-`--case` run does not apply the complete lane's parent deadline or produce its full
-receipt, so retain its result as focused evidence. With `--report`, a private
+`--case` run normally executes in-process. On native Windows, specifying
+`--windows-timeout-multiplier` (1–4) runs that case in a bounded child with a
+scaled deadline. Its final JSON line includes timing, cleanup and case status.
+Retain it as focused evidence. Package budgets and full receipts apply only
+to package runs. With `--report`, a private
 adjacent `<report>.progress` directory records the planned case names and one
 write-once JSON file for each outcome. Use a fresh report name on rerun.
 The optional `--package-timeout-seconds` (1 to 86400) caps the remaining child

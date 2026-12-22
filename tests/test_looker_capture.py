@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+from runpy import run_path
 import socket
 import struct
 import subprocess
@@ -15,6 +16,8 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.parse import unquote, urlsplit, parse_qs
 import zlib
+
+write_utf8 = run_path(str(Path(__file__).with_name('text_fixtures.py')))['write_utf8']
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "skills/omni-artifact-translator/scripts/looker_capture.py"
@@ -705,7 +708,7 @@ class LookerCapture(unittest.TestCase):
         self.assertEqual(result["capture"]["source"]["dashboard_export"], wrapper)
         source = self.root / "supplied"
         source.mkdir()
-        (source / "inventory.dashboard.lookml").write_text(
+        write_utf8(source / "inventory.dashboard.lookml",
             "- dashboard: inventory\n  elements:\n  - name: stock\n    model: inventory\n"
         )
         req = request()
@@ -731,7 +734,7 @@ class LookerCapture(unittest.TestCase):
         with self.assertRaises(ValueError):
             C.import_local(request(), source, self.directory, allow_source_read=True)
         (source / "link.lkml").unlink()
-        (source / "credentials.json").write_text('{"access_token":"do-not-retain"}')
+        write_utf8(source / "credentials.json", '{"access_token":"do-not-retain"}')
         with self.assertRaises(ValueError):
             C.import_local(request(), source, self.directory, allow_source_read=True)
         self.assertFalse(self.directory.exists())

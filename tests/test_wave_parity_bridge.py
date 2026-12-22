@@ -74,6 +74,27 @@ class BridgeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'spec_changed'):
             bridge.private_regression_inputs(groups, mode='simulation')
 
+    def test_saved_branch_registration_reopens_pins_and_never_dispatches(self):
+        target = dict(self.main, branch_id='review')
+        calls = list(self.f.host.calls)
+        def read(**changes):
+            options = dict(target=target, wave_id='current', mode='simulation')
+            return bridge.branch_registration([(self.adapter, 'current')], **{**options, **changes})
+        result = read()
+        self.assertEqual(result['portfolio']['cases'], [self.case])
+        self.assertEqual(result['inputs']['target'], self.main)
+        self.assertEqual(result['looker_regression']['sample_size'], 3)
+        self.assertFalse(result['looker_regression']['full_sweep'])
+        self.assertEqual(result['looker_regression']['bindings'], result['inputs']['bindings'])
+        for change in [dict(target=self.main), dict(target=dict(target, model_id='other')),
+                       dict(wave_id='unregistered'), dict(mode='qualified_host')]:
+            with self.assertRaises(ValueError):
+                read(**change)
+        self.f.file(self.path.name, {**self.manifest, 'changed': True})
+        with self.assertRaisesRegex(ValueError, 'spec_changed'):
+            read()
+        self.assertEqual(self.f.host.calls, calls)
+
     def test_different_origin_branch_scope_and_changed_comparison_policy(self):
         for main in [{**self.main,'instance_url':'https://elsewhere.omni.test'},{**self.main,'branch_id':'dev'}]:
             with self.assertRaisesRegex(ValueError,'main_destination'):

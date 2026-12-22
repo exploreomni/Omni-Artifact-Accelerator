@@ -91,7 +91,7 @@ def transport(provider, method, url, auth, body, maximum, timeout):
         files.mkdir_private(cwd)
         env = {key: os.environ[key] for key in ("SSL_CERT_FILE", "SSL_CERT_DIR") if key in os.environ}
         try:
-            result = process.run([str(exe), "-I", "-S", "-B", str(files.no_links(__file__))],
+            result = process.run([str(exe), "-I", "-S", "-B", "-X", "utf8", str(files.no_links(__file__))],
                                   env=env, cwd=str(cwd), timeout=timeout, input_bytes=frame,
                                   max_stdout=maximum + MAX_HEADER + 1, max_stderr=8192,
                                   expected_sha256=image_sha)

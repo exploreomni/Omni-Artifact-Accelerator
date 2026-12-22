@@ -3,11 +3,14 @@ import copy
 import importlib.util
 import json
 from pathlib import Path
+from runpy import run_path
 import subprocess
 import sys
 import tempfile
 import unittest
 from urllib.parse import urlsplit
+
+write_utf8 = run_path(str(Path(__file__).with_name('text_fixtures.py')))['write_utf8']
 
 fixture_spec=importlib.util.spec_from_file_location('parity_capture_fixture', Path(__file__).with_name('test_looker_capture.py'))
 fixtures=importlib.util.module_from_spec(fixture_spec)
@@ -421,7 +424,7 @@ class Parity(unittest.TestCase):
 
         # Retain the rest of the native-shaped observation; a changed result requires a new file pin.
         target=out/'target.csv'
-        target.write_text('Location,Count\n{0},1\n{0},1\nRidge,17.987654321\n'.format(private_label))
+        write_utf8(target, 'Location,Count\n{0},1\n{0},1\nRidge,17.987654321\n'.format(private_label))
         obs=json.loads((out/'observation.json').read_bytes())
         obs['observations']['target']['file']={'path':target.name,'sha256':self.pin(target)['sha256']}
         item['observation']=self.file('mismatch/observation-v2.json',obs)

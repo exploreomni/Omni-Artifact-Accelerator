@@ -420,7 +420,7 @@ class SigmaCommand:
         spec = importlib.util.spec_from_file_location('_mcp_process', Path(__file__).with_name('windows_process.py'))
         process = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(process)
-        return process.run([self.executable, '-I', '-S', '-B', *args[1:]],
+        return process.run([self.executable, '-I', '-S', '-B', '-X', 'utf8', *args[1:]],
                            cwd=self.root, timeout=timeout, expected_sha256=self.image_pin,
                            env={k: env[k] for k in ('SSL_CERT_FILE', 'SSL_CERT_DIR') if k in env},
                            input_bytes=input, max_stdout=MAX_MESSAGE, max_stderr=65536)

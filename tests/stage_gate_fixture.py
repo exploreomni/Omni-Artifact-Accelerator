@@ -25,8 +25,9 @@ def bootstrap(root, P, *, experience=False, historical_migration=True, app_relea
         project.pop('experience_intent_policy', None)
         P.write_json(root / 'project.json', project, replace=True)
     brief = root / 'inputs/brief.txt'
-    if not brief.exists() or not brief.read_text().strip():
-        brief.write_text('Original synthetic request: compare fictional garden observations; no real user.')
+    if not brief.exists() or not brief.read_text(encoding='utf-8').strip():
+        brief.write_text('Original synthetic request: compare fictional garden observations; no real user.',
+                         encoding='utf-8')
     roles = {'experience': 'app-designer', 'brand': 'branding', 'semantics': 'data-analyst',
              'engineering': 'app-engineer', 'verification': 'qa-analyst',
              'design_systems': 'design-systems', 'storytelling': 'data-storyteller',
@@ -68,7 +69,8 @@ def refresh_request_review(root, P):
     spec = (P.intent_helper().load_selected(root)['spec'] if project.get('design_intent') else
             P.read_json(root / project['design_intent_draft'])[0])
     path = 'evidence/original-request-fixture.txt'
-    (root / path).write_text('Synthetic original request coverage; not an actual independent review.')
+    (root / path).write_text('Synthetic original request coverage; not an actual independent review.',
+                             encoding='utf-8')
     execution['request_review'] = {'reviewer': execution['responsibilities']['verification']['worker'],
         'brief_sha256': P.digest((root / 'inputs/brief.txt').read_bytes()),
         'requirement_ids': [r['id'] for r in spec['requirements']], 'evidence_path': path}
@@ -82,7 +84,8 @@ def quality_spec(spec, root):
         return spec
     path = 'inputs/quality-fixture.json'
     (root / path).write_text(json.dumps({'fixture_only': True,
-        'response': 'Use a focal garden comparison, restrained type and useful selection/detail/return.'}))
+        'response': 'Use a focal garden comparison, restrained type and useful selection/detail/return.'}),
+        encoding='utf-8')
     product['note_paths'] = sorted(set([*product['note_paths'], path]))
     ids, additions = [], []
     for name, direction in [('composition', 'A single focal comparison and subordinate evidence inspector.'),
@@ -110,7 +113,7 @@ def refresh_spec(spec, root):
         return spec
     note = 'inputs/refresh-fixture.json'
     (root / note).write_text(json.dumps({'fixture_only': True,
-        'response': 'Keep the existing query cache with manual refresh and no automatic expiry.'}))
+        'response': 'Keep the existing query cache with manual refresh and no automatic expiry.'}), encoding='utf-8')
     spec['product']['note_paths'] = sorted(set([*spec['product']['note_paths'], note]))
     ident = 'refresh-fixture-policy'
     req = {'id': ident, 'category': 'interaction', 'purpose': 'Synthetic App cache and refresh decision',
@@ -130,16 +133,16 @@ def discovery_spec(root, P):
     """Original synthetic user replies; never a runtime interview shortcut."""
     project = P.load_project(root)[1]
     draft = root / project['design_intent_draft']
-    spec = json.loads(draft.read_text())
+    spec = json.loads(draft.read_text(encoding='utf-8'))
     if spec.get('product', {}).get('visual_experience'):
         spec = refresh_spec(quality_spec(spec, root), root)
-        draft.write_text(json.dumps(spec))
+        draft.write_text(json.dumps(spec), encoding='utf-8')
         bootstrap(root, P)
         refresh_request_review(root, P)
         return spec
     note = 'inputs/visual-fixture.json'
     (root / note).write_text(json.dumps({'fixture_only': True, 'role': 'user',
-        'response': 'Compare the observations using refined 2D charts.'}))
+        'response': 'Compare the observations using refined 2D charts.'}), encoding='utf-8')
     product = spec.setdefault('product', {'schema_version': 1, 'scope': 'new_experience',
         'discovery': 'sufficient', 'note_paths': []})
     product['note_paths'] = sorted(set([*product['note_paths'], note]))
@@ -157,7 +160,7 @@ def discovery_spec(root, P):
         'family_requirement_ids': ['visual-fixture-family'],
         'follow_up': {'disposition': 'answered', 'requirement_ids': ['visual-fixture-treatment']}}
     spec = refresh_spec(quality_spec(spec, root), root)
-    draft.write_text(json.dumps(spec))
+    draft.write_text(json.dumps(spec), encoding='utf-8')
     bootstrap(root, P)
     refresh_request_review(root, P)
     return spec
@@ -173,7 +176,7 @@ def discovery_request(root, P, brief):
         spec = discovery_spec(root, P)
     index = len(list((root / 'contracts').glob('visual-snapshot-*.json')))
     snapshot = 'contracts/visual-snapshot-' + str(index) + '.json'
-    (root / snapshot).write_text(json.dumps(spec))
+    (root / snapshot).write_text(json.dumps(spec), encoding='utf-8')
     return {'stage': 'brief', 'discovery_version': 1,
             'evidence': {'brief': brief, 'intent': snapshot}}
 
@@ -188,7 +191,7 @@ def concept_options(root, P, ids, theses=None):
         (root / visual).write_text('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200">'
             '<rect id="focal-chart" x="20" y="20" width="' + str(40 + index * 30) +
             '" height="80" fill="#426c73"/><text x="20" y="145">Garden ' + str(index + 1) +
-            ' · 2025 · Unavailable</text></svg>')
+            ' · 2025 · Unavailable</text></svg>', encoding='utf-8')
         path = 'evidence/concept-' + ident + '.json'
         (root / path).write_text(json.dumps({'schema_version': 1, 'kind': 'analyst_concept_manifest',
             'option_id': ident, 'surface': spec['surfaces'][0],
@@ -206,23 +209,24 @@ def concept_options(root, P, ids, theses=None):
             'responsive': 'Stage the index and inspector while preserving selected identity.',
             'constraints': {'feasibility': 'Original first-party static SVG is feasible',
                 'assets': 'No imagery selected', 'dependencies': 'No external runtime dependency selected',
-                'observation_limits': 'Static source only; render and native unobserved'}}))
+                'observation_limits': 'Static source only; render and native unobserved'}}), encoding='utf-8')
         if len(spec['surfaces']) > 1:
-            original = json.loads((root / path).read_text())
+            original = json.loads((root / path).read_text(encoding='utf-8'))
+            svg = (root / visual).read_text(encoding='utf-8')
             children = []
             for surface in spec['surfaces']:
                 child = copy.deepcopy(original)
                 child['surface'] = surface
                 child_visual = visual.replace('.svg', '-' + surface + '.svg')
-                (root / child_visual).write_text((root / visual).read_text().replace('Garden ', surface + ' Garden '))
+                (root / child_visual).write_text(svg.replace('Garden ', surface + ' Garden '), encoding='utf-8')
                 child['representative']['path'] = child_visual
                 child_path = path.replace('.json', '-' + surface + '.json')
-                (root / child_path).write_text(json.dumps(child))
+                (root / child_path).write_text(json.dumps(child), encoding='utf-8')
                 children.append(child_path)
             (root / path).write_text(json.dumps({'schema_version': 1, 'kind': 'analyst_concept_set',
                 'option_id': ident, 'analytical_scope': original['analytical_scope'],
                 'structure': original['structure'], 'primary_interaction': original['primary_interaction'],
-                'surface_manifests': children}))
+                'surface_manifests': children}), encoding='utf-8')
         options.append({'id': ident, 'thesis': theses[index] if theses else 'Distinct synthetic garden structure ' + str(index),
                         'evidence': path})
     return options
@@ -269,12 +273,12 @@ def selected_handoff(root, P, option, version=None, transform=None):
             row['destination_ids'] = [d['id'] for d in design['destinations']]
     if transform is not None:
         transform(spec, design)
-    (root / design_path).write_text(json.dumps(design))
+    (root / design_path).write_text(json.dumps(design), encoding='utf-8')
     for selected in spec['selections']:
         selected['design_path'] = design_path
         selected['brand_path'] = None
     spec_path = 'contracts/quality-selected-spec-' + version + '.json'
-    (root / spec_path).write_text(json.dumps(spec))
+    (root / spec_path).write_text(json.dumps(spec), encoding='utf-8')
     P.intent_helper().select(root, root / spec_path, 'contracts/quality-selected-intent-' + version + '.json')
     refresh_request_review(root, P)
     return design_path
@@ -302,7 +306,7 @@ class Lifecycle:
 
     def evidence(self, name, content=None):
         path = 'evidence/gate-fixture-' + name + '.txt'
-        (self.root / path).write_text(content or 'Original synthetic evidence for ' + name)
+        (self.root / path).write_text(content or 'Original synthetic evidence for ' + name, encoding='utf-8')
         return path
 
     def stage(self, stage):
