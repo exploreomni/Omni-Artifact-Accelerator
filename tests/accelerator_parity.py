@@ -30,6 +30,24 @@ GOVERNANCE = (
     ('oaa', 'test_looker_row_limits', 14),
     ('dma', 'test_looker_promotion', 12),
 )
+# First-party, synthetic checks only. Never install readers as part of parity.
+DEPENDENCIES = (
+    ('oaa', 'test_dependency_review', 12),
+    ('dma', 'test_dependency_review', 12),
+    ('dma', 'test_document_readers', 11),
+    ('dma', 'test_dependency_profiles', 9),
+)
+NATIVE_FILE_TESTS = frozenset({
+    'test_dacl_paths_and_no_clobber_directory_publish',
+    'test_shared_and_exclusive_admission_across_processes',
+    'test_private_pair_and_journal_commit_preserve_old_state_on_failure',
+    'test_validation_snapshot_rereads_and_rejects_hardlinks',
+    'test_native_ntfs_rejects_shared_outputs_aliases_and_overwrites',
+    'test_directory_reparse_points_are_rejected_on_read_and_write',
+    'test_native_separate_process_init_then_resume',
+    'test_native_short_parent_init_status_and_record_share_one_journal',
+    'test_project_cli_rejects_junction_before_resolving_its_destination',
+})
 LOCAL = (
     ('oaa', 'connection_journey', 4),
     ('oaa', 'test_sigma_chat_review', 20),
@@ -53,16 +71,16 @@ LOCAL = (
     ('oaa', 'test_sigma_destination', 10),
     ('oaa', 'test_sigma_pilot', 10),
     ('dma', 'test_migration_routing', 11),
-    ('oaa', 'test_accelerator_start', 16),
-    ('dma', 'test_accelerator_start', 16),
+    ('oaa', 'test_accelerator_start', 19),
+    ('dma', 'test_accelerator_start', 19),
     ('oaa', 'test_accelerator_workspace', 6),
     ('dma', 'test_accelerator_workspace', 6),
     ('oaa', 'test_accelerator_tour', 12),
     ('dma', 'test_accelerator_tour', 12),
-    ('oaa', 'test_accelerator_setup', 11),
-    ('dma', 'test_accelerator_setup', 11),
-    ('oaa', 'test_accelerator_interview', 20),
-    ('dma', 'test_accelerator_interview', 20),
+    ('oaa', 'test_accelerator_setup', 14),
+    ('dma', 'test_accelerator_setup', 14),
+    ('oaa', 'test_accelerator_interview', 23),
+    ('dma', 'test_accelerator_interview', 23),
     ('oaa', 'test_interview_draft', 15),
     ('oaa', 'test_interview_recovery', 9),
     ('dma', 'test_interview_draft', 15),
@@ -75,7 +93,7 @@ LOCAL = (
     ('dma', 'test_api_setup', 20),
     ('dma', 'test_guided_joint_assessment', 6),
     ('oaa', 'priority_workbook_journey', 1),
-    ('oaa', 'test_parity_runner', 7),
+    ('oaa', 'test_parity_runner', 10),
     ('oaa', 'test_desktop_matrix', 7),
     ('oaa', 'test_windows_translation', 8),
     ('oaa', 'test_windows_offline_preparation', 2),
@@ -122,14 +140,15 @@ def summary(name, code, log, expected, native):
     if name == 'priority_workbook_journey':
         passed = code == 0 and log.strip() == 'Priority workbook journey passed'
         return dict(status='PASS' if passed else 'FAIL', tests=int(passed), skipped=0)
-    totals = re.search(r'(?m)^Ran (\d+) tests? in ', log)
-    count = int(totals[1]) if totals else 0
-    match = re.search(r'skipped=(\d+)', log)
-    skips = int(match[1]) if match else 0
+    totals = re.findall(r'(?m)^Ran (\d+) tests? in ', log)
+    count = int(totals[0]) if len(totals) == 1 else 0
+    endings = re.findall(r'(?m)^(?:OK|FAILED)\b[^\r\n]*', log)
+    ok = re.fullmatch(r'OK(?: \(skipped=(\d+)\))?', endings[0]) if len(endings) == 1 else None
+    skips = int(ok[1]) if ok and ok[1] else 0
     row = dict(tests=count, skipped=skips)
     if skips:
         row['skips'] = re.findall(r'(?m)^(test_\w+).*? \.\.\. skipped', log)
-    if code or not re.search(r'(?m)^OK(?:\s|\(|$)', log):
+    if code or not ok:
         row['status'] = 'FAIL'
         row['failures'] = re.findall(r'(?m)^(?:ERROR|FAIL): (test_\w+)', log)
     elif not count or (expected is not None and count != expected) or skips:
@@ -140,9 +159,9 @@ def summary(name, code, log, expected, native):
         checks = dict(re.findall(r'(?m)^(test_\w+) \([^)\n]*NativeWindowsFiles[^)\n]*\) \.\.\. (ok|skipped|FAIL|ERROR)', log))
         row['ntfs'] = checks
         if row['status'] != 'FAIL':
-            if len(checks) != 9 or native and set(checks.values()) != {'ok'}:
+            if set(checks) != NATIVE_FILE_TESTS or native and set(checks.values()) != {'ok'}:
                 row['status'] = 'INCOMPLETE'
-            elif not native and count == 10 and skips == 9 and set(checks.values()) == {'skipped'}:
+            elif not native and count == expected == 10 and skips == 9 and set(checks.values()) == {'skipped'}:
                 row['status'] = 'EXPECTED_NATIVE_SKIPS'
     return row
 
@@ -238,7 +257,7 @@ def run(args, report, work):
 
 
 def cases(native):
-    return GOVERNANCE + LOCAL + (NATIVE if native else (('dma', 'test_windows_delivery', 9),))
+    return GOVERNANCE + DEPENDENCIES + LOCAL + (NATIVE if native else (('dma', 'test_windows_delivery', 9),))
 
 
 def compare(mac, windows):
@@ -257,18 +276,28 @@ def compare(mac, windows):
             if (source_info['clean'] is not True or not re.fullmatch('[a-f0-9]{40}|[a-f0-9]{64}', source_info['revision'])
                     or not re.fullmatch('[a-f0-9]{64}', result['skill_digests'][key])):
                 raise ValueError('unidentified or modified checkout')
+        version = result.get('python')
+        if (not isinstance(version, str) or not re.fullmatch(r'3\.(?:9|[1-9][0-9])\.\d+', version)
+                or version != mac.get('python')):
+            raise ValueError('missing or different Python releases')
         suites = result['suites']
         if set(suites) != {repo + '/' + name for repo, name, _ in cases(native)}:
             raise ValueError('suite coverage differs')
         for repo, name, count in cases(native):
             outcome = suites[repo + '/' + name]
             skip = not native and name == 'test_windows_files'
-            if (outcome['status'] != ('EXPECTED_NATIVE_SKIPS' if skip else 'PASS')
+            if (type(outcome['tests']) is not int or type(outcome['skipped']) is not int
+                    or outcome.get('failures') or outcome['status'] != ('EXPECTED_NATIVE_SKIPS' if skip else 'PASS')
                     or outcome['tests'] != count or outcome['skipped'] != (9 if skip else 0)):
                 raise ValueError('unexpected skips or case count')
-            if name == 'test_windows_files' and (len(outcome['ntfs']) != 9 or
+            if name == 'test_windows_files' and (set(outcome['ntfs']) != NATIVE_FILE_TESTS or
                     set(outcome['ntfs'].values()) != ({'skipped'} if skip else {'ok'})):
                 raise ValueError('missing native cases')
+        skipped = sum(row['skipped'] for row in suites.values())
+        passed = sum(row['tests'] for row in suites.values()) - skipped
+        if (type(result.get('passed')) is not int or type(result.get('skipped')) is not int
+                or (result['passed'], result['skipped']) != (passed, skipped)):
+            raise ValueError('inconsistent receipt totals')
     if (mac['sources'] != windows['sources'] or mac['skill_digests'] != windows['skill_digests']
             or mac['suites']['oaa/test_windows_files']['ntfs'].keys()
             != windows['suites']['oaa/test_windows_files']['ntfs'].keys()):
@@ -280,7 +309,12 @@ def receipt(path):
         data = stream.read(1024 * 1024 + 1)
     if len(data) > 1024 * 1024:
         raise ValueError('receipt too large')
-    return json.loads(data)
+    def distinct(items):
+        values = dict(items)
+        if len(items) != len(values):
+            raise ValueError('ambiguous receipt')
+        return values
+    return json.loads(data, object_pairs_hook=distinct)
 
 
 def main():
@@ -328,6 +362,11 @@ def main():
     if not parent.is_dir():
         parser.error('Choose an existing local folder for temporary files.')
     parent = parent.resolve()
+    # Connection tests create a synthetic home here. Fail before running
+    # any suite when the private profile guard would reject its location.
+    for folder in (parent, *parent.parents):
+        if any((folder / marker).exists() for marker in ('.git', 'contracts/project.json', 'engagement.json')):
+            parser.error('Select a work folder outside Git and project folders for private fixtures.')
     for checkout in (OAA, args.dma_checkout.resolve()):
         if checkout == parent or checkout in parent.parents:
             parser.error('Select a work folder outside both checkouts.')
