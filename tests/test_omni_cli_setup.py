@@ -10,7 +10,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, Mock
 import zipfile
 
 
@@ -115,10 +115,21 @@ class SetupTests(unittest.TestCase):
                 state = setup.local_setup("cli")
                 if archive:
                     plan = setup.release_plan(state, self.release(state))
+                    self.assertTrue(plan["dependency_review_required"])
                     self.assertEqual(plan["archive"], "omni_1.2.3_" + archive)
                     self.assertEqual(plan["status"], "awaiting_host_permission")
                 else:
                     self.assertEqual(state["status"], "unsupported_platform")
+
+    def test_unvetted_executable_never_reaches_authorization_or_launch(self):
+        host = Mock()
+        host.dependency_review.side_effect = ValueError('private details')
+        with patch.object(setup, 'windows_version_preview', return_value={'observed_binary_sha256': 'f' * 64}), \
+                patch.object(setup, '_windows_files') as worker:
+            with self.assertRaisesRegex(ValueError, '^Current dependency review required for the pinned Windows CLI$'):
+                setup.check_windows_version({}, None, host)
+            host.authorize_version_check.assert_not_called()
+            worker.assert_not_called()
 
     def test_release_identity_and_archive_digest_required(self):
         state = setup.local_setup("cli")

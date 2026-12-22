@@ -2,6 +2,7 @@
 from copy import deepcopy
 from datetime import date, timedelta
 from hashlib import sha256
+import importlib.util
 from pathlib import Path
 import re
 
@@ -125,11 +126,19 @@ def qualify(project, operator, api, custom):
             and _sha(row['closure_sha256']) for row in manifest.values()), 'unpinned_closure')
         profile = api.digest(manifest)
         result['profile_sha256'] = profile
+        spec = importlib.util.spec_from_file_location('_chart_dependency_policy', HERE / 'dependency_review.py')
+        policy = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(policy)
         for job in probes(api,custom,profile):
             _require(custom.diagnostic_input(job['fixture']) is not None
                      and not custom.external_resource(job['spec']), 'synthetic_probe_required')
             binding = dict(operation='looker_synthetic_chart_probe',probe_sha256=api.digest(job),
                            runtime_profile_sha256=profile,timezone=ZONE,network='disabled',credentials='none')
+            try:
+                binding['dependency_review'] = policy.reviewed_runtime(
+                    manifest, operator, purpose='offline_chart_qualification')
+            except Exception:
+                return dict(result, reason='dependency_review_required')
             # This gate belongs outside this checkout. It owns the executable, package closure and sandbox.
             with operator.reserve_isolated(deepcopy(binding)) as worker:
                 reply = worker.run(deepcopy(job))

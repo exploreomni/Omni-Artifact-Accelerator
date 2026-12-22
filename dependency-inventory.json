@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "manifests": {
+    ".github/workflows/validation.yml": "2aab33d6b74e887317fa56a3ba502a13acab9aaed79e6508399085cb9e6a77b2",
+    "package.json": "c0acdc7d3c18fe24faa7aa4c16d72b79334fb2df7b3ad1a3c48170c4bcf5b1c8",
+    "requirements.txt": "83de8609e5b5e745dd35e47f89054f0401bc44d9f035416a1750ead9dda6cf62",
+    "skills/omni-artifact-accelerator/scripts/requirements-migration-parsers.txt": "438c0b0d73ad1699677409b64c74c343618bdbb5ca7ae861406ccc449914fdf2"
+  },
+  "imports": {
+    "skills/omni-artifact-accelerator/scripts/visual_mcp.py": ["visual_workflow"],
+    "skills/omni-artifact-accelerator/scripts/visual_workflow.py": ["analyst_project"],
+    "skills/omni-artifact-translator/scripts/hex_capture.py": ["yaml"],
+    "skills/omni-artifact-translator/scripts/looker_visual.py": ["yaml"],
+    "skills/omni-backend-handoff/scripts/cowork.py": ["analyst_project", "migration"],
+    "skills/omni-backend-handoff/scripts/dma_frontend.py": ["delivery_portal", "guided_workflow"],
+    "skills/omni-backend-handoff/scripts/migration.py": ["cowork", "standalone"],
+    "skills/omni-backend-handoff/scripts/standalone.py": ["cowork"]
+  }
+}

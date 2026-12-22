@@ -152,6 +152,7 @@ def check(root, request, *, provider=None, _resume=False):
                   'release_status': release, 'verification_pins': verification,
                   'host_boundary': boundary, 'findings': findings,
                   # Even verified write-denial probes cannot authorize a diagnostic runner.
+                  'dependency_rule': P.DEPENDENCY_RULE,
                   'diagnostics': {'rule': P.DEBUG_RULE, 'execution_authorized': False,
                                   'browser_script_injection_allowed': False},
                   'current_release_test': not _resume and not findings and expectation.get('kind') == 'latest_main'

@@ -7,6 +7,8 @@ description: Preserve Strategy and MicroStrategy dashboard/dossier, report, docu
 
 Never run diagnostics on third-party pages or load scripts from a CDN to debug. Use synthetic data only in an approved, isolated offline runner with outbound traffic blocked. Require explicit approval for exact version and integrity pins before loading dependencies. If unavailable, stop that test and report it unverified. Preserve authorized native Omni App resources and governed QA. [Debugging rules](../omni-artifact-accelerator/references/dependency-policy.md#diagnostic-execution)
 
+For all migrations, refactors and new builds, vet direct, transitive and bundled dependencies before adding, changing or loading them. Check reuse, provenance, license, advisories and exact version and SHA-256 pins. Require scoped human approval. Hold the affected step if evidence is missing. [Dependency vetting](../omni-artifact-accelerator/references/dependency-vetting.md)
+
 Work inside the current [accelerator engagement](../omni-artifact-accelerator/SKILL.md).
 Own source interpretation, coverage and migration obligations. Reuse the analyst,
 BI engineer, designers, product owner and independent QA; do not create another

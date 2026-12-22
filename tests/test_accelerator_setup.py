@@ -44,6 +44,13 @@ class SetupTests(unittest.TestCase):
         self.other = self.parent / 'other' / 'skills'
         self.ref = self.parent / 'reference' / 'skills'
 
+    def test_mismatched_dependency_guard_blocks_pair_without_loading_either_copy(self):
+        bundle(self.root, S.OAA)
+        bundle(self.other, S.DMA)
+        self.assertEqual(S.inspect_setup(self.root, companion_root=self.other)['pair'], 'compatible_entry')
+        put(self.other / S.DMA / 'scripts/dependency_review.py', 'raise RuntimeError("changed")')
+        self.assertEqual(S.inspect_setup(self.root, companion_root=self.other)['pair'], 'entry_mismatch')
+
     def test_released_skills_match_checkout(self):
         manifest = json.loads((ROOT / 'package.json').read_text(encoding='utf-8'))
         self.assertEqual(set(manifest['skills']), set(S.OAA_SKILLS))

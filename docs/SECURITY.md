@@ -77,3 +77,7 @@ dynamic loader or activate a browser to turn source checks into a native pass.
 The release owner reviews the final diff, exact source validation receipt, independent finding retests, dependency approvals and remaining gaps. A source-only release can include the explicitly disabled harness without claiming operational 3D support. Enabling execution requires the separate host milestone. Do not silently turn unavailable tests into passes or repeat an unknown native write.
 
 For a regression, stop affected operations, preserve private evidence and restore only the reviewed affected source after checking local modifications. Reconcile any target intent before resuming. Keep approval/activation denials in place during rollback. Source review, tests and hashes do not grant permission to push, publish, install or mutate a live tenant.
+
+## Dependency review across workflows
+
+Apply [dependency vetting](../skills/omni-artifact-accelerator/references/dependency-vetting.md) before introducing or using any third-party dependency. Keep all existing approvals and isolation controls in force.

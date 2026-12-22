@@ -16,6 +16,7 @@ import uuid
 MAX_BYTES = 10 * 1024 * 1024
 PACKET_BYTES = 256 * 1024
 # Keep this self-contained for hosts that receive only a packet or a single skill.
+DEPENDENCY_RULE = 'For all migrations, refactors and new builds, vet direct, transitive and bundled dependencies before adding, changing or loading them. Check reuse, provenance, license, advisories and exact version and SHA-256 pins. Require scoped human approval. Hold the affected step if evidence is missing.'
 DEBUG_RULE = (
     "Never run diagnostics on third-party pages or load scripts from a CDN to debug. "
     "Use synthetic data only in an approved, isolated offline runner with outbound traffic blocked. "
@@ -557,7 +558,7 @@ def _populate_project(root, intent, name, mode, surface, selected_surfaces, sele
     private_write(root / "START_HERE.md", (
         "# " + name.replace("\n", " ") + "\n\n"
         "Status: discovery. No native validation or publication has occurred.\n\n"
-        f"{DEBUG_RULE}\n\n"
+        f"{DEBUG_RULE}\n\n{DEPENDENCY_RULE}\n\n"
         "- [Engagement and open choices](project.json)\n"
         "- [Interview decisions and remaining questions](decisions.md)\n"
         "- [Metric definitions](contracts/metrics.json)\n"
@@ -1548,7 +1549,7 @@ def packet_data(root, role, inputs, assignment=None):
               "host_must_supply": ["exact output paths", "acceptance conditions", "dependencies",
                                    "unresolved choices", "source disclosure review"],
               "stop_conditions": ["missing binding or authority affects the assigned scope",
-                                  DEBUG_RULE,
+                                  DEBUG_RULE, DEPENDENCY_RULE,
                                   "package installation/import or activation lacks explicit scoped human sign-off",
                                   "Blender implementation or generated script execution is requested",
                                   "a required native route is unavailable"],

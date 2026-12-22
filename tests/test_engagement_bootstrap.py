@@ -71,6 +71,7 @@ class EngagementBootstrapTests(unittest.TestCase):
         folder = self.root / Path(result['record']['path']).parent
         self.assertEqual(P.read_json(folder / 'STARTUP_REQUEST.json')[0]['loaded_guidance'], [])
         self.assertIn(str(self.package / B.ENTRY), (folder / 'START_HERE.md').read_text())
+        self.assertIn(P.DEPENDENCY_RULE, (folder / 'START_HERE.md').read_text(encoding='utf-8'))
         self.assertIn(P.DEBUG_RULE, (folder / 'START_HERE.md').read_text())
         self.assertEqual({path: path.read_bytes() for path in protected}, protected)
         self.assertEqual((folder / 'ENTRY.json').stat().st_mode & 0o777, 0o600)
@@ -129,9 +130,16 @@ class EngagementBootstrapTests(unittest.TestCase):
         self.assertIn('phase_requirements_pending', checked['findings'])
 
     def test_older_intact_entry_requires_refresh_and_still_rejects_tampering(self):
+        self._historical_entry(legacy=True)
+
+    def test_previous_entry_without_dependency_rule_requires_refresh(self):
+        self._historical_entry(legacy=False)
+
+    def _historical_entry(self, legacy):
         original = B.fragment
         def historical(record):
-            return original(record).replace((P.DEBUG_RULE + '\n\n').encode(), b'', 1)
+            old = original(record).replace((P.DEPENDENCY_RULE + '\n\n').encode(), b'', 1)
+            return old.replace((P.DEBUG_RULE + '\n\n').encode(), b'', 1) if legacy else old
         with mock.patch.object(B, 'fragment', historical):
             previous = self.prepare()
         fragment = self.root / previous['instruction_fragment']
