@@ -142,7 +142,19 @@ def check_windows_version(setup, private_parent, host):
     """Separate host-approved check of an existing pinned EXE. Never install or contact a tenant."""
     import secrets
     preview = windows_version_preview(setup)
-    if host.authorize_version_check(dict(preview, argv=list(preview['argv']))) is not True:
+    spec = importlib.util.spec_from_file_location('_version_review', Path(__file__).with_name('dependency_review.py'))
+    policy = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(policy)
+    try:
+        scope = dict(preview, action='verify_omni_cli_version')
+        record = host.dependency_review(json.loads(json.dumps(scope)))
+        binding = policy.check_review(policy.digest(scope), record)
+        approved = host.authorize_version_check(json.loads(json.dumps(dict(scope, review_sha256=binding))))
+        if policy.check_review(policy.digest(scope), record) != binding:
+            raise ValueError
+    except Exception:
+        raise ValueError("Current dependency review required for the pinned Windows CLI") from None
+    if approved is not True:
         raise ValueError("The Windows CLI version check needs separate host approval")
     files = _windows_files()
     work = files.no_links(Path(private_parent)) / ('version-' + secrets.token_hex(12))
@@ -205,7 +217,7 @@ def release_plan(setup, release):
     digest = assets[0].get("digest")
     if not isinstance(digest, str) or not re.fullmatch("sha256:[a-f0-9]{64}", digest):
         raise ValueError("An official SHA-256 release asset digest is required")
-    plan = {"status": "awaiting_host_permission", "tag": tag, "archive": filename,
+    plan = {"status": "awaiting_host_permission", "dependency_review_required": True, "tag": tag, "archive": filename,
             "url": url, "archive_sha256": digest[7:], "member": setup["member"],
             "destination": setup["destination"], "actions": ["acquire", "verify", "install_new", "version_check"]}
     plan["plan_sha256"] = hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest()

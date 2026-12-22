@@ -112,3 +112,7 @@ if hashlib.sha256(destination.read_bytes()).hexdigest() != binary_sha256:
 6. For the accelerator's bounded POSIX transport, supply the canonical executable path as `OAA_OMNI_CLI_PATH` and its **installed binary** SHA-256 as `OAA_OMNI_CLI_SHA256` through the approved host configuration. This native binary runs directly. Use a clean host configuration with `OAA_OMNI_RUNTIME_PATH` and `OAA_OMNI_RUNTIME_SHA256` absent. An existing interpreter configuration needs owner review before switching. The official Windows binary supports direct CLI use. Use the managed path above on Windows.
 
 **Connecting Omni comes next.** Verify the intended instance and identity separately at Stage A. For bounded adapters, use the host's approved secret mechanism or a supported private profile after opt-in. A successful version check establishes local execution only. Leave shell profiles, saved credentials and tenant resources under their own permissions. [Official CLI quick start](https://github.com/exploreomni/cli#quick-start)
+
+## Review before acquisition or execution
+
+Use [dependency vetting](dependency-vetting.md) for the specific platform release, executable and bundled libraries. Discovery and archive inspection supply no install or execution permission. The Windows version check requires a current operator review of the measured preview with action `verify_omni_cli_version`. The host must separately confirm human approval for that exact preview and review digest. Hold if either is unavailable.

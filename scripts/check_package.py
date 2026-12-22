@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check portable skill metadata, repository payload and local Markdown links."""
 import json
+import runpy
 from pathlib import Path
 import re
 from urllib.parse import unquote, urlsplit
@@ -57,6 +58,9 @@ def check(root=ROOT):
     package = json.loads((root / "package.json").read_text(encoding='utf-8'))
     names = package["skills"]
     errors, links = distribution_errors(root, package), 0
+    inventory = runpy.run_path(str(ROOT / 'scripts/check_dependency_changes.py'))['scan'](root)
+    if not inventory['passed']:
+        errors.append('dependency manifests require review (run scripts/check_dependency_changes.py)')
     if len(names) != len(set(names)):
         errors.append("duplicate package skill")
     actual = {p.name for p in (root / "skills").iterdir() if p.is_dir()}

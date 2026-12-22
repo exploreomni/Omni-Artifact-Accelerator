@@ -24,6 +24,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = {
+    "dependency-changes": "tests/test_dependency_changes.py",
+    "dependency-review": "tests/test_dependency_review.py",
     "source-runner": "tests/test_source_runner.py",
     "text-encoding": "tests/test_text_encoding.py",
     "text-recovery": "tests/test_text_recovery.py",

@@ -157,6 +157,16 @@ class ContextTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'packet_not_current'):
             self.build()
 
+    def test_dependency_restriction_cannot_be_stripped_from_packet_or_brief(self):
+        self.request['stop_conditions'].remove(P.DEPENDENCY_RULE)
+        with self.assertRaisesRegex(ValueError, 'missing_shared_stop_condition'):
+            self.build()
+        self.packet['stop_conditions'].remove(P.DEPENDENCY_RULE)
+        P.write_json(self.root / self.packet_path, self.packet, replace=True)
+        self.request['packet']['sha256'] = C.digest((self.root / self.packet_path).read_bytes())
+        with self.assertRaisesRegex(ValueError, 'packet_not_current'):
+            self.build()
+
     def test_stale_originals_and_task_or_receipt_tampering_fail(self):
         report = self.build()
         task = self.root / report['task_path']

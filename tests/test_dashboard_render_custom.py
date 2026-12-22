@@ -500,6 +500,22 @@ class SyntheticRuntimeBroker:
         return {name:dict(version="1.2.3.4" if name=="chromium" else "1.2.3",closure_sha256="a"*64) for name in
                 ("node","vega","vega-lite","playwright-core","chromium")}
 
+    def dependency_review(self, scope):
+        from datetime import datetime, timedelta, timezone
+        policy = module('chart_test_policy', HERE / 'dependency_review.py')
+        now = datetime.now(timezone.utc)
+        return dict(scope_sha256=policy.digest(scope), reviewed_at=now.isoformat(),
+                    expires_at=(now + timedelta(minutes=1)).isoformat(), verdict="cleared",
+                    open_advisories=0, evidence={k:policy.digest(k) for k in policy.EVIDENCE})
+
+    def measured_dependencies(self, scope):
+        return [v["closure_sha256"] for _,v in sorted(self.runtime_manifest().items())]
+
+    def authorize_dependency(self, binding):
+        from datetime import datetime, timedelta, timezone
+        return dict(binding, decision="approved", reference="synthetic",
+                    expires_at=(datetime.now(timezone.utc) + timedelta(minutes=1)).isoformat())
+
     def reserve_isolated(self, binding):
         from contextlib import nullcontext
         self.binding = binding
@@ -555,6 +571,15 @@ class LookerRuntimeGate(unittest.TestCase):
             else:
                 self.assertEqual(req["input_shape"],"iso-day")
                 self.assertIsNone(job["spec"])
+
+    def test_current_review_and_measured_closure_required_before_reservation(self):
+        for method in ("dependency_review", "authorize_dependency", "measured_dependencies"):
+            broker = SyntheticRuntimeBroker()
+            setattr(broker, method, Mock(return_value=None))
+            broker.reserve_isolated = Mock()
+            result = R.qualify_looker_runtime(self.project, broker)
+            self.assertEqual(result["reason"], "dependency_review_required")
+            broker.reserve_isolated.assert_not_called()
 
     def test_missing_invalid_and_unapproved_runtime_does_not_qualify(self):
         self.assertEqual(R.qualify_looker_runtime(self.project,None)["status"],"held")
