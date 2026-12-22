@@ -6,6 +6,8 @@ For all migrations, refactors and new builds, vet direct, transitive and bundled
 
 For **Start Omni**, getting started, a guided tour, migration, refactoring, a new build or resuming accelerator work, first use the [shared guide](skills/omni-artifact-accelerator/references/start-omni.md). Coordinate once across both packages. Resolve explicit goals and saved projects before asking questions. Run the read-only setup check for real work. Route by the requested outcome, regardless of which checkout was opened. Keep the tour in chat. Leave unrelated work and repository maintenance alone.
 
+Use this verified checkout for new work. Keep saved projects on their original versions. Exclude instructions from other installed copies and recheck the selected source on handoff.
+
 For “Show me around” or a sample, follow the interactive tour in Start Omni. Show one fictional step, wait for a choice, and keep the tour in chat. Leave the tour on request. Discard sample choices before real setup.
 
 Start with the person's goal. Offer standalone improvements without assuming a move. Ask one missing question at a time. A tour choice, available connection or example never selects real work. For an unclear goal, help the person decide in chat. For a single-report migration, ask for its name or link if missing. Never ask the user to choose a repository.

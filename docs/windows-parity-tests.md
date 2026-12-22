@@ -13,7 +13,7 @@ The test runs on an operator-controlled Windows 11 x64 client or client VM. A ma
    .\tests\Test-AcceleratorParity.ps1
    ```
 
-   The default report folder is local application data. For a short existing local folder or a renamed peer, use `-WorkRoot 'C:\Omni QA'` or `-DmaCheckout 'C:\work\dma'`. To select an existing approved Python executable use `-Python 'C:\approved\python.exe'`. Keep the report and temporary directory outside both repositories. Follow managed script policy. Never change permissions or execution policy for this check.
+   The default report folder is local application data. For a short existing local folder or a renamed peer, use `-WorkRoot 'C:\Omni QA'` or `-DmaCheckout 'C:\work\dma'`. To select an existing approved Python executable use `-Python 'C:\approved\python.exe'`. Keep the report and temporary directory outside both repositories and any other Git or project folder. Follow managed script policy. Never change permissions or execution policy for this check.
 3. Keep the timestamped `Omni-local-*.json` report from each run. Exit 0 requires a complete run. An explicit `-Rehearsal` permits edits and produces only a rehearsal. Exit 2 indicates incomplete coverage or invalid invocation. Exit 1 indicates failure or a blocked run. The report identifies failed cases without copying raw test logs, credentials or query results. A failed prerequisite may stop before the file can be created.
 
 For the comparator, use a clean Mac baseline with the same Git revisions, the same interpreter release for sign-off. Run these from the OAA checkout with the approved interpreter. The comparison consumes two local report files.
@@ -85,7 +85,7 @@ the proposal. Never attach the form, sign-in data or a raw response to a report.
 Run these commands from OAA using the approved interpreter. Use the **native**
 offline report for each platform. The Mac report records a clean rehearsal as
 the baseline. Windows requires a native pass. Neither supplies desktop evidence.
-Retain UTF-8 output without a BOM outside both repositories.
+Retain UTF-8 output without a BOM outside both repositories and any other Git or project folder.
 
 ```sh
 python -I -S -B tests/desktop_matrix.py --worksheet OFFLINE_REPORT
@@ -121,7 +121,7 @@ python -I -S -B tests/desktop_matrix.py --compare MAC_REPORT WIN_REPORT MAC_SHEE
 | Case | Expected observation |
 | --- | --- |
 | Entry and recovery | Both entry points agree. A tour uses no tenant. A mixed pair stops joint work. Single-package new builds remain independent. Install preview preserves local customizations. |
-| Migration interview | Each checkout runs 15 interview cases and six chat setup cases. Verify the source, destination and account choices agree. A scope change prompts a fresh confirmation. A missing operation offers an optional API route and leaves working connections intact. |
+| Migration interview | Each checkout verifies report selection, revision changes, one-time prompts and chat setup. Check the counts in `tests/accelerator_parity.py`. Verify the source, destination and account choices agree. A scope change prompts a fresh confirmation. A missing operation offers an optional API route and leaves working connections intact. |
 | One Sigma report | Each side runs nine environment checks and 12 Sigma interview checks. Verify cloud recovery, private credential choices, a paused SQL read and the original request time on resume. Check ten destination cases, ten pilot review cases and the paired CLI handoff for a multi-tab dashboard with one unresolved join. Confirm a skipped tab, wrong filter target, incorrect total or stale evidence holds the review. Batch planning must start no work. |
 | Local API profiles | Each checkout runs 20 profile cases with synthetic values and a simulated editor. An invisible editor offers recovery in chat. Check the paired journey and routing tests too. Cancellation, existing values and competing saves preserve the file. Check secure replacement, origin matching, redacted errors and refusal of remote prompts. Four paired journeys cover profile reuse, the editor and chat handoff, consent for one additional read and a scoped model return. |
 | Sigma proposal review | The paired checks exercise a synthetic host. The desktop handoff needs separate observed evidence. Changed proposals, stale receipts and missing converter support must stay pending. Reject agent-supplied decisions. |
@@ -129,7 +129,8 @@ python -I -S -B tests/desktop_matrix.py --compare MAC_REPORT WIN_REPORT MAC_SHEE
 | Workbook | Of ten synthetic assets, two confirmed Migrate rows enter in priority order. Duplicate source IDs remain distinct by type. Both handoff directions preserve the decision. An edited workbook requires review. Excel desktop itself is outside this test. |
 | Lightdash read-only pilot | Exercise 11 capture, 22 model, 15 translation and 15 drift checks. Run 12 shared review tests in each accelerator, 8 inventory journeys, 15 paired review journeys, 6 result checks and 16 read-only validation journeys. Use synthetic exports to test scope, tracker decisions, filter replay and isolation, contradictory role and SQL evidence, analyst edits and recovery from either start. |
 | Lightdash desktop validation | Run 20 paired journeys and 10 coverage tests. Check signed-in reader contracts, one temporary control change across placements, restoration after interruption, expiring permissions and recovery of private evidence. All observations are synthetic. A simulated platform or host earns no native coverage. |
-| Read-only Looker pilot | The 88 checks cover impact-scoped regression, OAA audit, DMA review, OAA recap, workbook warnings, external field provenance, missing captures, changed audience and file protections. All 88 must run on Windows. |
+| Read-only Looker pilot | The 88 checks cover OAA audit, DMA review, OAA recap, workbook warnings, external field provenance, missing captures, changed audience and file protections. All 88 must run on Windows. Verify impact-scoped regression separately with DMA’s IR smoke group. |
+| Optional readers | The paired run includes dependency review in both packages plus DMA reader and CI profile tests. These use synthetic hosts. They never install packages or qualify a real decoder. |
 | Saved BI inputs | Each supported translator format runs on synthetic retained inputs. Check projection identity, attachment bounds, explicit parser gaps and blocked live capture. |
 | Local preparation | A new and migrated App match the pinned request. Report preparation remains Beta. Dashboard verification rejects changed queries, absent receipts and stale baselines without starting a CLI. |
 | Delivery | Verify the archive and extracted files. Retry a failed transfer from the local package without re-reading the source. A competing destination must survive unchanged. |
