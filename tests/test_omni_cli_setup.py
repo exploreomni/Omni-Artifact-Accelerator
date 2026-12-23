@@ -51,24 +51,33 @@ class SetupTests(unittest.TestCase):
             self.assertEqual(self.cli("--route", route)["status"], "cli_not_needed")
         self.which.assert_not_called()
 
-    def test_discovered_mcp_works_with_or_without_local_cli(self):
+    def test_auto_offers_both_methods_even_with_matching_mcp(self):
         for existing in (None, "/example/bin/omni"):
             self.which.return_value = existing
-            self.assertEqual(self.cli("--omni-mcp-tool", "listTopics"),
-                             {"status": "use_mcp", "route": "mcp", "tool": "listTopics"})
-        self.which.assert_not_called()
+            result = self.cli("--omni-mcp-tool", "listTopics")
+            self.assertEqual(result["status"], "choose_connection")
+            self.assertEqual(result["route"], "auto")
+            self.assertEqual(result["mcp_status"], "observed")
+            self.assertEqual(result["tool"], "listTopics")
+            self.assertIn("Use Omni MCP", result["choices"])
+            self.assertIn("existing Omni CLI" if existing else "Omni CLI installation", result["choices"][1])
+            self.assertNotIn("path", result)
+            self.assertFalse(result["authorizes_install"] or result["authorizes_read"] or result["authorizes_write"])
 
-    def test_auto_finds_cli_when_mcp_does_not_cover_operation(self):
+    def test_detected_cli_still_requires_a_choice(self):
         self.which.return_value = "/example/bin/omni"
         result = self.cli("--no-matching-omni-mcp-tool")
-        self.assertEqual(result["route"], "cli")
-        self.assertEqual(result["status"], "inspect_existing_cli")
-        self.assertEqual(result["path"], self.which.return_value)
+        self.assertEqual(result["route"], "auto")
+        self.assertEqual(result["cli_status"], "inspect_existing_cli")
+        self.assertIn("Connect Omni MCP", result["choices"])
+        self.assertIn("Plan without connecting", result["choices"])
 
     def test_missing_routes_and_unknown_inventory_are_distinct(self):
-        self.assertEqual(self.cli()["status"], "inspect_host_mcp")
-        self.assertEqual(self.cli("--no-matching-omni-mcp-tool"),
-                         {"status": "choose_connection", "route": "auto", "cli_status": "prepare_install_offer"})
+        self.assertEqual(self.cli()["mcp_status"], "unknown")
+        result = self.cli("--no-matching-omni-mcp-tool")
+        self.assertEqual(result["status"], "choose_connection")
+        self.assertEqual(result["mcp_status"], "unavailable")
+        self.assertEqual(result["cli_status"], "prepare_install_offer")
         with patch.dict(os.environ, {"OAA_OMNI_CLI_SHA256": "previous-setting"}):
             self.assertEqual(self.cli("--no-matching-omni-mcp-tool")["cli_status"], "inspect_incomplete_pin")
 
@@ -206,7 +215,7 @@ class SetupTests(unittest.TestCase):
         with patch.object(setup.platform, "system", return_value="Windows"):
             self.which.return_value = r"C:\Tools\omni.exe"
             found = self.cli("--no-matching-omni-mcp-tool")
-            self.assertEqual(found["status"], "inspect_existing_cli")
+            self.assertEqual(found["cli_status"], "inspect_existing_cli")
             self.assertEqual(found["version_check"], "host_preview_only")
             self.assertEqual(found["bounded_adapter"], "unavailable_native_windows")
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
@@ -237,6 +246,22 @@ class SetupTests(unittest.TestCase):
             setup.check_windows_image(x64_header, "0" * 64)
         setup.check_windows_image(x64_header, hashlib.sha256(x64_header).hexdigest())
 
+    @contextlib.contextmanager
+    def version_environment(self, pin, candidate=None):
+        # A version probe must neither request credentials nor expose unrelated settings.
+        marker = f"fixture-only-{self.home.name}"
+        env = {"OAA_OMNI_CLI_SHA256": pin, "UNRELATED_SETTING": marker}
+        if candidate is not None:
+            env["OAA_OMNI_CLI_PATH"] = str(candidate)
+        read_setting = type(os.environ).__getitem__
+
+        def public_setting(environment, key):
+            self.assertNotEqual(key, "OMNI_API_TOKEN")
+            return read_setting(environment, key)
+
+        with patch.dict(os.environ, env), patch.object(type(os.environ), "__getitem__", public_setting):
+            yield marker
+
     def test_windows_preview_requires_execution_host_to_observe_the_pin(self):
         if sys.platform != "win32":
             state = {"os": "windows", "arch": "amd64", "status": "inspect_configured_cli",
@@ -251,15 +276,14 @@ class SetupTests(unittest.TestCase):
         image = b"MZ" + bytes(58) + (64).to_bytes(4, "little") + b"PE\0\0\x64\x86"
         candidate.write_bytes(image)
         pin = hashlib.sha256(image).hexdigest()
-        env = {"OAA_OMNI_CLI_PATH": str(candidate), "OAA_OMNI_CLI_SHA256": pin,
-               "OMNI_API_TOKEN": "test-ambient-token"}
-        with patch.dict(os.environ, env), patch.object(setup.platform, "system", return_value="Windows"):
+        with self.version_environment(pin, candidate) as private_marker, patch.object(
+                setup.platform, "system", return_value="Windows"):
             result = self.cli("--route", "cli", "--preview-windows-version")
         self.assertFalse(result["executed"])
         self.assertEqual(result["argv"], [str(candidate), "--version"])
         self.assertEqual(result["observed_binary_sha256"], pin)
         self.assertFalse(result["host_requirements"]["inherit_environment"])
-        self.assertNotIn("test-ambient-token", json.dumps(result))
+        self.assertNotIn(private_marker, json.dumps(result))
 
     def test_unqualified_windows_staging_stops_before_read_or_write(self):
         with patch.object(setup.sys, "platform", "win32"), patch.object(setup, "read_bounded") as read:
@@ -275,7 +299,7 @@ class SetupTests(unittest.TestCase):
         candidate = PureWindowsPath(state["path"])
         raw = b"MZ" + bytes(58) + (64).to_bytes(4, "little") + b"PE\0\0\x64\x86"
         pin = hashlib.sha256(raw).hexdigest()
-        with patch.dict(os.environ, {"OAA_OMNI_CLI_SHA256": pin, "OMNI_API_TOKEN": "private-fixture"}), \
+        with self.version_environment(pin) as private_marker, \
                 patch.object(setup.sys, "platform", "win32"), patch.object(setup, "Path", return_value=candidate), \
                 patch.object(setup, "read_windows_binary") as read:
             read.side_effect = ValueError("reparse point")
@@ -290,7 +314,7 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(plan["bounded_adapter"], "unavailable_native_windows")
         self.assertFalse(plan["host_requirements"]["inherit_environment"])
         self.assertEqual(plan["host_requirements"]["on_limit_or_timeout"], "terminate_process_tree")
-        self.assertNotIn("private-fixture", json.dumps(plan))
+        self.assertNotIn(private_marker, json.dumps(plan))
 
 
 if __name__ == "__main__":

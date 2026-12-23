@@ -81,7 +81,7 @@ git clone https://github.com/exploreomni/Data-Model-Accelerator.git
 
 You can add your goal in the same message, such as “Migrate my existing dashboard 1:1, including its filters” or “Build an Omni App that helps store managers investigate margin changes.”
 
-The assistant uses your goal or offers the guided choices. It handles the project files and checks for an existing Omni MCP connection or Omni CLI when it needs live data. If neither is available, it offers connection setup or offline planning and asks before installing anything. Keep API keys in your approved connection settings, outside chat.
+The assistant uses your goal or offers the guided choices. It handles the project files. When you need live data, choose **Omni MCP** in your assistant, **Set up Omni CLI** on your computer, or **Plan without connecting**. The assistant checks for an existing CLI before offering an installation for your approval. Keep API keys in your approved connection settings, outside chat.
 
 For sign-off driven migrations, the [batch migration guide](skills/omni-artifact-accelerator/references/migration-batches.md) covers preflight, scoped parity and verified tracker updates.
 

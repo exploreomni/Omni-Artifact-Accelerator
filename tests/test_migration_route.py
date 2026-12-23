@@ -73,7 +73,7 @@ class MigrationRoute(unittest.TestCase):
         setup = P.routing_helper('omni_cli_setup')
         for name in ('import-bi-model', 'mcp__omni__import_bi_content', 'mcp__codex_apps__omni_getbiimport'):
             self.assertEqual(setup.local_setup(mcp_tool=name)['status'], 'requires_explicit_import_handoff')
-        self.assertEqual(setup.local_setup(mcp_tool='mcp__omni__getModelTopic')['status'], 'use_mcp')
+        self.assertEqual(setup.local_setup(mcp_tool='mcp__omni__getModelTopic')['status'], 'choose_connection')
         source['nested'] = {'raw_response': 'synthetic payload'}
         with self.assertRaisesRegex(ValueError, 'redact_capture'):
             R.capture(self.base, Host(), selection)
