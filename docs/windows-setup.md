@@ -1,6 +1,10 @@
 # Windows setup (preview)
 
-Use this path for a local Windows 11 x64 workspace, a standard user account, a fixed NTFS drive and an approved 64-bit x64 Python. Use **Python 3.12** for migrations. The tour and basic interview can use Python 3.9 or later. Full model parsing needs an isolated Python 3.12 environment with the reviewed parser versions. The assistant checks it before requesting credentials and asks before setting anything up. An existing checkout or approved complete repository copy is sufficient. Git is needed only if you choose to clone. The preview uses native Windows Python and PowerShell 5.1 or 7. Source checks have been run on macOS. End-to-end operation on Windows still needs verification.
+Use Windows 11 x64 with a standard account, a fixed local NTFS drive and an approved 64-bit x64 Python. A complete local copy works. Git is needed only for cloning. The assistant handles the setup checks in chat.
+
+- **Tour and basic interview** work with Python 3.9 or later.
+- **Migrations** use Python 3.12. Full model parsing needs an approved isolated environment with the reviewed parser versions. The assistant checks it before requesting credentials and asks before setting anything up.
+- **Native delivery** depends on the operation and host. Review the [qualification steps](#preview-qualification) before relying on a live workflow. The preview uses native Windows Python and PowerShell 5.1 or 7.
 
 If the assistant finds changed line endings, it offers a clean copy alongside your existing work. If a folder may be private to one app, choose an approved local folder for new work or continue offline. Leave saved projects and profiles in place.
 
@@ -20,7 +24,7 @@ The agent checks each selected copy. For DMA, run its read-only `guided_workflow
 2. Say **Start Omni** or state your goal. The assistant checks the selected copies together for migrations and refactors. A sample tour needs no connection.
 3. Continue from the next decision. The assistant checks the requested operations up front. It can select an approved local work folder if Desktop is synced. Existing projects keep their original location, decisions and copies.
 
-For a new 1:1 Sigma analysis use the [same starter request](../README.md#try-a-small-sigma-migration) and [migration assessment](../skills/omni-artifact-accelerator/references/migration-routing.md) in Claude Code, Cursor or Codex. A local workbook candidate can be prepared without a native write. Verify live transport capability independently. A discovered importer does not replace the selected workflow.
+For a migration, use the [source guide](parser-coverage.md#choose-a-source) and [migration assessment](../skills/omni-artifact-accelerator/references/migration-routing.md). Verify live connections separately. A discovered importer does not change the selected workflow.
 
 ## What the assistant checks
 
@@ -49,7 +53,9 @@ See the [paired release and recovery guide](windows-parity-tests.md) for require
 
 ## Recovery
 
-If there is no usable interpreter, private local workspace or supported operation, continue the interview and reconcile already approved evidence in the agent. Record the specific missing capability and keep runtime-dependent gates pending. Retain the original brief, source evidence and last recorded stage. The assistant can continue permitted read-only discovery. Stop dependent builds and native writes. Avoid generating an alternative App outside the journal or asking the tester to publish a diagnostic App and paste logs.
+If setup pauses a [new build](../skills/omni-artifact-accelerator/references/start-omni.md#continue-a-new-build), keep the same chat, brief and pending question. Continue planning with information already supplied. Wait for a verified workspace and a fresh access check before any live lookup. A clean copy requires approval. Resume the pending step directly, without restarting the interview or using a separate script.
+
+For an existing project, keep the original versions, evidence and last recorded stage. Explain the missing capability and hold dependent checks, builds and writes. Do not create a replacement App outside the project or ask someone to publish a diagnostic App.
 
 Windows `init` prepares project files in a private `.oaa-init-*` directory, moves them to the requested name in one step, then records the conversation selection policy against the final path. On a healthy new project, `stage-status` reports `status: incomplete` and `next_stage: access` and exits with code 1 because access evidence is still due. When conversation evidence was requested, it also reports `selection_policy: conversation-evidence-v1`.
 

@@ -5,6 +5,34 @@ Historical source evidence reviewed 2026-10-22; Periscope/CDT, Metabase and WebF
 they do not establish a live source/Omni migration, native rendering, effective
 access or business acceptance. CDT, Metabase and WebFOCUS real-tenant pilots remain unqualified.
 
+## Choose a source
+
+Start with the source the user named. Check its guide for required evidence and limits before requesting access. A reader can inventory an export even when formulas, interactions or permissions still need review.
+
+| Platform | Supported starting point | Guide |
+| --- | --- | --- |
+| Hex | Supplied native exports, bounded definition/existing-run image capture, transferred results and DMA producer evidence. Source notebook execution is disabled | [Hex dashboard and App workflow](../skills/omni-artifact-accelerator/references/hex-visual-run.md) |
+| Lightdash | Read-only model and content review with an optional comparison of the private proposal | [Lightdash pilot](../skills/omni-artifact-accelerator/references/lightdash-migration.md) |
+| Looker | BI Archive or dashboard IDs, state-specific generated SQL, supplied LookML, DMA Topic handoff and source-to-Omni render checks | [Looker workflow](../skills/omni-artifact-accelerator/references/looker-visual-run.md#when-authored-lookml-is-unavailable) · [Dashboard parity and rebuilds](../skills/omni-artifact-accelerator/references/dashboard-visual-parity.md) |
+| Power BI | Supplied PBIR/Fabric definitions, bounded source capture and DMA evidence | [Power BI workflow](../skills/omni-artifact-accelerator/references/powerbi-visual-run.md) |
+| Tableau | Supplied definitions, bounded REST or official-MCP evidence and DMA enrichment | [Tableau workflow](../skills/omni-artifact-accelerator/references/tableau-visual-run.md) |
+| Sigma | Dedicated specialist, guided API discovery/capture, verified evidence and reviewed Sigma converter reuse. A qualified runtime is required | [Sigma workflow](../skills/omni-artifact-accelerator/references/sigma-visual-run.md) |
+| Domo | Supplied source, Page, Card and App evidence and opt-in pinned source reads. Images, results and detailed App definitions remain supplied evidence | [Domo workflow](../skills/omni-artifact-translator/references/domo-visual-run.md) |
+| Periscope / Sisense CDT | Dedicated source specialist, pinned DMA evidence and bounded capture/result handoff. Match Git and API identities. Keep source scripts inert. Linux/Fusion is a separate product | [CDT migration workflow](../skills/omni-artifact-accelerator/references/periscope-visual-run.md) |
+| Metabase | Dedicated source specialist, typed API snapshots and bounded capture. Preserve dashboard, tab and question identity. Review filter mappings and unresolved MBQL or SQL manually | [Metabase migration workflow](../skills/omni-artifact-accelerator/references/metabase-visual-run.md) |
+| WebFOCUS | Dedicated specialist, pinned DMA declarations, independent visual/page inventory and bounded repository reads. Source procedures remain inert | [WebFOCUS migration workflow](../skills/omni-artifact-accelerator/references/webfocus-visual-run.md) |
+| ThoughtSpot | Dedicated specialist, JSON TML and independent scope, bounded saved-result/render capture, retained MCP checks and explicit identity/behavior gaps | [ThoughtSpot migration workflow](../skills/omni-artifact-accelerator/references/thoughtspot-visual-run.md) |
+| Qlik Cloud / Sense | Dedicated specialist, original object definitions and scope, retained selection/result evidence, bounded Cloud Reports and explicit source gaps | [Qlik migration workflow](../skills/omni-artifact-accelerator/references/qlik-visual-run.md) |
+| MicroStrategy / Strategy | Dedicated specialist, original definitions and inventory, guarded instance/export capture, prompt/selector semantics and passive MCP checks | [Strategy migration workflow](../skills/omni-artifact-accelerator/references/microstrategy-visual-run.md) |
+| SSRS / Power BI paginated | Separate specialists, passive RDL inspection, state-bound supplied results/exports and guarded native Report preparation | [Report workflow](../skills/omni-artifact-accelerator/references/report-workflow.md) |
+| Crystal Reports | Supplied version-specific extraction, formula/subreport obligations and original evidence. No binary decoder or SDK execution | [Crystal specialist](../skills/omni-crystal-reports-migrator/SKILL.md) |
+| SAP BusinessObjects | WebI evidence, Universe/DMA obligations, version-specific Crystal review, supplied results and externally qualified metadata capture | [BusinessObjects migration workflow](../skills/omni-artifact-accelerator/references/businessobjects-visual-run.md) |
+| IBM Cognos Analytics | Dedicated specialist, bounded report XML import, independent inventory and behavior/DMA obligations. Dashboards use reviewed manual evidence | [Cognos migration workflow](../skills/omni-artifact-accelerator/references/cognos-visual-run.md) |
+| SQL Server / T-SQL | Coordinate database/model requirements through the backend handoff or reviewed manual evidence. No dedicated SQL Server reader or general T-SQL compiler in this package | [Backend collaboration](HOW_TO.md#work-with-data-model-accelerator) |
+| Other sources | Explicitly reviewed manual evidence inventory | [Inventory contract](../skills/omni-artifact-translator/references/inventory-contract.md#normalized-inventory) |
+
+For SQL Server, route database and ETL work to the model owner. SSRS report definitions follow the RDL workflow. Neither route implies SSIS or SSAS conversion. Reuse a verified Omni Topic where possible and send missing measures through the [Topic handoff](../skills/omni-backend-handoff/references/topic-first.md).
+
 ## Producer compatibility
 
 The following revisions identify the source contracts exercised by the package. They are compatibility pins, not a requirement that every user has access to every upstream repository.
