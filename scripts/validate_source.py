@@ -6,6 +6,7 @@ for arbitrary repository code or an authenticated release/approval service.
 """
 import argparse
 from datetime import datetime, timezone
+import errno
 from functools import partial
 import hashlib
 import importlib.util
@@ -27,6 +28,7 @@ CASES = {
     "dependency-changes": "tests/test_dependency_changes.py",
     "dependency-review": "tests/test_dependency_review.py",
     "source-runner": "tests/test_source_runner.py",
+    "windows-paths": "tests/test_windows_paths.py",
     "text-encoding": "tests/test_text_encoding.py",
     "text-recovery": "tests/test_text_recovery.py",
     "workspace-setup": "tests/test_workspace_setup.py",
@@ -209,6 +211,10 @@ CASE_TIMEOUTS.update({'context-packets': 90, 'design-intent': 90,
 CASE_TIMEOUTS['native-input-handoff'] = 60
 NODE_CASE = 'native-input-handoff'
 WINDOWS = os.name == 'nt' and sys.platform == 'win32'
+PATH_DIAGNOSTIC = dict(
+    diagnostic='windows_path_too_long',
+    recovery='Windows rejected a long path. Retry with the reviewed test copy and temporary files '
+             'in shorter, private local folders. Leave saved work and system settings unchanged.')
 NO_NODE = 'Node runtime not selected'
 NO_PACKAGED_CLI = 'Packaged Omni CLI adapter unavailable on native Windows; use the host version preview'
 CHART_METHODS = {
@@ -362,7 +368,7 @@ def _case_transport():
 def _bounded(transport, folder, argv, timeout, *, digest=None, zone=None, data=None):
     options = dict(timeout=timeout, max_stdout=128 * 1024, max_stderr=128 * 1024)
     if WINDOWS:
-        work = Path(folder) / 'isolated'
+        work = Path(folder) / 'p'
         transport._files().mkdir_private(work)
         env = {k: str(work) for k in ('TEMP','TMP','HOME','USERPROFILE','APPDATA','LOCALAPPDATA')}
         options.update(expected_sha256=digest or transport.python_digest, input_bytes=data)
@@ -378,7 +384,7 @@ def _bounded(transport, folder, argv, timeout, *, digest=None, zone=None, data=N
 def run_chart_node(selection, args, zone, data=None):
     """Run only the explicitly selected binary in a bounded, empty test workspace."""
     node = verify_node_runtime(selection)
-    with tempfile.TemporaryDirectory(prefix='oaa-chart-check-') as folder:
+    with tempfile.TemporaryDirectory(prefix='c-' if WINDOWS else 'oaa-chart-check-') as folder:
         result = _bounded(_transport(), folder, [node['path'], *args], 10,
                           digest=node['sha256'], zone=zone, data=data)
     verify_node_runtime(selection)
@@ -387,10 +393,32 @@ def run_chart_node(selection, args, zone, data=None):
     return result.stdout
 
 
+def _long_path(error):
+    # A launcher can wrap the OS error. Never infer a cause from exception text.
+    if not WINDOWS:
+        return False
+    for _ in range(8):
+        if isinstance(error, OSError):
+            code = getattr(error, 'winerror', None)
+            return code == 206 or (code is None and error.errno == errno.ENAMETOOLONG)
+        if error is None:
+            break
+        error = error.__cause__ or error.__context__
+    return False
+
+
 class SourceResult(unittest.TextTestResult):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.completed = set()
+        self.path_error = False
+
+    def _exc_info_to_string(self, err, test):
+        # Includes setup, teardown and subtest errors before unittest flattens them.
+        if _long_path(err[1]):
+            self.path_error = True
+            return PATH_DIAGNOSTIC['recovery']
+        return super()._exc_info_to_string(err, test)
 
     def addSuccess(self, test):
         self.completed.add(test.id().removeprefix('source_case.'))
@@ -436,7 +464,24 @@ def summarize(name, result, node):
                 pending_runtime=pending, platform_skips=platform, unexpected_skips=unexpected,
                 missing_methods=sorted(missing), required_coverage=passed and not incomplete,
                 status='FAILED' if not passed else 'PENDING' if incomplete else 'PASSED',
-                passed=passed)
+                passed=passed, **(PATH_DIAGNOSTIC if result.path_error else {}))
+
+
+def _managed_coverage(name, summary):
+    """Recheck the managed counterpart before accepting a Windows child result."""
+    if not WINDOWS or name not in WINDOWS_EQUIVALENTS:
+        return True
+    packaged, managed = WINDOWS_EQUIVALENTS[name]
+    expected = dict(method=packaged, reason=NO_PACKAGED_CLI, managed_method=managed, managed_passed=True)
+    return (summary.get('status') == 'PENDING' and summary.get('platform_skips') == [expected]
+            and summary['platform_skips'][0]['managed_passed'] is True
+            and summary.get('missing_methods') == [] and summary.get('unexpected_skips') == []
+            and summary.get('errors') == summary.get('failures') == 0
+            and summary.get('unexpected_successes') == summary.get('expected_failures') == 0
+            and type(summary.get('pending_runtime')) is list
+            and summary.get('skipped') == 1 + len(summary['pending_runtime'])
+            and type(summary.get('tests_passed')) is int
+            and summary.get('tests_run') == summary['tests_passed'] + summary['skipped'])
 
 
 def _print_summary(summary):
@@ -475,7 +520,7 @@ def run_case(name, transport, node=None, multiplier=1, deadline=None, queued_at=
                 raise SourceRuntimeError('existing_node_runtime_not_selected')
             check['runtime'] = verify_node_runtime(node)
             argv.extend(['--node-runtime', node['path'], '--node-sha256', node['sha256']])
-        with tempfile.TemporaryDirectory(prefix='oaa-source-check-') as folder:
+        with tempfile.TemporaryDirectory(prefix='o-' if WINDOWS else 'oaa-source-check-') as folder:
             if deadline is not None:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
@@ -492,14 +537,21 @@ def run_case(name, transport, node=None, multiplier=1, deadline=None, queued_at=
         if selected:
             verify_node_runtime(node)
             check['runtime']['bytes_verified_before_and_after'] = True
-        if name == 'metadata':
-            passed = result.returncode == 0
-            check.update(passed=passed, required_coverage=passed, status='PASSED' if passed else 'FAILED')
+        if name == 'metadata' and result.returncode == 0:
+            check.update(passed=True, required_coverage=True, status='PASSED')
         else:
             try:
                 summary = json.loads(check['output'].strip().splitlines()[-1])
                 if summary['case'] != name or summary['status'] not in ('PASSED', 'PENDING', 'FAILED'):
                     raise ValueError()
+                if summary['status'] != 'FAILED' and not _managed_coverage(name, summary):
+                    raise ValueError()
+                if WINDOWS and summary.get('diagnostic') == PATH_DIAGNOSTIC['diagnostic']:
+                    if result.returncode == 0 or summary['status'] != 'FAILED':
+                        raise ValueError()
+                    check.update(PATH_DIAGNOSTIC)
+                    summary.update(PATH_DIAGNOSTIC)
+                    check['output'] = json.dumps(summary)
                 check['coverage'] = summary
                 if (result.returncode == 0 and summary['passed'] is True and summary['tests_passed'] > 0
                         and summary['status'] in ('PASSED','PENDING')
@@ -507,9 +559,14 @@ def run_case(name, transport, node=None, multiplier=1, deadline=None, queued_at=
                     check.update(passed=True, status=summary['status'],
                                  required_coverage=summary['required_coverage'] is True)
             except (ValueError, KeyError, IndexError, TypeError):
-                check['reason'] = 'missing_or_invalid_test_summary'
+                if name != 'metadata':
+                    check['reason'] = 'missing_or_invalid_test_summary'
     except SourceRuntimeError as error:
-        check.update(reason='source_runtime_unavailable', detail=str(error))
+        check.update(reason='source_runtime_unavailable')
+        if _long_path(error):
+            check.update(PATH_DIAGNOSTIC)
+        else:
+            check.update(detail=str(error))
     except transport.ProcessError as error:
         if str(error) in ('windows_process.timeout', 'CLI deadline exceeded; reconcile any write intent'):
             check.update(status='TIMEOUT', reason='package_deadline' if check.get('limited_by_package_deadline')
@@ -518,11 +575,15 @@ def run_case(name, transport, node=None, multiplier=1, deadline=None, queued_at=
             check.update(reason='process_cleanup_failed', cleanup='failed')
         else:
             check.update(reason='bounded_check_failed')
-    except OSError:
+            if _long_path(error):
+                check.update(PATH_DIAGNOSTIC)
+    except OSError as error:
         if check['cleanup'] == 'process_finished':
             check.update(reason='workspace_cleanup_failed', cleanup='failed')
         else:
             check.update(reason='bounded_check_failed')
+        if _long_path(error):
+            check.update(PATH_DIAGNOSTIC)
     finally:
         check.update(elapsed_seconds=round(time.monotonic() - started, 3), finished_at=_utc())
         if check['status'] != 'UNRUN':
@@ -594,6 +655,17 @@ def main():
                         help='Optional outer time budget for the package suite, 1 to 86400 seconds')
     parser.add_argument('--alongside-engagement', help='For concurrent maintenance, check the separate artifact engagement and checkout before starting')
     args = parser.parse_args()
+    try:
+        return _main(parser, args)
+    except OSError as error:
+        if not _long_path(error):
+            raise
+        print(json.dumps(dict(case=args.case, status='FAILED', passed=False, required_coverage=False,
+                              **PATH_DIAGNOSTIC)))
+        return 1
+
+
+def _main(parser, args):
     if not sys.flags.isolated or not sys.flags.no_site or not sys.dont_write_bytecode:
         parser.error("use the existing interpreter with -I -S -B")
     if bool(args.node_runtime) != bool(args.node_sha256):
@@ -622,6 +694,8 @@ def main():
         try:
             parallel = parallel_engagement(args.alongside_engagement, args.report)
         except (ValueError, OSError, KeyError, TypeError) as exc:
+            if _long_path(exc):
+                parser.error(PATH_DIAGNOSTIC['recovery'])
             parser.error(str(exc))
     if args.case:
         if WINDOWS and args.windows_timeout_multiplier is not None:
@@ -641,7 +715,9 @@ def main():
                 parser.error('this required case needs explicit --node-runtime and --node-sha256')
             try:
                 verify_node_runtime(node)
-            except (OSError, SourceRuntimeError):
+            except (OSError, SourceRuntimeError) as error:
+                if _long_path(error):
+                    parser.error(PATH_DIAGNOSTIC['recovery'])
                 parser.error('selected existing Node runtime did not pass byte/path checks')
             if args.case == NODE_CASE:
                 os.environ[NODE_PATH_ENV], os.environ[NODE_SHA_ENV] = node['path'], node['sha256']
@@ -689,6 +765,7 @@ def main():
     print(json.dumps({"passed": report["passed"], "counts": counts, "required_coverage": complete,
                       "checks": [{"case": c["case"], "passed": c["passed"], "status": c["status"],
                                   "required_coverage": c["required_coverage"],
+                                  **(PATH_DIAGNOSTIC if c.get('diagnostic') == PATH_DIAGNOSTIC['diagnostic'] else {}),
                                   **{key: c['coverage'][key] for key in ('platform_skips', 'pending_runtime')
                                      if c.get('coverage', {}).get(key)}} for c in checks],
                       "source_unchanged": before == after, "report": str(output) if output else None}, indent=2))

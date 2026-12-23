@@ -4,6 +4,8 @@ Use this path for a local Windows 11 x64 workspace, a standard user account, a f
 
 If the assistant finds changed line endings, it offers a clean copy alongside your existing work. If a folder may be private to one app, choose an approved local folder for new work or continue offline. Leave saved projects and profiles in place.
 
+If a folder is nested too deeply, say **Check a shorter private folder**. The assistant can check the proposed location and ask before preparing a separate copy. Keep your existing project and credentials where they are. If only temporary files need a shorter path, the assistant can retry the check in another private folder for that run.
+
 ## Retry an interrupted migration without installing software
 
 Open the workspace that already contains the accelerator copies and use this prompt:

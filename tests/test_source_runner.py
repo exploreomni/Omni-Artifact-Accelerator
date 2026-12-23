@@ -63,6 +63,7 @@ class SourceRunnerTests(unittest.TestCase):
 
     def test_explicit_and_legacy_package_release_select_every_case(self):
         self.assertEqual(R.CASES['text-encoding'],'tests/test_text_encoding.py')
+        self.assertEqual(R.CASES['windows-paths'], 'tests/test_windows_paths.py')
         args_with_pin = ['--node-runtime', str(self.binary), '--node-sha256', self.selection['sha256']]
         for args in (['--full-package', *args_with_pin], args_with_pin, ['--full-package']):
             with self.subTest(args=args), patch.object(sys, 'argv', ['validate_source.py', *args]), \
@@ -88,6 +89,10 @@ class SourceRunnerTests(unittest.TestCase):
 
     def run_case(self, name, node=None, effect=None):
         output = json.dumps(dict(case=name,status='PASSED',tests_passed=1,passed=True,required_coverage=True)).encode()
+        if R.WINDOWS and name in R.WINDOWS_EQUIVALENTS:
+            packaged, managed = R.WINDOWS_EQUIVALENTS[name]
+            output = json.dumps(self.summary(name, [(packaged, R.NO_PACKAGED_CLI)],
+                                             [managed, *R.CHART_METHODS.get(name, ())], node)).encode()
         with patch.object(T, 'run', side_effect=effect,
                           return_value=subprocess.CompletedProcess([], 0, output, b'')) as run, \
                 contextlib.redirect_stderr(io.StringIO()):
@@ -249,6 +254,7 @@ class SourceRunnerTests(unittest.TestCase):
             self.assertEqual(options['timeout'],10)
             self.assertEqual(options['input_bytes' if R.WINDOWS else 'input'], b'{}')
             if R.WINDOWS:
+                self.assertTrue(Path(options['cwd']).parent.name.startswith('c-'))
                 self.assertEqual(options['expected_sha256'],self.selection['sha256'])
             run.return_value = subprocess.CompletedProcess([], 3, b'', b'')
             with self.assertRaisesRegex(R.SourceRuntimeError, 'nonzero_exit'):
@@ -338,6 +344,81 @@ class SourceRunnerTests(unittest.TestCase):
                 self.assertFalse(row['platform_skips'][0]['managed_passed'])
                 self.assertIn(managed,row['missing_methods'])
 
+    def test_child_platform_skip_requires_a_passing_managed_dashboard_check(self):
+        name = 'dashboard-visual-native'
+        packaged, managed = R.WINDOWS_EQUIVALENTS[name]
+        with patch.object(R, 'WINDOWS', True), contextlib.redirect_stderr(io.StringIO()):
+            summary = self.summary(name, [(packaged, R.NO_PACKAGED_CLI)], [managed])
+            skipped, = summary['platform_skips']
+            for changes in ({'platform_skips': []}, {'platform_skips': [dict(skipped, managed_passed=False)]},
+                            {'missing_methods': [managed]}, {'errors': 1}, {'tests_run': 1}, {'skipped': 0}):
+                data = json.dumps(dict(summary, **changes)).encode()
+                with self.subTest(changes=changes), patch.object(R, '_bounded',
+                        return_value=subprocess.CompletedProcess([], 0, data, b'')):
+                    check = R.run_case(name, T)
+                    self.assertEqual(check['status'], 'FAILED')
+                    self.assertEqual(check['reason'], 'missing_or_invalid_test_summary')
+                    self.assertFalse(check['passed'] or check['required_coverage'])
+
+    def test_managed_dashboard_long_path_keeps_failure_and_skip_without_exposing_path(self):
+        name = 'dashboard-visual-native'
+        packaged, managed = R.WINDOWS_EQUIVALENTS[name]
+
+        class Fixture(unittest.TestCase):
+            def id(self):
+                return 'source_case.' + (packaged if self._testMethodName == 'test_packaged' else managed)
+
+            def test_packaged(self):
+                self.skipTest(R.NO_PACKAGED_CLI)
+
+            def test_managed(self):
+                error = OSError('private fixture path')
+                error.winerror = 206
+                raise error
+
+        stream = io.StringIO()
+        with patch.object(R, 'WINDOWS', True), contextlib.redirect_stderr(io.StringIO()):
+            result = unittest.TextTestRunner(stream=stream, resultclass=R.SourceResult).run(
+                unittest.defaultTestLoader.loadTestsFromTestCase(Fixture))
+            row = R.summarize(name, result, None)
+            self.assertNotIn('private fixture path', stream.getvalue())
+            self.assertEqual((row['status'], row['errors'], row['skipped']), ('FAILED', 1, 1))
+            self.assertFalse(row['platform_skips'][0]['managed_passed'])
+            self.assertIn(managed, row['missing_methods'])
+            self.assertEqual(row['diagnostic'], 'windows_path_too_long')
+            data = b'private fixture path\n' + json.dumps(dict(row, recovery='private fixture path')).encode()
+            with patch.object(R, '_bounded', return_value=subprocess.CompletedProcess([], 1, data, b'')):
+                check = R.run_case(name, T)
+            self.assertEqual((check['status'], check['exit_code']), ('FAILED', 1))
+            self.assertIn('shorter', check['recovery'])
+            self.assertNotIn('private fixture path', str(check))
+            self.assertEqual(check['coverage']['platform_skips'], row['platform_skips'])
+
+    def test_launcher_requires_windows_path_error_code_without_inferring_from_text(self):
+        for native, code, expected in ((True, 206, True), (True, 5, False),
+                                       (True, None, False), (False, 206, False)):
+            error = OSError('private fixture path [WinError 206]')
+            if code is not None:
+                error.winerror = code
+            with self.subTest(native=native, code=code), patch.object(R, 'WINDOWS', native), \
+                    patch.object(R, '_bounded', side_effect=error), contextlib.redirect_stderr(io.StringIO()):
+                row = R.run_case('metadata', T)
+                self.assertEqual((row['status'], row['reason']), ('FAILED', 'bounded_check_failed'))
+                self.assertEqual('diagnostic' in row, expected)
+                self.assertNotIn('private fixture path', str(row))
+
+    def test_windows_case_load_failure_reports_only_fixed_long_path_help(self):
+        error = OSError('private fixture path')
+        error.winerror = 206
+        with patch.object(R, 'WINDOWS', True), patch.object(sys, 'argv', ['runner', '--case', 'dashboard-visual-native']), \
+                patch.object(sys, 'meta_path', list(sys.meta_path)), patch.dict(os.environ), \
+                patch.object(R, 'load', side_effect=error), contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(R.main(), 1)
+        self.assertNotIn('private fixture path', output.getvalue())
+        row = json.loads(output.getvalue())
+        self.assertEqual((row['status'], row['diagnostic']), ('FAILED', 'windows_path_too_long'))
+        self.assertFalse(row['passed'] or row['required_coverage'])
+
     def test_intentional_timeout_reaps_a_synthetic_python_child(self):
         with tempfile.TemporaryDirectory() as work, self.assertRaisesRegex(
                 T.ProcessError, 'windows_process.timeout|CLI deadline exceeded'):
@@ -385,6 +466,11 @@ class SourceRunnerTests(unittest.TestCase):
             for native, timeout in ((False,30),(True,60)):
                 with patch.object(R,'WINDOWS',native):
                     self.assertEqual(R.run_case('metadata',T,None,2)['timeout_seconds'],timeout)
+                    prefix = 'o-' if native else 'oaa-source-check-'
+                    folder = Path(child.call_args.args[1])
+                    self.assertTrue(folder.name.startswith(prefix))
+                    self.assertGreater(len(folder.name), len(prefix))
+                    self.assertFalse(folder.exists())
                     cmd = child.call_args.args[2]
                     self.assertEqual(cmd[1:-3],['-I','-S','-B'] + (['-X','utf8'] if native else []))
             child.side_effect = T.ProcessError('windows_process.timeout')
