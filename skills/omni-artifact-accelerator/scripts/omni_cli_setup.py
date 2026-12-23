@@ -76,15 +76,30 @@ def local_setup(route="auto", *, mcp_tool=None, mcp_checked=False, project=None,
     if mcp_tool is not None:
         if not re.fullmatch(r"[A-Za-z0-9_.-]{1,256}", mcp_tool):
             raise ValueError("Expected an Omni MCP tool identifier from the host registry")
-        return {"status": "use_mcp", "route": "mcp", "tool": mcp_tool}
+        if route == "mcp":
+            return {"status": "use_mcp", "route": "mcp", "tool": mcp_tool}
     if route == "mcp":
         return {"status": "mcp_operation_unavailable" if mcp_checked else "inspect_host_mcp",
                 "route": "mcp"}
     cli = inspect_cli()
-    if cli["status"] in ("inspect_existing_cli", "inspect_configured_cli"):
-        return dict(cli, route="cli")
-    return {"status": "choose_connection" if mcp_checked else "inspect_host_mcp",
-            "route": "auto", "cli_status": cli["status"]}
+    # Discovery is not a preference. Keep executable paths and configuration
+    # out of chat. Only --route cli can prepare a release or stage an archive.
+    cli_choice = {
+        "inspect_existing_cli": "Check existing Omni CLI",
+        "inspect_configured_cli": "Check configured Omni CLI",
+        "inspect_incomplete_pin": "Review Omni CLI configuration",
+        "prepare_install_offer": "Review Omni CLI installation and setup",
+    }.get(cli["status"], "Check Omni CLI setup with an operator")
+    mcp = "observed" if mcp_tool else "unavailable" if mcp_checked else "unknown"
+    choices = ["Use Omni MCP" if mcp_tool else "Connect Omni MCP", cli_choice, "Plan without connecting"]
+    result = dict(status="choose_connection", route="auto", mcp_status=mcp, cli_status=cli["status"],
+                  message="How would you like to connect to Omni?", choices=choices,
+                  authorizes_read=False, authorizes_write=False, authorizes_install=False)
+    if mcp_tool:
+        result["tool"] = mcp_tool
+    if cli.get("os") == "windows":
+        result.update(version_check=cli["version_check"], bounded_adapter=cli["bounded_adapter"])
+    return result
 
 
 def read_bounded(path, limit):

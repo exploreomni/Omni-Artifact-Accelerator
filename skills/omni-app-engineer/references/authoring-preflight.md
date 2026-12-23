@@ -6,7 +6,7 @@ Before requesting logs, identify the unknown. For an App creation payload, run t
 
 ## Select the real route
 
-Discover configured MCP tools first. When unavailable or incomplete, inspect the installed CLI version and help, then use current official APIs for missing operations. Keep profile, HTTPS origin, key scope, principal/membership, model, document and named draft explicit. A missing MCP connector is a host capability gap; do not install one automatically.
+Honor the selected connection. When undecided, [offer Omni MCP, guided CLI setup or offline planning](../../omni-artifact-accelerator/references/omni-cli-setup.md). Verify operation coverage and ask before changing methods or using an API. Keep profile, HTTPS origin, key scope, principal/membership, model, document and named draft explicit. A missing MCP connector is a host capability gap; do not install one automatically.
 
 All operations use `--input /private/input.json --output /private/new-result.json`; output must not exist. Paths inside an input record resolve relative to that file. Do not put credentials in any input/output.
 

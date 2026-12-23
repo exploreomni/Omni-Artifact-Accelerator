@@ -2,17 +2,17 @@
 
 For migration work follow [migration routing](migration-routing.md). With a saved engagement supply `--project DIR --purpose model_read --provider omni` plus the actual `--omni-mcp-tool` or `--operation` for the connection. Use the exact purpose for each subsequent operation. Reserve BI Importer operations for the [explicit handoff](bi-import-handoff.md). Discovery and route checks confer no authority to read or write.
 
-Honor a user-selected connection, including on resume. For automatic setup, use the first available route that covers the next operation in the intended workspace.
+Honor a user-selected connection, including on resume. Otherwise [offer both methods](start-omni.md#choose-an-omni-connection) and offline planning in chat, even when one method is already present.
 
-1. Discover the Omni connector through the host’s tool picker, deferred tool search or the configured Omni MCP server’s tool list. Match the tool description and inputs to the next task. For example, a tool that lists Topics can support discovery. Creating an App needs its own authoring operation. A documentation search, a legacy platform’s connector, or the accelerator’s local workflow MCP server does not establish an Omni data connection.
-2. For new migrations, first [confirm the intended source and Omni accounts](start-omni.md) and read scope. If a matching Omni tool is available and approved, use it and carry its name into the engagement’s host inventory. This works in a chat with no local shell. If the automatic check finds no match, inspect the CLI on the machine that will execute it. If the user explicitly chose MCP or CLI and it cannot do the task, explain what is missing and let them choose an alternative.
-3. When neither route covers the task, offer to connect Omni MCP through the host, set up the official CLI with permission, or continue offline. If the host cannot inspect a registry or machine, describe that part as unknown. Retain a declined installation for the engagement.
+1. Check the host’s Omni MCP registry for the next operation and inspect local CLI availability without executing a candidate. A Topic listing cannot establish App creation access. Documentation search and the local workflow MCP server do not establish an Omni data connection. Report inaccessible inventories as unknown.
+2. If the user chooses MCP, match the operation to the configured Omni tool. If they choose CLI, check the approved existing installation or [review a separate installation offer](#check-before-offering-cli-installation). Retain declined offers. A chat without local execution can arrange operator help or plan offline.
+3. For migrations, [confirm the intended source and Omni accounts](start-omni.md) and read scope. Carry the chosen tool into the host inventory. If it cannot do the task, explain what is missing and let the user choose an alternative.
 
 Discovery identifies a candidate connection. Verify the intended identity, instance, Topic access and any DMA handoff through the existing Stage A workflow. Use the existing publication and access approvals for writes. If the operation or target changes, check coverage again.
 
 ## Agent and host diagnostics
 
-Keep decisions and recovery in chat. Never ask the user to run these checks, set variables or type a key into a prompt. For a migration, check each operation first. Prefer an existing working MCP. A Windows CLI candidate needs a qualified runner for the requested operation before asking for read consent. Offer [private API setup](api-setup.md) only when a supported adapter covers the gap.
+Keep decisions and recovery in chat. Never ask the user to run these checks, set variables or type a key into a prompt. For a migration, check each operation first. Honor the selected method. A Windows CLI candidate needs a qualified runner for the requested operation before asking for read consent. Offer [private API setup](api-setup.md) only when a supported adapter covers the gap.
 
 The host owns MCP discovery. Pass the exact matching identifier from the configured Omni connector. When the host completed discovery and found no matching operation, use the second invocation instead. Omitting both discovery flags leaves MCP availability unknown.
 
@@ -26,11 +26,11 @@ python3 -I -S -B "$OAA_SETUP" --no-matching-omni-mcp-tool
 | --- | --- |
 | `use_mcp` | Continue through the named tool and the normal access checks. Skip CLI setup. |
 | `inspect_host_mcp` | Inspect the host’s available Omni tools. If discovery is unavailable, explain the limitation and available alternatives. |
-| `choose_connection` | The host found no matching tool and the helper found no usable CLI candidate. Use the reported CLI status to explain the choices. |
+| `choose_connection` | Automatic setup reports MCP and CLI availability. Present the choices without selecting one. Explain any host limitations. |
 | `mcp_operation_unavailable` | The explicitly selected MCP route lacks this operation. Surface that gap and available alternatives. |
 | `inspect_configured_cli`, `inspect_existing_cli` | Verify the CLI candidate as described below before use. |
 
-Use `--route mcp` for an explicit MCP choice. An explicit API or offline route skips both connection checks. In a host without a shell, use the same MCP selection directly and retain the existing execution requirements for later gates.
+Use `--route mcp` with the observed tool for an explicit MCP choice or `--route cli` without an MCP tool for CLI setup. An explicit API or offline route skips both connection checks. Hosts without a shell can use an explicitly selected MCP directly. Retain the existing execution requirements for later gates.
 
 ## Preview a Windows CLI version check
 
