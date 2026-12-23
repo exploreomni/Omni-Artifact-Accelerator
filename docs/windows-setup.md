@@ -1,6 +1,8 @@
 # Windows setup (preview)
 
-Use this path for a local Windows 11 x64 workspace, a standard user account, a fixed NTFS drive and an existing approved 64-bit x64 Python 3.9 or later. An existing checkout or approved complete repository copy is sufficient. Git is needed only if you choose to clone. The preview uses native Windows Python and PowerShell 5.1 or 7. Source checks have been run on macOS. End-to-end operation on Windows still needs verification.
+Use this path for a local Windows 11 x64 workspace, a standard user account, a fixed NTFS drive and an approved 64-bit x64 Python. Use **Python 3.12** for migrations. The tour and basic interview can use Python 3.9 or later. Full model parsing needs an isolated Python 3.12 environment with the reviewed parser versions. The assistant checks it before requesting credentials and asks before setting anything up. An existing checkout or approved complete repository copy is sufficient. Git is needed only if you choose to clone. The preview uses native Windows Python and PowerShell 5.1 or 7. Source checks have been run on macOS. End-to-end operation on Windows still needs verification.
+
+If the assistant finds changed line endings, it offers a clean copy alongside your existing work. If a folder may be private to one app, choose an approved local folder for new work or continue offline. Leave saved projects and profiles in place.
 
 ## Retry an interrupted migration without installing software
 

@@ -143,7 +143,9 @@ python3 /installed/omni-artifact-accelerator/scripts/visual_mcp.py \
   --enable-looker-capture --enable-looker-query
 ```
 
-The host's `LOOKER_ACCESS_TOKEN` goes to the source child through stdin, with a reduced environment. Omni credentials are not inherited by that child. Optional `--looker-token-env` must use a `LOOKER_` variable. A finite `--looker-batch inputs/batch.json` replaces request/directory; it fixes `captures[{capture_id,request,directory}]`, `max_total_requests`, `max_invocations`, schema version1 and `kind:analyst_looker_capture_batch`. Request budgets are reserved before invocation, including uncertain failures.
+The host sends `LOOKER_ACCESS_TOKEN` to the source child through stdin with a reduced environment. Omni credentials stay out of that child. Optional `--looker-token-env` must name a `LOOKER_` token variable. For an approved [private profile](api-setup.md), select `--source-api-profile looker=NAME`. When the user chooses the API key pair and separately approves login and renewal, add `--enable-looker-login` at startup. Use this only with a verified transport and the exact approved request. The [capture contract](../../omni-artifact-translator/references/looker-source-contract.md#authentication-for-connected-capture) covers the private pipe, user verification and retry limits. MCP, token-only capture and offline imports keep their existing paths. No credential method confers query, compilation, publication or cleanup authority.
+
+A finite `--looker-batch inputs/batch.json` replaces request/directory. It fixes `captures[{capture_id,request,directory}]`, `max_total_requests`, `max_invocations`, schema version1 and `kind:analyst_looker_capture_batch`. Request budgets are reserved before invocation, including uncertain failures.
 
 Configure `--target` for dashboard and `--app-target` for App. Mutation tools require separate `--allow-candidate` / `--authorization-reference` and `--allow-app-candidate` / `--app-authorization-reference` grants. Tool arguments cannot broaden startup authority. Both adapters must target separate documents.
 

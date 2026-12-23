@@ -1009,18 +1009,22 @@ def default_transport(method, url, token, body, maximum, timeout):
 
 
 def _http_request(method, url, token, body, maximum, timeout):
-    request = Request(
-        url,
-        data=body,
-        method=method,
-        headers={
+    if token is None:
+        parsed = urlsplit(url)
+        need(method == "POST" and parsed.scheme == "https" and parsed.hostname
+             and parsed.username is None and parsed.port in (None, 443, 19999)
+             and parsed.path == API + "/login" and not parsed.query and not parsed.fragment
+             and type(body) is bytes, "login_contract_required")
+        headers = {"Accept": "application/json", "Content-Type": "application/x-www-form-urlencoded"}
+    else:
+        headers = {
             "Authorization": "token " + token,
             "Accept": ("text/plain, application/sql, text/sql"
                        if urlsplit(url).path.endswith("/run/sql")
                        else "application/json, image/png"),
             "Content-Type": "application/json",
-        },
-    )
+        }
+    request = Request(url, data=body, method=method, headers=headers)
     try:
         response = build_opener(ProxyHandler({}), NoRedirect()).open(
             request, timeout=timeout
@@ -1057,8 +1061,25 @@ class StopCapture(Exception):
     pass
 
 
+def _valid_token(token):
+    return (type(token) is str and 8 <= len(token) <= 16384
+            and re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", token) is not None)
+
+
+def _login_body(credentials, request):
+    # Call only after the host selected the private profile and approved this operation.
+    origin = request["source_instance"]
+    need(type(credentials) is dict and set(credentials) == {"origin", "client_id", "client_secret"}
+         and origin == credentials["origin"] and origin == "https://" + urlsplit(origin).netloc
+         and all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", part)
+                 for part in urlsplit(origin).hostname.split("."))
+         and all(type(credentials[k]) is str and re.fullmatch(r"[!-~]{1,16384}", credentials[k])
+                 for k in ("client_id", "client_secret")), "looker_login_binding_required")
+    return urlencode({k: credentials[k] for k in ("client_id", "client_secret")}).encode("ascii")
+
+
 class Session:
-    def __init__(self, root, state, token, transport, now, compile_deadline=None):
+    def __init__(self, root, state, token, transport, now, compile_deadline=None, client_login=None):
         self.root, self.state, self.token, self.transport, self.now = (
             root,
             state,
@@ -1068,6 +1089,87 @@ class Session:
         )
         self.calls, self.started = 0, time.monotonic()
         self.compile_deadline = compile_deadline
+        self.client_login = client_login
+        self.expires_at = 0.0
+        self.private = set()
+        if client_login is not None:
+            for key in ("client_id", "client_secret"):
+                self._protect(client_login[key])
+        elif _valid_token(token):
+            self._protect(token)
+
+    def _protect(self, value):
+        # Catch echoes of previous tokens too, including escaped JSON and form data.
+        self.private.update((value.encode(), encoded(value)[1:-1], quote(value, safe="").encode()))
+
+    def _limits(self, key):
+        state, request = self.state, self.state["request"]
+        age = ((self.now - datetime.fromisoformat(state["created_at"])).total_seconds()
+               + time.monotonic() - self.started)
+        if age < 0 or age >= request["max_elapsed_seconds"]:
+            self.stop("capture_age_limit", True)
+        if self.calls >= request["max_requests_per_invocation"]:
+            self.stop("invocation_request_budget")
+        if state["budget"]["requests"] >= request["max_total_requests"]:
+            self.stop("total_request_budget", True)
+        self.checkpoint(key, MAX_CALL_SECONDS)
+        maximum = min(request["max_response_bytes"], request["max_total_bytes"]
+                      - state["budget"]["response_bytes"] - state["budget"]["unmeasured_reserved_bytes"])
+        if maximum <= 0:
+            self.stop("total_byte_budget", True)
+        return maximum, min(MAX_CALL_SECONDS, request["max_elapsed_seconds"] - age)
+
+    def _login(self, key):
+        # The intent and aggregate budgets survive interruption. No login payload,
+        # response, headers or secret-derived hash belongs in the capture journal.
+        request, budget = self.state["request"], self.state["budget"]
+        if budget.get("login_pending"):
+            self.stop("looker_login_unresolved", True)
+        maximum, timeout = self._limits(key)
+        maximum = min(maximum, 65536)
+        body = _login_body(self.client_login, request)
+        budget["login_pending"] = True
+        budget["requests"] += 1
+        self.calls += 1
+        save(self.root, self.state)
+        started = time.monotonic()
+        try:
+            code, headers, raw = self.transport(
+                "POST", request["source_instance"] + API + "/login", None, body, maximum, timeout)
+            need(type(raw) is bytes and len(raw) <= maximum, "login_response_limit")
+            budget["response_bytes"] += len(raw)
+            budget.pop("login_pending")
+            headers = {k.lower(): v for k, v in headers.items()}
+            need(type(code) is int and code == 200 and "location" not in headers
+                 and headers.get("content-type", "").split(";")[0].strip().lower() == "application/json",
+                 "login_response_rejected")
+            value = F.decode(raw)
+            ttl, token = value["expires_in"], value["access_token"]
+            need(type(ttl) is int and ttl > 0 and _valid_token(token)
+                 and value.get("token_type", "token").lower() in ("token", "bearer"), "login_token_rejected")
+            self.expires_at = started + ttl - min(15, ttl / 10)
+            need(time.monotonic() < self.expires_at, "login_token_expired")
+            self.token = token
+            self._protect(token)
+            if value.get("refresh_token"):
+                self._protect(value["refresh_token"])
+        except Exception:
+            if budget.get("login_pending"):
+                budget["unmeasured_reserved_bytes"] += maximum
+            self.stop("looker_login_failed", True)
+        save(self.root, self.state)
+
+    def verify_principal(self):
+        _, _, user = self.json_call("principal." + str(self.state["journal_revision"]),
+                                    "GET", API + "/user?fields=id")
+        need(type(user) is dict and set(user) == {"id"} and opaque(user["id"]),
+             "current_user_projection_rejected")
+        identity = self.state["source"]["identity"]
+        need(self.state["request"]["expected_user_id"] in (None, user["id"])
+             and identity.get("observed_user_id") in (None, user["id"]), "source_principal_changed")
+        identity.update(observed_user_id=user["id"],
+                        principal_verification="api_current_user_observed_not_effective_access")
+        save(self.root, self.state)
 
     def stop(self, code, blocked=False):
         self.state["status"] = "blocked" if blocked else "partial"
@@ -1127,8 +1229,10 @@ class Session:
                 "body_sha256": F.raw_sha(body) if body is not None else None,
             }
         )
-        matches = [o for o in state["operations"] if o["key"] == key]
-        op = matches[0] if matches else None
+        # A resumed operation can be followed by new identity checks. Its
+        # original slot remains unique even when two retries succeed together.
+        slot, op = next(((i, record) for i, record in enumerate(state["operations"], 1)
+                         if record["key"] == key), (None, None))
         if op:
             need(op["operation_sha256"] == identity, "operation_request_changed")
             if op["status"] == "complete":
@@ -1145,32 +1249,12 @@ class Session:
                 self.stop("retry_after_not_elapsed")
             if op["attempts"] >= request["max_attempts_per_operation"]:
                 self.stop("operation_attempt_limit", True)
-        age = (
-            (self.now - datetime.fromisoformat(state["created_at"])).total_seconds()
-            + time.monotonic()
-            - self.started
-        )
-        if age < 0 or age > request["max_elapsed_seconds"]:
-            self.stop("capture_age_limit", True)
-        if self.calls >= request["max_requests_per_invocation"]:
-            self.stop("invocation_request_budget")
-        if state["budget"]["requests"] >= request["max_total_requests"]:
-            self.stop("total_request_budget", True)
-        self.checkpoint(key, MAX_CALL_SECONDS)
-        maximum = min(
-            request["max_response_bytes"],
-            request["max_total_bytes"]
-            - state["budget"]["response_bytes"]
-            - state["budget"]["unmeasured_reserved_bytes"],
-        )
-        if maximum <= 0:
-            self.stop("total_byte_budget", True)
-        need(
-            type(self.token) is str
-            and 8 <= len(self.token) <= 16384
-            and re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", self.token),
-            "injected_token_required",
-        )
+        if self.client_login is not None and time.monotonic() >= self.expires_at:
+            self._login(key)
+            if base != API + "/user":
+                self.verify_principal()
+        maximum, timeout = self._limits(key)
+        need(_valid_token(self.token), "injected_token_required")
         if op is None:
             op = {
                 "key": key,
@@ -1181,19 +1265,23 @@ class Session:
                 "attempts": 0,
             }
             state["operations"].append(op)
+            slot = len(state["operations"])
         op.update(attempts=op["attempts"] + 1, status="intent")
         op.pop("not_before", None)
         state["budget"]["requests"] += 1
         self.calls += 1
         save(self.root, state)
         try:
+            if self.client_login is not None and time.monotonic() >= self.expires_at:
+                op["status"] = "failed"
+                self.stop("looker_login_expired_before_dispatch", True)
             code, headers, raw = self.transport(
                 method,
                 url,
                 self.token,
                 body,
                 maximum,
-                min(MAX_CALL_SECONDS, request["max_elapsed_seconds"] - age),
+                timeout,
             )
             need(
                 type(code) is int
@@ -1212,12 +1300,22 @@ class Session:
                 all(text(v, 4096) for v in headers.values()), "response_header_rejected"
             )
             need(
-                self.token.encode() not in raw
-                and all(self.token not in v for v in headers.values()),
+                all(secret not in raw and all(secret not in v.encode() for v in headers.values())
+                    for secret in self.private),
                 "response_contains_token",
             )
             need("location" not in headers, "source_location_not_followed")
             state["budget"]["response_bytes"] += len(raw)
+            if (code == 401 and metadata and self.client_login is not None
+                    and not state["budget"].get("login_retry_used")
+                    and op["attempts"] < request["max_attempts_per_operation"]):
+                # One explicit unauthorized metadata GET per capture. No query, render,
+                # SQL, ambiguous result or submitted POST is replayed.
+                state["budget"]["login_retry_used"] = True
+                op["status"] = "retryable"
+                self.expires_at = 0.0
+                save(self.root, state)
+                return self.call(key, method, path, payload, binary)
             if code not in (200, 202):
                 op.update(
                     status="retryable" if code == 429 else "failed",
@@ -1262,13 +1360,11 @@ class Session:
                     value = F.decode(raw)
                     F.secret_check(value)
                     F.safe_text(raw)
-                    need(
-                        self.token.encode() not in encoded(value),
-                        "decoded_response_contains_token",
-                    )
+                    decoded = encoded(value)
+                    need(all(secret not in decoded for secret in self.private), "decoded_response_contains_token")
             pin = F.write_once(
                 self.root,
-                f"response-{len(state['operations']):05d}-{op['attempts']:02d}.bin",
+                f"response-{slot:05d}-{op['attempts']:02d}.bin",
                 raw,
             )
             op.update(
@@ -1666,6 +1762,7 @@ def capture(
     directory,
     *,
     token=None,
+    client_login=None,
     transport=None,
     resume=False,
     allow_source_read=False,
@@ -1683,11 +1780,22 @@ def capture(
         not (request["queries"] or request["renders"]) or allow_source_query,
         "source_query_grant_required_for_queries_or_renders",
     )
+    if client_login is not None:
+        need(token is None, "looker_auth_method_conflict")
+        need(min(request['max_requests_per_invocation'], request['max_total_requests']) >= 3,
+             'looker_login_requires_budget_for_login_identity_and_read')
+        _login_body(client_login, request)
+        # Do not persist a credential duplicated in the public capture specification.
+        public = encoded(request)
+        need(all(encoded(client_login[k])[1:-1] not in public for k in ("client_id", "client_secret")),
+             "looker_private_input_in_request")
     root = F.private_directory(directory)
     with F.capture_lock(root):
         now = now or utcnow()
         if resume:
             state, output = load_latest(root, request)
+            need(state["producer"].get("client_login", False) == (client_login is not None),
+                 "looker_auth_method_changed")
             if state["status"] in ("complete", "blocked"):
                 return {
                     "status": state["status"],
@@ -1700,30 +1808,13 @@ def capture(
                 "new_capture_directory_required",
             )
             state = new_envelope(request, "rest", now)
+            if client_login is not None:
+                state["producer"]["client_login"] = True
             output = save(root, state)
         deadline = started + MCP_COMPILE_WORK_SECONDS if mcp_compile_checkpoint else None
-        session = Session(root, state, token, transport or default_transport, now, deadline)
+        session = Session(root, state, token, transport or default_transport, now, deadline, client_login)
         try:
-            _, _, user = session.json_call(
-                "principal." + str(state["journal_revision"]),
-                "GET",
-                API + "/user?fields=id",
-            )
-            need(
-                type(user) is dict and set(user) == {"id"} and opaque(user["id"]),
-                "current_user_projection_rejected",
-            )
-            identity = state["source"]["identity"]
-            need(
-                request["expected_user_id"] in (None, user["id"])
-                and identity.get("observed_user_id") in (None, user["id"]),
-                "source_principal_changed",
-            )
-            identity.update(
-                observed_user_id=user["id"],
-                principal_verification="api_current_user_observed_not_effective_access",
-            )
-            save(root, state)
+            session.verify_principal()
             dash, deps, before = session.snapshot("before")
             validate_scope(request, dash, deps)
             if "compilations" in request:
@@ -1870,6 +1961,7 @@ def main(argv=None):
             command.add_argument("--allow-source-compile", action="store_true")
             command.add_argument("--mcp-compile-checkpoint", action="store_true")
             command.add_argument("--token-stdin", action="store_true")
+            command.add_argument("--client-login-stdin", action="store_true")
             command.add_argument("--resume", action="store_true")
         elif name == "import-local":
             command.add_argument("--source-root", required=True, type=Path)
@@ -1886,15 +1978,24 @@ def main(argv=None):
                 "output": str(F.no_links(args.capture)),
             }
         else:
-            request = F.decode(F.read_file(args.request))
+            request_raw = F.read_file(args.request)
+            request = F.decode(request_raw)
             if args.command == "capture":
-                need(args.token_stdin, "injected_token_stdin_required")
-                raw = sys.stdin.buffer.read(16385)
-                need(len(raw) <= 16384, "token_input_limit")
+                need(args.token_stdin != args.client_login_stdin, "injected_token_stdin_required")
+                limit = 131072 if args.client_login_stdin else 16384
+                raw = sys.stdin.buffer.read(limit + 1)
+                need(len(raw) <= limit, "token_input_limit")
+                client_login = None
+                if args.client_login_stdin:
+                    client_login = F.decode(raw)
+                    need(type(client_login) is dict
+                         and client_login.pop("request_sha256", None) == F.raw_sha(request_raw),
+                         "looker_login_request_changed")
                 result = capture(
                     request,
                     args.directory,
-                    token=raw.decode("ascii"),
+                    token=raw.decode("ascii") if args.token_stdin else None,
+                    client_login=client_login,
                     resume=args.resume,
                     allow_source_read=args.allow_source_read,
                     allow_source_query=args.allow_source_query,

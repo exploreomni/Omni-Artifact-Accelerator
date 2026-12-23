@@ -2,7 +2,7 @@
 
 This is the **maintainer test** for Windows preview. End users open their workspace, say **Start Omni** and choose a goal. For setup or recovery see [Windows setup](windows-setup.md).
 
-The test runs on an operator-controlled Windows 11 x64 client or client VM. A managed runner can invoke the same command. Use an ordinary user account, a fixed local NTFS volume, PowerShell 5.1 or 7, Git and approved native x64 Python 3.9 or later. Keep the machine disconnected from customer services. Use a dedicated test profile without credentials and block outbound traffic at the host. The runner restricts environment variables and uses isolated Python. It does not provide network isolation.
+The test runs on an operator-controlled Windows 11 x64 client or client VM. A managed runner can invoke the same command. Use an ordinary user account, a fixed local NTFS volume, PowerShell 5.1 or 7, Git and approved native x64 Python 3.12 for the migration test. Keep the machine disconnected from customer services. Use a dedicated test profile without credentials and block outbound traffic at the host. The runner restricts environment variables and uses isolated Python. It does not provide network isolation.
 
 ## Run the local test
 
@@ -182,3 +182,11 @@ For each assistant session record the following fields from observed results.
 Keep immutable copies of each reviewed pair, including its manifest. Configure the host's new joint starts with `accelerator_start.py --release-manifest` and the chosen file. Store the selected manifest alongside the engagement outside the install tree. On resume use `--intent resume --project-manifest` with that original file. An unpinned older engagement continues on its saved copies. Keep standalone work independent.
 
 If a copy drifts, stop the affected operation, preserve local edits and compare the loaded skill identifiers against the retained pair. Add `--diagnostic` to the same setup invocation to share the redacted summary. Keep credentials, paths, journals and query data private. Restore matching copies side by side. To roll back, repoint new starts to the previous reviewed pair, reopen the assistant, verify the selected copies and repeat the tour and recovery checks. Never rewrite an existing journal, reauthorize a release from a diagnostic or repeat an uncertain write without checking the destination.
+
+## Check app storage on a disposable Windows account
+
+Use a standard Windows 11 x64 test account on fixed local NTFS, with a disposable installation, synthetic data and a network-isolated worker. The QA operator handles this test. Keep the analyst in chat. Never open, copy or relocate an existing profile or engagement.
+
+1. After test approval, run [the marker probe](../tests/native_windows_storage_probe.py) under the approved Python 3.12 with isolation enabled from each desktop host. Use **--create-disposable-marker** once per host. It creates an owner-only synthetic file in a new folder under local app data. Keep the returned random marker and identity digest in the private test log.
+2. In the normal editor, open the synthetic.txt file in the folder named OmniStorageTest- followed by the marker under local app data without saving. Confirm the marker text. Have the same host and a separate unpackaged process run the probe with **--inspect-marker** and that marker. Compare digests, which bind the resolved path, volume and file identity. Repeat after restart.
+3. Hold qualification on any missing marker or mismatch. Only a separately approved disposable app removal test can establish behavior on uninstall. Dispose of the temporary test account afterwards. An observed match never authorizes a profile move or relaxes the private storage checks.
