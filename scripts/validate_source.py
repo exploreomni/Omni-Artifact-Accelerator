@@ -209,6 +209,10 @@ CASE_TIMEOUTS.update({'context-packets': 90, 'design-intent': 90,
                       'experience-enforcement': 480})
 # The explicit existing-Node lane verifies its large native binary before use.
 CASE_TIMEOUTS['native-input-handoff'] = 60
+# Native managed previews took 620s and 346s alongside the model smoke suite.
+# Round up a 25% allowance for these two offline checks only. Even at 4x,
+# both fit the bounded worker and any earlier package deadline still wins.
+WINDOWS_PREVIEW_TIMEOUTS = {'dashboard-visual-native': 780, 'custom-chart-render': 450}
 NODE_CASE = 'native-input-handoff'
 WINDOWS = os.name == 'nt' and sys.platform == 'win32'
 PATH_DIAGNOSTIC = dict(
@@ -425,6 +429,41 @@ class SourceResult(unittest.TextTestResult):
         super().addSuccess(test)
 
 
+class DashboardResult(SourceResult):
+    """Measure reviewed dashboard methods without collecting arbitrary test labels."""
+    def __init__(self, *args, case, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.tracked = set(WINDOWS_EQUIVALENTS[case]).union(CHART_METHODS.get(case, ()))
+        self.method_seconds = {}
+
+    def startTest(self, test):
+        super().startTest(test)
+        self.method_start = time.monotonic()
+
+    def stopTest(self, test):
+        method = test.id().removeprefix('source_case.')
+        if method in self.tracked and not any(item is test for item, _ in self.skipped):
+            self.method_seconds[method] = round(time.monotonic() - self.method_start, 3)
+        super().stopTest(test)
+
+
+def _run_suite(name, module, node):
+    suite = unittest.defaultTestLoader.loadTestsFromModule(module)
+    timed = name in WINDOWS_EQUIVALENTS
+    resultclass = partial(DashboardResult, case=name) if timed else SourceResult
+    if timed:
+        started, cpu = time.monotonic(), time.process_time()
+    result = unittest.TextTestRunner(stream=sys.stdout, verbosity=2, resultclass=resultclass).run(suite)
+    summary = summarize(name, result, node)
+    if timed:
+        # CPU is for this Python process only. Neither clock controls pass/fail.
+        summary.update(run_mode='in_process', timeout_seconds=None, timing=dict(
+            suite_seconds=round(time.monotonic() - started, 3),
+            process_cpu_seconds=round(time.process_time() - cpu, 3),
+            method_seconds=result.method_seconds))
+    return summary
+
+
 def summarize(name, result, node):
     """Only the exact unavailable methods count as a documented exception."""
     runtime = CHART_METHODS.get(name, set())
@@ -501,10 +540,14 @@ def _utc():
 
 
 def run_case(name, transport, node=None, multiplier=1, deadline=None, queued_at=None):
-    timeout = CASE_TIMEOUTS.get(name, 30) * (multiplier if WINDOWS else 1)
+    timeout = CASE_TIMEOUTS.get(name, 30)
+    if WINDOWS:
+        timeout = WINDOWS_PREVIEW_TIMEOUTS.get(name, timeout) * multiplier
     started = time.monotonic()
     check = dict(case=name, passed=False, status='FAILED', required_coverage=False, exit_code=None,
                  queued_at=queued_at or _utc(), started_at=None, timeout_seconds=timeout, cleanup='not_started')
+    if name in WINDOWS_EQUIVALENTS:
+        check['run_mode'] = 'bounded_child'
     selected = name == NODE_CASE or (name in CHART_METHODS and node is not None)
     try:
         if deadline is not None and started >= deadline:
@@ -546,6 +589,9 @@ def run_case(name, transport, node=None, multiplier=1, deadline=None, queued_at=
                     raise ValueError()
                 if summary['status'] != 'FAILED' and not _managed_coverage(name, summary):
                     raise ValueError()
+                if name in WINDOWS_EQUIVALENTS:
+                    # The parent owns the actual deadline, including any package cap.
+                    summary.update(run_mode='bounded_child', timeout_seconds=timeout)
                 if WINDOWS and summary.get('diagnostic') == PATH_DIAGNOSTIC['diagnostic']:
                     if result.returncode == 0 or summary['status'] != 'FAILED':
                         raise ValueError()
@@ -728,9 +774,7 @@ def _main(parser, args):
             module = load("source_case", CASES[args.case])
             if args.case in CHART_METHODS and node is not None:
                 module.RUN_NODE = partial(run_chart_node, node)
-            result = unittest.TextTestRunner(stream=sys.stdout, verbosity=2, resultclass=SourceResult).run(
-                unittest.defaultTestLoader.loadTestsFromModule(module))
-            summary = summarize(args.case, result, node)
+            summary = _run_suite(args.case, module, node)
             _print_summary(summary)
             return int(not summary['passed'])
         return 0

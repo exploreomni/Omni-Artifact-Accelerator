@@ -20,7 +20,12 @@ class ConnectionJourney(unittest.TestCase):
         self.home = Path(tmp.name).resolve() / 'Local User'
         self.home.mkdir(mode=0o700)
         self.env = {k: v for k, v in os.environ.items() if k.upper() in ('SYSTEMROOT', 'WINDIR', 'PATH', 'LANG')}
-        self.env.update(HOME=str(self.home), USERPROFILE=str(self.home), LOCALAPPDATA=str(self.home))
+        self.local = self.home
+        if os.name == 'nt':
+            # Keep the project and the synthetic app-data root separate.
+            self.local = self.home.parent / 'local'
+            self.local.mkdir()
+        self.env.update(HOME=str(self.home), USERPROFILE=str(self.home), LOCALAPPDATA=str(self.local))
 
     def invoke(self, script, *args, stdin=b'', status=0):
         reply = subprocess.run([sys.executable, '-I', '-S', '-B', str(script), *map(str, args)],
@@ -30,7 +35,7 @@ class ConnectionJourney(unittest.TestCase):
         return json.loads(reply.stdout)
 
     def test_profile_ready_across_checkouts_without_verifying_remote_access(self):
-        parent = self.home
+        parent = self.local
         if sys.platform == 'darwin':
             parent = self.home / 'Library/Application Support'
             parent.mkdir(parents=True, mode=0o700)
@@ -104,6 +109,13 @@ class ConnectionJourney(unittest.TestCase):
                 origins[op] = 'https://' + side + '.example.invalid'
                 opts = dict(account='demo-' + side, profile='shop', origin=origins[op],environment='local')
                 step = entries[index].private_profile_step
+                if side == 'omni':
+                    before = launch.call_count
+                    guide = step(current, inventory, 'fields', credential_names=['OMNI_API_KEY'])
+                    hints = guide['field_guide']['name_hints']
+                    self.assertEqual(list(hints), ['OMNI_API_KEY'])
+                    self.assertEqual(list(hints.values()), fields)
+                    self.assertEqual(before, launch.call_count)
                 opened = step(current, inventory, 'open', **opts)
                 self.assertEqual(opened['status'], 'template_created')
                 self.assertFalse(launch.call_args.kwargs['shell'])
@@ -114,6 +126,14 @@ class ConnectionJourney(unittest.TestCase):
                     self.assertEqual(command[:-1], ['/usr/bin/open', '-a', '/System/Applications/TextEdit.app'])
                 path = Path(command[-1])
                 self.assertEqual(path.suffix, '.env')
+                before = launch.call_count
+                original = path.read_bytes()
+                for action in ('not_visible', 'different_file'):
+                    held = step(current, inventory, action, **opts)
+                    self.assertFalse(held['credentials_checked'] or held['access_verified'])
+                    self.assertFalse(inventory[side]['accounts'])
+                    self.assertEqual(launch.call_count, before)
+                    self.assertEqual(path.read_bytes(), original)
                 blank = step(current, inventory, 'saved', **opts)
                 self.assertFalse(blank['credentials_checked'])
                 self.assertFalse(inventory[side]['accounts'])

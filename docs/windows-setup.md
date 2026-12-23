@@ -24,7 +24,7 @@ For a new 1:1 Sigma analysis use the [same starter request](../README.md#try-a-s
 
 ## What the assistant checks
 
-Follow [Start Omni](../skills/omni-artifact-accelerator/references/start-omni.md). Answer setup questions in chat. If you choose [private API setup](../skills/omni-artifact-accelerator/references/api-setup.md), the assistant opens Notepad for you. Save the file and reply **Saved**. If you do not see it, say **It didn’t open**.
+Follow [Start Omni](../skills/omni-artifact-accelerator/references/start-omni.md). Answer setup questions in chat. If you choose [private API setup](../skills/omni-artifact-accelerator/references/api-setup.md), the assistant opens Notepad for you. Check the prefilled address first. If the tab is empty or the address differs, leave it unchanged and choose **The file looks different**. If you do not see the file, say **It didn’t open**. For Looker or Omni you can choose **Compare field names** without sharing your file. Once you have filled in the correct file, save it and reply **Saved**.
 
 **Assistant diagnostics only.** Locate the approved local Python interpreter and run `analyst_project.py workspace-setup` with the selected parent as `--workspace` under isolated Python.
 
@@ -75,6 +75,6 @@ These are optional package maintenance diagnostics. End users can complete onboa
 
 Check the final JSON line even when a focused command exits successfully. Any documented platform or runtime exclusion returns `PENDING` with `passed: true` and `required_coverage: false`. These cases stay separate from failures and prevent full package sign-off. The packaged CLI exclusions remain pending even when Node is selected.
 
-Compare repeated isolated and package timings on the same Windows 11 laptop, recording build, hardware, competing jobs and any external limit. On native Windows, an explicit `--windows-timeout-multiplier` from 1 to 4 bounds a focused rerun or scales each package case once. For example, `py -3 -I -S -B scripts/validate_source.py --case custom-chart-render --windows-timeout-multiplier 3` gives that 120-second case 360 seconds. Without the option, focused checks run in-process and package checks use their original limits.
+Compare repeated isolated and package timings on the same Windows 11 laptop, recording build, hardware, competing jobs and any external limit. On native Windows, an explicit `--windows-timeout-multiplier` from 1 to 4 bounds a focused rerun or scales each package case once. For example, `py -3 -I -S -B scripts/validate_source.py --case custom-chart-render --windows-timeout-multiplier 3` gives that case 1,350 seconds. Start with a multiplier of 1. The two managed Windows cases allow 450 seconds for custom render and 780 seconds for dashboard visual preview before scaling. Without the option, focused checks run in-process and package checks use the platform limits. The overall package deadline still applies.
 
 For package runs only, `--package-timeout-seconds 1680` reserves two minutes of a 30-minute job for cleanup and reporting. A case that hits its deadline reports `TIMEOUT`. Remaining cases after the budget expires report `UNRUN`. Cleanup failures stay distinct. Checkpoints are beside the report under `<report>.progress`. If the suite cannot fit, use a longer approved job budget. Release requires a complete run with no pending, timed-out or unrun cases.

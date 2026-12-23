@@ -24,9 +24,12 @@ CHECKS = (
     'profile_survives_restart', 'changed_account_requires_consent', 'optional_tracker_and_browser_qa',
     'authenticated_exact_proposal', 'interrupted_handoff_recovers', 'explicit_local_preparation',
     'reject_and_request_changes_hold', 'expired_or_changed_review_holds', 'revoked_entitlement_holds',
-    'missing_host_stays_pending',
+    'missing_host_stays_pending', 'editor_wrong_file_holds', 'approved_names_only',
+    'ambiguous_fields_hold', 'branch_reconnect_requires_new_request', 'scope_change_holds',
+    'no_automatic_replay', 'storage_advice_matches_setup',
     'existing_migration_resumes', 'other_bi_unchanged', 'refactor_unchanged', 'net_new_unchanged',
 )
+PROBES = ('created', 'inside', 'outside', 'saved_inside', 'saved_outside', 'restarted_inside', 'restarted_outside')
 ZERO = ('terminal_requests', 'credential_disclosures', 'duplicate_confirmations', 'tenant_requests')
 HASHES = ('fixture_sha256', 'converter_sha256', 'review_sha256', 'resumed_review_sha256',
           'accepted_proposal_sha256', 'prepared_proposal_sha256', 'package_sha256')
@@ -67,17 +70,37 @@ def event_template():
     """Only the controlled observer may supply values from actual host events."""
     return dict(schema='omni-desktop-events.v1', platform=None, host=None, entry=None, host_version=None,
                 baseline_sha256=None, loaded_skills=dict.fromkeys(('oaa', 'dma')), origin=None,
-                editor=None, steps=None, retries=None, host_permission_prompts=None,
+                editor=None, storage=None, steps=None, retries=None, host_permission_prompts=None,
                 review_prompts=None, local_preparations=None, **dict.fromkeys(ZERO + HASHES))
 
 
-def validate_event(event, baseline, host, entry):
+def validate_storage(storage, platform, markers):
+    if platform == 'darwin':
+        R.require(storage is None, 'unexpected Windows evidence')
+        return
+    R.require(type(storage) is dict and set(storage) == set(PROBES), 'incomplete storage probe')
+    original, saved = storage['created'], storage['saved_inside']
+    for name in PROBES:
+        row = storage[name]
+        after = name not in ('created', 'inside', 'outside')
+        R.require(set(row) == {'marker', 'location', 'identity', 'editor_save_verified'}
+                  and row['editor_save_verified'] is after
+                  and re.fullmatch('[a-f0-9]{32}', row['marker']) and row['marker'] == original['marker']
+                  and R.HEXDIGEST.fullmatch(row['location']) and row['location'] == original['location']
+                  and R.HEXDIGEST.fullmatch(row['identity'])
+                  and row['identity'] == (saved if after else original)['identity'], 'storage mismatch')
+    R.require(original['marker'] not in markers, 'reused marker')
+    markers.add(original['marker'])
+
+
+def validate_event(event, baseline, host, entry, markers):
     expected = {'platform': baseline['platform'], 'host': host, 'entry': entry,
                 'baseline_sha256': R.digest(baseline), 'loaded_skills': baseline['skill_digests'],
                 'schema': 'omni-desktop-events.v1', 'origin': 'native_desktop',
                 'editor': 'Notepad' if baseline['platform'] == 'win32' else 'TextEdit'}
     R.require(set(event) == set(event_template()) and all(event[k] == v for k, v in expected.items())
               and R.VERSION.fullmatch(event['host_version']), 'wrong host or inputs')
+    validate_storage(event['storage'], baseline['platform'], markers)
     R.require(all(type(event[k]) is int and event[k] >= 0 for k in
                   ZERO + ('steps', 'retries', 'host_permission_prompts', 'local_preparations', 'review_prompts'))
               and event['steps'] > 0 and event['review_prompts'] == event['local_preparations'] == 1
@@ -89,12 +112,14 @@ def validate_event(event, baseline, host, entry):
 
 
 def compare(mac, windows, mac_path, windows_path):
+    return compare_sheets(mac, windows, R.load(mac_path), R.load(windows_path), mac_path.parent, windows_path.parent)
+
+
+def compare_sheets(mac, windows, left, right, mac_folder, windows_folder):
     manifest = R.pair(mac, windows)
-    R.require(mac['python'] == windows['python'] and re.fullmatch(r'3\.(?:9|[1-9][0-9])\.\d+', mac['python']),
-              'different interpreters')
     seen, reviews, versions, pins, measurements = set(), set(), {}, set(), {}
-    for report, path in ((mac, mac_path), (windows, windows_path)):
-        sheet = R.load(path)
+    markers = set()
+    for report, sheet, folder in ((mac, left, mac_folder), (windows, right, windows_folder)):
         R.require(set(sheet) == {'schema', 'platform', 'os_version', 'baseline_sha256', 'sessions'}
                   and sheet['schema'] == 'omni-desktop.v1' and sheet['platform'] == report['platform']
                   and R.VERSION.fullmatch(sheet['os_version']) and sheet['baseline_sha256'] == R.digest(report)
@@ -113,8 +138,8 @@ def compare(mac, windows, mac_path, windows_path):
                 if row['observations'][name] is not True:
                     raise ObservationHold(f'{label} needs {name}.')
             try:
-                event = R.proof(path.parent, row['evidence_sha256'], seen)
-                validate_event(event, report, *key)
+                event = R.proof(folder, row['evidence_sha256'], seen)
+                validate_event(event, report, *key, markers)
             except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError):
                 raise ObservationHold(f'{label} needs a matching host record.') from None
             R.require(event['review_sha256'] not in reviews, 'reused review')

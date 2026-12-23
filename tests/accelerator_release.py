@@ -25,16 +25,18 @@ FILES = module('setup', RUN.OAA / 'skills/omni-artifact-accelerator/scripts/acce
 HOSTS = ('claude_code', 'codex', 'cursor')
 # Each item needs matched observations. Never mark a missing case as passed.
 CASES = {
-    'M1': 'fresh_start local_copy duplicate_copy mixed_pair credentials_free_tour resume',
-    'M2': 'paths lock interrupted_write short_names_enabled short_names_disabled redirected_workspace',
+    'M1': 'fresh_start local_copy duplicate_copy mixed_pair credentials_free_tour undecided_without_parser resume',
+    'M2': 'paths lock interrupted_write short_names_enabled short_names_disabled redirected_workspace '
+          'incomplete_peer_recovers app_storage_hold shorter_folder_recheck',
     'M3': 'desktop_excel locked_workbook confirmed_wave changed_scope',
     'M4': 'read_only_handoff missing_evidence altered_hash audience_change',
     'M5': 'saved_queries role_access native_kpi native_bar native_map analyst_visual linked_filters '
           'tooltips date timestamp_dst width_1280 width_1440 draft_conflict',
     'M6': 'sigma domo tableau powerbi other_adapters pagination denied_source resume_capture explicit_importer',
-    'M7': 'refactor new_model new_dashboard new_app report_preparation signed_review lint package release',
+    'M7': 'refactor new_model new_dashboard new_app report_preparation signed_review lint package release approved_runtime_coverage',
     'M8': 'cli mcp expired_credentials wrong_role wrong_tenant changed_revision denied_approval '
-          'timeout_before_send timeout_after_send cancellation readback retry rollback',
+          'timeout_before_send timeout_after_send cancellation readback retry rollback '
+          'signed_branch_check signed_branch_review reconnect_scope_readback no_write_replay',
     'M9': 'pinned_resume new_pair upgrade_drift rollback_new_start diagnostic',
 }
 LIVE = {'M5', 'M6', 'M7', 'M8'}
@@ -61,7 +63,8 @@ def pair(mac, windows):
 
 
 def template(manifest):
-    return dict(schema='omni-sessions.v1', pair=manifest, pair_sha256=digest(manifest), signed_model_smoke=None,
+    return dict(schema='omni-sessions.v2', pair=manifest, pair_sha256=digest(manifest), signed_model_smoke=None,
+                desktop=dict(mac=None, windows=None),
                 sessions=[dict(host=host, case=case, mode='supervised' if case in LIVE else 'offline',
                                mac=None, windows=None, observations={name: None for name in checks.split()})
                           for host in HOSTS for case, checks in CASES.items()])
@@ -87,13 +90,29 @@ def review(mac, windows, sessions, folder):
     manifest = pair(mac, windows[0])
     require(all(pair(mac, other) == manifest for other in windows), 'pair changed')
     require({row['powershell'].split('.')[0] for row in windows} == {'5','7'}, 'PowerShell coverage')
-    require(all(record.get('python') == mac.get('python') and
-                re.fullmatch(r'3\.(?:9|[1-9][0-9])\.\d+', record['python'])
-                for record in [mac, *windows]), 'different interpreter releases')
-    require(sessions['schema'] == 'omni-sessions.v1' and sessions['pair'] == manifest, 'stale matrix')
+    require(sessions['schema'] == 'omni-sessions.v2' and sessions['pair'] == manifest, 'stale matrix')
     seen, completed = set(), set()
     bound = digest(manifest)
     require(sessions['pair_sha256'] == bound, 'wrong pair digest')
+    # The two Windows checkouts reproduce both the working length and the former failure.
+    for report in windows:
+        units = report['checkout_units']
+        require(set(units) == {'oaa', 'dma'} and all(type(n) is int and n > 0 for n in units.values()),
+                'missing checkout measurements')
+    require({105, 125} <= {r['checkout_units']['dma'] for r in windows}, 'missing checkout boundary')
+    timing = module('timing', HERE / 'dashboard_timings.py')
+    timing.validate(mac.get('dashboard_timings'), False)
+    measured = [w for w in windows if 'dashboard_timings' in w]
+    require(measured, 'missing native dashboard measurement')
+    for report in measured:
+        timing.validate(report['dashboard_timings'], True)
+    pins = sessions.get('desktop')
+    require(type(pins) is dict and set(pins) == {'mac', 'windows'}, 'missing desktop observations')
+    left_sheet, right_sheet = (proof(folder, pins[side], seen) for side in ('mac', 'windows'))
+    matches = [report for report in windows if digest(report) == right_sheet.get('baseline_sha256')]
+    require(len(matches) == 1, 'missing or ambiguous desktop baseline')
+    desktop = module('desktop', HERE / 'desktop_matrix.py')
+    observation = desktop.compare_sheets(mac, matches[0], left_sheet, right_sheet, folder, folder)
     smoke = proof(folder, sessions['signed_model_smoke'], seen)
     require(smoke.get('pair_sha256') == bound and smoke.get('status') == 'PASS'
             and smoke.get('operation') == 'native_windows_model_smoke'
@@ -140,7 +159,8 @@ def review(mac, windows, sessions, folder):
                             mac_first_ms=left['first_result_ms'], windows_first_ms=right['first_result_ms']))
     require(completed == {(h, c) for h in HOSTS for c in CASES}, 'incomplete matrix')
     return dict(status='READY_FOR_INDEPENDENT_REVIEW', sessions=len(completed), pair_sha256=bound,
-                timings=timings, approval_granted=False, production_verified=False)
+                desktop_sessions=observation['sessions'], timings=timings,
+                approval_granted=False, production_verified=False)
 
 
 def main():

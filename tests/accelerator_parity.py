@@ -5,6 +5,7 @@ A portable rehearsal never qualifies Windows. A native run requires clean commit
 """
 import argparse
 from datetime import datetime, timezone
+import hashlib
 import importlib.util
 import json
 import os
@@ -50,6 +51,7 @@ NATIVE_FILE_TESTS = frozenset({
 })
 LOCAL = (
     ('oaa', 'connection_journey', 4),
+    ('dma', 'branch_recovery_journey', 4),
     ('oaa', 'test_sigma_chat_review', 20),
     ('dma', 'test_sigma_chat_review', 15),
     ('oaa', 'test_lightdash_capture', 11),
@@ -71,10 +73,10 @@ LOCAL = (
     ('oaa', 'test_sigma_destination', 10),
     ('oaa', 'test_sigma_pilot', 10),
     ('dma', 'test_migration_routing', 11),
-    ('oaa', 'test_accelerator_start', 21),
-    ('dma', 'test_accelerator_start', 21),
-    ('oaa', 'test_windows_paths', 8),
-    ('dma', 'test_windows_paths', 8),
+    ('oaa', 'test_accelerator_start', 23),
+    ('dma', 'test_accelerator_start', 23),
+    ('oaa', 'test_windows_paths', 15),
+    ('dma', 'test_windows_paths', 15),
     ('oaa', 'test_accelerator_workspace', 6),
     ('dma', 'test_accelerator_workspace', 6),
     ('oaa', 'test_accelerator_tour', 12),
@@ -89,18 +91,19 @@ LOCAL = (
     ('dma', 'test_interview_recovery', 9),
     ('oaa', 'test_interview_decisions', 4),
     ('dma', 'test_interview_decisions', 4),
-    ('oaa', 'test_chat_setup', 7),
-    ('dma', 'test_chat_setup', 7),
-    ('oaa', 'test_api_setup', 20),
-    ('dma', 'test_api_setup', 20),
+    ('oaa', 'test_chat_setup', 9),
+    ('dma', 'test_chat_setup', 9),
+    ('oaa', 'test_api_setup', 21),
+    ('dma', 'test_api_setup', 21),
     ('dma', 'test_guided_joint_assessment', 6),
     ('oaa', 'priority_workbook_journey', 1),
-    ('oaa', 'test_parity_runner', 10),
-    ('oaa', 'test_desktop_matrix', 7),
+    ('oaa', 'test_parity_runner', 12),
+    ('oaa', 'test_desktop_matrix', 8),
+    ('oaa', 'test_dashboard_timings', 4),
     ('oaa', 'test_windows_translation', 8),
     ('oaa', 'test_windows_offline_preparation', 2),
     ('oaa', 'test_windows_dashboard_replay', 2),
-    ('oaa', 'test_windows_release', 12),
+    ('oaa', 'test_windows_release', 13),
     ('oaa', 'test_windows_connected_sources', 7),
     ('oaa', 'test_windows_managed_delivery', 9),
     ('dma', 'test_windows_execution', 10),
@@ -123,6 +126,11 @@ def isolated_environment(work):
     env = {k: v for k, v in os.environ.items() if k.upper() in allowed}
     for name in ('TEMP', 'TMP', 'TMPDIR', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA'):
         env[name] = str(work)
+    if os.name == 'nt':
+        # The workspace guard refuses an app-data root, even in an isolated run.
+        for name, leaf in (('LOCALAPPDATA', 'local'), ('APPDATA', 'roaming')):
+            (work / leaf).mkdir()
+            env[name] = str(work / leaf)
     env.update(GIT_TERMINAL_PROMPT='0', GIT_OPTIONAL_LOCKS='0', GIT_CONFIG_NOSYSTEM='1')
     return env
 
@@ -135,7 +143,39 @@ def source(root, env):
     head = git('rev-parse', '--verify', 'HEAD')
     if not re.fullmatch('[a-f0-9]{40}|[a-f0-9]{64}', head) or Path(git('rev-parse', '--show-toplevel')).resolve() != root:
         raise ValueError('checkout')
-    return dict(revision=head, clean=not git('status', '--porcelain', '--untracked-files=all'))
+    clean = not git('status', '--porcelain', '--untracked-files=all')
+    if clean:
+        verify_checkout(root, git('ls-files', '--stage', '-z'))
+    return dict(revision=head, clean=clean)
+
+
+def verify_checkout(root, index):
+    """Git can call a normalized checkout clean. Compare each actual file to its indexed blob."""
+    if not index or not index.endswith('\0'):
+        raise ValueError('missing tracked files')
+    for row in index[:-1].split('\0'):
+        header, name = row.split('\t', 1)
+        mode, oid, stage = header.split()
+        parts = name.split('/')
+        if (mode not in ('100644', '100755') or stage != '0' or '\\' in name or ':' in name
+                or any(part in ('', '.', '..') for part in parts)
+                or not re.fullmatch('[0-9a-f]{40}|[0-9a-f]{64}', oid)):
+            raise ValueError('unsupported index entry')
+        path = root
+        for part in parts:
+            path = path / part
+            if path.is_symlink() or (os.name == 'nt' and path.is_junction()):
+                raise ValueError('linked checkout entry')
+        if not path.is_file():
+            raise ValueError('incomplete checkout')
+        # Use the repository's Git object format solely for file identity.
+        check = hashlib.new('sha1' if len(oid) == 40 else 'sha256', usedforsecurity=False)
+        check.update(f'blob {path.stat().st_size}\0'.encode('ascii'))
+        with path.open('rb') as stream:
+            for block in iter(lambda: stream.read(1024 * 1024), b''):
+                check.update(block)
+        if check.hexdigest() != oid:
+            raise ValueError('checkout bytes differ')
 
 
 def summary(name, code, log, expected, native):
@@ -169,7 +209,9 @@ def summary(name, code, log, expected, native):
 
 
 def run_suite(roots, env, repo, name, expected, native):
-    if name in JOURNEYS:
+    if (repo, name) == ('dma', 'branch_recovery_journey'):
+        args = ['tests/branch_recovery_journey.py', '--oaa-checkout', str(roots['oaa'])]
+    elif name in JOURNEYS:
         args = ['tests/' + name + '.py', '--dma-checkout', str(roots['dma'])]
     elif name.startswith('native_'):
         args = ['tests/' + name + '.py', '-v']
@@ -226,12 +268,19 @@ def entry(roots, env, work):
 def run(args, report, work):
     roots = {'oaa': OAA, 'dma': args.dma_checkout.resolve(strict=True)}
     native = os.name == 'nt'
+    report['checkout_units'] = {k: len(str(path).encode('utf-16-le')) // 2 for k, path in roots.items()}
     env = isolated_environment(work)
     report['sources'] = {k: source(v, env) for k, v in roots.items()}
     if not args.rehearsal and any(not r['clean'] for r in report['sources'].values()):
         raise ValueError('use clean versions')
     report['stage'] = 'paired entry'
     report['skill_digests'] = entry(roots, env, work)
+    if args.measure_dashboards:
+        report['stage'] = 'dashboard timing'
+        spec = importlib.util.spec_from_file_location('dashboard_timings', Path(__file__).with_name('dashboard_timings.py'))
+        timing = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(timing)
+        report['dashboard_timings'] = timing.measure(roots, env, PY, native)
     suites = cases(native)
     for repo, name, expected in suites:
         key = repo + '/' + name
@@ -279,7 +328,7 @@ def compare(mac, windows):
                     or not re.fullmatch('[a-f0-9]{64}', result['skill_digests'][key])):
                 raise ValueError('unidentified or modified checkout')
         version = result.get('python')
-        if (not isinstance(version, str) or not re.fullmatch(r'3\.(?:9|[1-9][0-9])\.\d+', version)
+        if (not isinstance(version, str) or not re.fullmatch(r'3\.12\.\d+', version)
                 or version != mac.get('python')):
             raise ValueError('missing or different Python releases')
         suites = result['suites']
@@ -325,11 +374,15 @@ def main():
     parser.add_argument('--rehearsal', action='store_true', help='Allow local edits and a portable host. Never certify Windows.')
     parser.add_argument('--work-root', type=Path, default=Path(tempfile.gettempdir()))
     parser.add_argument('--shell-version', default='')
+    parser.add_argument('--measure-dashboards', action='store_true',
+                        help='Measure the two desktop cases alone and alongside the isolated DMA smoke tests.')
     parser.add_argument('--compare', type=Path, nargs=2, metavar=('MAC_JSON', 'WINDOWS_JSON'),
                         help='Compare completed offline runs on clean copies without running tests.')
     args = parser.parse_args()
-    if sys.version_info < (3, 9):
-        parser.error('Python 3.9 or later is required.')
+    if sys.version_info[:2] != (3, 12):
+        parser.error('Use the reviewed Python 3.12 interpreter for this paired check.')
+    if args.measure_dashboards and args.compare:
+        parser.error('Measure dashboard times during a run, then compare saved reports.')
     if not sys.flags.isolated or not sys.flags.no_site or not sys.dont_write_bytecode:
         parser.error('Run with approved Python -I -S -B.')
     if args.compare:
@@ -349,6 +402,8 @@ def main():
         report['powershell'] = args.shell_version
     parent = args.work_root.absolute()
     if os.name == 'nt':
+        if not args.rehearsal and not re.fullmatch(r'(5\.1|7\.\d+)(\.\d+){0,2}', args.shell_version):
+            parser.error('Use the paired PowerShell runner to record the native shell version.')
         report['windows_build'] = sys.getwindowsversion().build
         path = OAA / 'skills/omni-artifact-accelerator/scripts/windows_files.py'
         spec = importlib.util.spec_from_file_location('host_files', path)
@@ -356,10 +411,14 @@ def main():
         spec.loader.exec_module(win)
         try:
             win.check_workspace(parent)
+            for name in ('OneDrive', 'OneDriveCommercial', 'OneDriveConsumer', 'Dropbox'):
+                if os.environ.get(name) and parent.is_relative_to(Path(os.environ[name])):
+                    raise ValueError('synced work folder')
             args.dma_checkout = win.no_links(args.dma_checkout)
             win.check_workspace(OAA)
+            win.check_workspace(args.dma_checkout)
         except (OSError, ValueError):
-            parser.error('Use direct paths on fixed local NTFS with Windows 11 x64 and native x64 Python 3.9+.')
+            parser.error('Use direct paths on fixed local NTFS with Windows 11 x64 and native x64 Python 3.12.')
 
     if not parent.is_dir():
         parser.error('Choose an existing local folder for temporary files.')
@@ -375,7 +434,7 @@ def main():
     try:
         with tempfile.TemporaryDirectory(prefix='q-' if os.name == 'nt' else 'Omni QA ', dir=parent) as tmp:
             report['status'] = run(args, report, Path(tmp).resolve())
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, subprocess.SubprocessError) as error:
         report.update(status='BLOCKED', error=type(error).__name__)
     report['seconds'] = round(time.monotonic() - start, 1)
     path = parent / datetime.now(timezone.utc).strftime('Omni-local-%Y%m%d-%H%M%S-%f.json')
