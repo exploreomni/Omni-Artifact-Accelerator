@@ -1,3 +1,5 @@
+# Keep every distributed byte intact, including root files, CI inputs and locks.
+* -text
 # Check out reviewed skill and test bytes exactly, even with core.autocrlf enabled.
 skills/** -text
 scripts/** -text

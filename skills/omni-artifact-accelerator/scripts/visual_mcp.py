@@ -375,6 +375,13 @@ def _source_values(command, provider):
     else:
         origin = command.config['source_origin']
     values = helper.credentials(provider, profile, origin)
+    if provider == 'looker':
+        if command.allow_login:
+            workflow.need(set(values) == {'LOOKER_CLIENT_ID', 'LOOKER_CLIENT_SECRET'},
+                          'host.looker_client_pair_required')
+            return dict(origin=origin, request_sha256=command.request['sha256'],
+                        client_id=values['LOOKER_CLIENT_ID'], client_secret=values['LOOKER_CLIENT_SECRET'])
+        workflow.need(set(values) == {'LOOKER_ACCESS_TOKEN'}, 'host.looker_login_not_authorized')
     # The profile schema stays fixed even if the approved host names a
     # different connector-specific environment variable at startup.
     if provider == 'powerbi':
@@ -554,10 +561,17 @@ class PowerBICommand(SigmaCommand):
 class LookerCommand(SigmaCommand):
     """Run a pinned Looker request with the operation grants selected at startup."""
     def __init__(self, project, executable, request, directory, runner=None,
-                 token_env="LOOKER_ACCESS_TOKEN", allow_query=False, allow_compile=False):
+                 token_env="LOOKER_ACCESS_TOKEN", allow_query=False, allow_compile=False, allow_login=False):
         super().__init__(project, executable, request, directory, runner)
-        workflow.need(type(token_env) is str and re.fullmatch(r"LOOKER_[A-Z0-9_]+", token_env),
+        workflow.need(type(token_env) is str and re.fullmatch(r"LOOKER_[A-Z0-9_]+", token_env)
+                      and token_env not in ('LOOKER_CLIENT_ID', 'LOOKER_CLIENT_SECRET'),
                       "host.looker_token_variable_required")
+        workflow.need(type(allow_login) is bool and (not allow_login or token_env == 'LOOKER_ACCESS_TOKEN'),
+                      'host.looker_auth_method_conflict')
+        self.allow_login = allow_login
+        # Windows isolates the child in _windows_capture. Preserve the injected
+        # host runner contract for test doubles and approved adapters.
+        self.isolate_child = self.runner is subprocess.run
         workflow.need(type(allow_query) is bool, "host.looker_query_grant_required")
         self.token_env, self.allow_query = token_env, allow_query
         self.script = Path(__file__).resolve().parents[2] / "omni-artifact-translator/scripts/looker_capture.py"
@@ -567,6 +581,11 @@ class LookerCommand(SigmaCommand):
             workflow.need(path.is_file(), "host.looker_capture_unavailable")
             self.runtime_pins[path] = workflow.ap.digest(path.read_bytes())
         selected = workflow.load(self.root, request)
+        if allow_login:
+            for name in ('max_requests_per_invocation', 'max_total_requests'):
+                if name in selected:
+                    workflow.need(type(selected[name]) is int and selected[name] >= 3,
+                                  'host.looker_login_requires_budget_for_login_identity_and_read')
         self.compile_only = bool(selected.get("compilations"))
         workflow.need(type(allow_compile) is bool and (not self.compile_only or allow_compile),
                       "host.looker_compile_not_authorized")
@@ -580,11 +599,22 @@ class LookerCommand(SigmaCommand):
         for path, digest in self.runtime_pins.items():
             workflow.ap.no_links(path)
             workflow.need(workflow.ap.digest(path.read_bytes()) == digest, "host.capture_runtime_changed")
-        token = _source_values(self, "looker").get(self.token_env)
-        workflow.need(type(token) is str and 0 < len(token) <= 16384 and not any(c.isspace() for c in token),
-                      "host.looker_token_required")
         args = [self.executable, str(self.script), "capture", "--request", str(request),
-                "--directory", str(self.directory), "--allow-source-read", "--token-stdin"]
+                "--directory", str(self.directory), "--allow-source-read"]
+        if self.isolate_child:
+            args[1:1] = ['-I', '-S', '-B']
+        if self.allow_login:
+            workflow.need(getattr(self, 'api_profile', None) is not None, 'host.looker_login_profile_required')
+            # Only the selected origin-bound pair goes to the pinned capture process.
+            # Bind the exact request bytes again on the child side before login.
+            private_input = json.dumps(_source_values(self, "looker")).encode('ascii')
+            args.append('--client-login-stdin')
+        else:
+            token = _source_values(self, "looker").get(self.token_env)
+            workflow.need(type(token) is str and 0 < len(token) <= 16384 and not any(c.isspace() for c in token),
+                          "host.looker_token_required")
+            private_input = token.encode()
+            args.append('--token-stdin')
         if self.compile_only:
             args.extend(["--allow-source-compile", "--mcp-compile-checkpoint"])
         elif self.allow_query:
@@ -595,7 +625,7 @@ class LookerCommand(SigmaCommand):
                if k in os.environ}
         env["PYTHONNOUSERSITE"] = "1"
         try:
-            result = self.runner(args, shell=False, input=token.encode(), capture_output=True,
+            result = self.runner(args, shell=False, input=private_input, capture_output=True,
                                  timeout=60, env=env)
         except subprocess.TimeoutExpired:
             raise ValueError("host.capture_timeout_resume_from_journal") from None
@@ -757,13 +787,14 @@ class LookerBatch(CaptureBatch):
     default_request_cost = 40
 
     def __init__(self, project, executable, specification, runner=None,
-                 token_env="LOOKER_ACCESS_TOKEN", allow_query=False, allow_compile=False):
+                 token_env="LOOKER_ACCESS_TOKEN", allow_query=False, allow_compile=False, allow_login=False):
         self.token_env, self.allow_query, self.allow_compile = token_env, allow_query, allow_compile
+        self.allow_login = allow_login
         super().__init__(project, executable, specification, runner)
 
     def command(self, project, executable, request, directory, runner):
         return LookerCommand(project, executable, request, directory, runner,
-                             self.token_env, self.allow_query, self.allow_compile)
+                             self.token_env, self.allow_query, self.allow_compile, self.allow_login)
 
 
 def report_host_module(name):
@@ -2223,6 +2254,8 @@ def main(argv=None, *, managed_host=None, sigma_review_host=None):
     parser.add_argument("--looker-directory", help="Private Looker capture directory relative to the engagement")
     parser.add_argument("--looker-batch", help="Finite Looker batch JSON relative to the engagement")
     parser.add_argument("--looker-token-env", default="LOOKER_ACCESS_TOKEN")
+    parser.add_argument("--enable-looker-login", action="store_true",
+                        help="Allow login using the selected private Looker client pair for this capture")
     parser.add_argument("--enable-looker-capture", action="store_true")
     parser.add_argument("--enable-looker-query", action="store_true", help="Separately enable reviewed source queries and renders")
     parser.add_argument("--enable-looker-compile", action="store_true", help="Allow SQL generation for pinned Looker states")
@@ -2352,6 +2385,9 @@ def main(argv=None, *, managed_host=None, sigma_review_host=None):
                 fabric_token_env=args.fabric_token_env, powerbi_token_env=args.powerbi_token_env, allow_query=args.enable_powerbi_query)
     looker = None
     configured_looker = (args.looker_python, args.looker_request, args.looker_directory)
+    workflow.need(not args.enable_looker_login or (args.enable_looker_capture and args.source_api_profile
+                  and args.source_api_profile.startswith('looker=') and args.looker_python),
+                  'host.looker_login_profile_required')
     workflow.need(not args.enable_looker_query or args.enable_looker_capture, "host.looker_query_grant_required")
     workflow.need(not args.enable_looker_compile or args.enable_looker_capture, "host.looker_compile_grant_required")
     if args.looker_batch:
@@ -2359,14 +2395,14 @@ def main(argv=None, *, managed_host=None, sigma_review_host=None):
                       and not args.looker_directory, "host.choose_batch_or_single")
         looker = LookerBatch(args.project, args.looker_python, args.looker_batch,
                              token_env=args.looker_token_env, allow_query=args.enable_looker_query,
-                             allow_compile=args.enable_looker_compile)
+                             allow_compile=args.enable_looker_compile, allow_login=args.enable_looker_login)
     else:
         workflow.need(not any(configured_looker) or (all(configured_looker) and args.enable_looker_capture),
                       "host.source_startup_authority_required")
         if all(configured_looker) and args.enable_looker_capture:
             looker = LookerCommand(args.project, *configured_looker,
                                   token_env=args.looker_token_env, allow_query=args.enable_looker_query,
-                                  allow_compile=args.enable_looker_compile)
+                                  allow_compile=args.enable_looker_compile, allow_login=args.enable_looker_login)
     hex_source = None
     configured_hex = (args.hex_python, args.hex_request, args.hex_directory)
     workflow.need(not any(configured_hex) or (all(configured_hex) and args.enable_hex_capture),
