@@ -135,7 +135,8 @@ class NativeStageGateTests(unittest.TestCase):
     def fixture(self, kind, *, managed=None):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        root = Path(folder.name).resolve() / 'engagement'
+        # The private writer still uses the complete digest and random leaf.
+        root = Path(folder.name).resolve() / ('p' if sys.platform == 'win32' else 'engagement')
         P.init(root, 'Original native gate fixture', 'migration', 'dashboard' if kind == 'dashboard' else 'app')
         if managed is None:
             managed = sys.platform == 'win32'

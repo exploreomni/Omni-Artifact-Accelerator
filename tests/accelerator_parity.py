@@ -71,14 +71,16 @@ LOCAL = (
     ('oaa', 'test_sigma_destination', 10),
     ('oaa', 'test_sigma_pilot', 10),
     ('dma', 'test_migration_routing', 11),
-    ('oaa', 'test_accelerator_start', 19),
-    ('dma', 'test_accelerator_start', 19),
+    ('oaa', 'test_accelerator_start', 21),
+    ('dma', 'test_accelerator_start', 21),
+    ('oaa', 'test_windows_paths', 8),
+    ('dma', 'test_windows_paths', 8),
     ('oaa', 'test_accelerator_workspace', 6),
     ('dma', 'test_accelerator_workspace', 6),
     ('oaa', 'test_accelerator_tour', 12),
     ('dma', 'test_accelerator_tour', 12),
-    ('oaa', 'test_accelerator_setup', 14),
-    ('dma', 'test_accelerator_setup', 14),
+    ('oaa', 'test_accelerator_setup', 16),
+    ('dma', 'test_accelerator_setup', 16),
     ('oaa', 'test_accelerator_interview', 23),
     ('dma', 'test_accelerator_interview', 23),
     ('oaa', 'test_interview_draft', 15),
@@ -87,8 +89,8 @@ LOCAL = (
     ('dma', 'test_interview_recovery', 9),
     ('oaa', 'test_interview_decisions', 4),
     ('dma', 'test_interview_decisions', 4),
-    ('oaa', 'test_chat_setup', 6),
-    ('dma', 'test_chat_setup', 6),
+    ('oaa', 'test_chat_setup', 7),
+    ('dma', 'test_chat_setup', 7),
     ('oaa', 'test_api_setup', 20),
     ('dma', 'test_api_setup', 20),
     ('dma', 'test_guided_joint_assessment', 6),
@@ -104,8 +106,8 @@ LOCAL = (
     ('dma', 'test_windows_execution', 10),
 )
 NATIVE = (
-    ('oaa', 'test_windows_private_credentials', 9),
-    ('dma', 'test_windows_private_credentials', 9),
+    ('oaa', 'test_windows_private_credentials', 11),
+    ('dma', 'test_windows_private_credentials', 11),
     ('oaa', 'native_windows_process', 4),
     ('dma', 'native_windows_guided_smoke', 1),
     ('dma', 'native_windows_delivery_smoke', 9),
@@ -371,7 +373,7 @@ def main():
         if checkout == parent or checkout in parent.parents:
             parser.error('Select a work folder outside both checkouts.')
     try:
-        with tempfile.TemporaryDirectory(prefix='Omni QA ', dir=parent) as tmp:
+        with tempfile.TemporaryDirectory(prefix='q-' if os.name == 'nt' else 'Omni QA ', dir=parent) as tmp:
             report['status'] = run(args, report, Path(tmp).resolve())
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         report.update(status='BLOCKED', error=type(error).__name__)

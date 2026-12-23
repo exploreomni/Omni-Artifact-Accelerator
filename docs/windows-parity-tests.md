@@ -25,6 +25,14 @@ python3 -I -S -B tests/accelerator_parity.py --compare "$MAC_JSON" "$WINDOWS_JSO
 
 A match requires a complete Mac rehearsal, a Windows pass from PowerShell, clean matching Git revisions, identical reviewed skill digests and the exact suites and counts in `tests/accelerator_parity.py`. Windows must pass the original nine NTFS cases and the private-file suite in both checkouts with no skips. The Mac rehearsal omits the two native private-file suites and expects nine skips in the original NTFS suite. A match checks report consistency. Authenticate the reports separately through the controlled runner. It cannot establish production readiness, performance parity, live permissions or which skills an assistant actually loaded.
 
+## Check short and nested folders
+
+Use the same reviewed pair and Python 3.12 in the offline test workspace. Start with a short private local parent such as `C:\Work` if approved. Repeat with the same bytes under a deeper parent, then change only the temporary location. Use ordinary folders on local NTFS. Keep links, synced storage and existing projects out of the test. Never change system settings or Git defaults.
+
+Run the maintainer checks from the Artifact Accelerator checkout with `python -I -S -B scripts/validate_source.py --case windows-paths`, then repeat with `--case dashboard-visual-native`. The Windows platform skip is valid only when the managed frozen preview passes. Missing coverage, a timeout or a path error cannot satisfy that check. Use the paired runner’s `-WorkRoot` option to select an existing shorter local parent for the test.
+
+Both entries should make the same routing decision. Long paths that work may have an advisory. An actual Windows path refusal must identify the affected step and offer a shorter location, with no write approval. Verify that the same revision succeeds there. A changed pin or line ending must still stop the check at either depth. Keep the final native Windows result separate from portable or simulated checks.
+
 ## First visit in the desktop apps
 
 Repeat with a clean test account in Claude Code, Codex and Cursor on Windows 11 and Mac. Start once from each checkout with the companion available. Use a fixture connector and synthetic values only. Do not capture the private editor or its contents.

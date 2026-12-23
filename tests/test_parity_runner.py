@@ -42,8 +42,8 @@ class RunnerTests(unittest.TestCase):
         for repo in ('dma', 'oaa'):
             for native in (False, True):
                 suites = runner.cases(native)
-                self.assertEqual(suites.count((repo, 'test_accelerator_start', 19)), 1)
-                self.assertEqual(suites.count((repo, 'test_accelerator_setup', 14)), 1)
+                self.assertEqual(suites.count((repo, 'test_accelerator_start', 21)), 1)
+                self.assertEqual(suites.count((repo, 'test_accelerator_setup', 16)), 1)
                 self.assertEqual(suites.count((repo, 'test_dependency_review', 12)), 1)
                 self.assertEqual(suites.count((repo, 'test_accelerator_workspace', 6)), 1)
                 self.assertEqual(suites.count((repo, 'test_accelerator_tour', 12)), 1)
@@ -52,7 +52,7 @@ class RunnerTests(unittest.TestCase):
                 self.assertEqual(suites.count((repo, 'test_interview_recovery', 9)), 1)
                 self.assertEqual(suites.count((repo, 'test_interview_decisions', 4)), 1)
                 self.assertEqual(suites.count((repo, 'test_api_setup', 20)), 1)
-                self.assertEqual(suites.count((repo, 'test_chat_setup', 6)), 1)
+                self.assertEqual(suites.count((repo, 'test_chat_setup', 7)), 1)
                 self.assertEqual(suites.count((repo, 'test_migration_environment', 9)), 1)
                 self.assertEqual(suites.count((repo, 'test_sigma_interview', 12)), 1)
                 reviews = 20 if repo == 'oaa' else 15
@@ -71,11 +71,11 @@ class RunnerTests(unittest.TestCase):
                 self.assertEqual(suites.count(('oaa', 'test_sigma_pilot', 10)), 1)
                 private = [count for package, name, count in suites
                            if package == repo and name == 'test_windows_private_credentials']
-                self.assertEqual(private, [9] if native else [])
+                self.assertEqual(private, [11] if native else [])
 
     def test_partial_setup_evidence_never_matches(self):
-        log = 'Ran 9 tests in 0.01s\n\nOK (skipped=5)\n'
-        row = runner.summary('test_windows_private_credentials', 0, log, 9, True)
+        log = 'Ran 11 tests in 0.01s\n\nOK (skipped=5)\n'
+        row = runner.summary('test_windows_private_credentials', 0, log, 11, True)
         self.assertEqual(row['status'], 'INCOMPLETE')
         for repo in ('dma', 'oaa'):
             for native in (False, True):
@@ -122,8 +122,9 @@ class RunnerTests(unittest.TestCase):
     def test_current_entry_manifest_matches_real_checked_in_tests(self):
         # Independent discovery without importing or executing any test module.
         # These shared suites use explicit methods and the same counts in DMA.
-        for name in ('test_accelerator_start', 'test_accelerator_setup', 'test_accelerator_interview',
-                     'test_dependency_review', 'test_parity_runner', 'test_windows_files'):
+        for name in ('test_accelerator_start', 'test_accelerator_setup', 'test_accelerator_interview', 'test_windows_paths',
+                     'test_chat_setup', 'test_windows_private_credentials', 'test_dependency_review',
+                     'test_parity_runner', 'test_windows_files'):
             source = ast.parse((HERE / (name + '.py')).read_bytes())
             tests = {(cls.name, m.name) for cls in source.body if isinstance(cls, ast.ClassDef)
                      for m in cls.body if isinstance(m, ast.FunctionDef) and m.name.startswith('test_')}
