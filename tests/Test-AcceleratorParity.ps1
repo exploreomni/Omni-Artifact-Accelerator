@@ -9,8 +9,9 @@ Choose an approved interpreter and a short local NTFS path outside both checkout
 [CmdletBinding()]
 param(
     [string] $DmaCheckout,
-    [string] $WorkRoot = $env:LOCALAPPDATA,
+    [string] $WorkRoot,
     [string] $Python,
+    [switch] $MeasureDashboards,
     [switch] $Rehearsal
 )
 
@@ -20,6 +21,9 @@ if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
     throw 'Use the Python rehearsal command on non-Windows hosts.'
 }
 $root = Split-Path -Parent $PSScriptRoot
+if (-not $WorkRoot) {
+    $WorkRoot = Split-Path -Parent $root
+}
 if (-not $DmaCheckout) {
     $DmaCheckout = Join-Path (Split-Path -Parent $root) 'Data-Model-Accelerator'
 }
@@ -40,12 +44,15 @@ if (-not $Python) {
     }
 }
 if ((Split-Path -Leaf $Python) -eq 'py.exe') {
-    $launch += '-3'
+    $launch += '-3.12'
 }
 $launch += @('-I', '-S', '-B', (Join-Path $PSScriptRoot 'accelerator_parity.py'),
     '--shell-version', $PSVersionTable.PSVersion.ToString(),
     '--dma-checkout', (Get-Item -LiteralPath $DmaCheckout).FullName,
     '--work-root', (Get-Item -LiteralPath $WorkRoot).FullName)
+if ($MeasureDashboards) {
+    $launch += '--measure-dashboards'
+}
 if ($Rehearsal) {
     $launch += '--rehearsal'
 }

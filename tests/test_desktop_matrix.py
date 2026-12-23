@@ -16,32 +16,43 @@ spec.loader.exec_module(M)
 F = M.R.module('fixtures', HERE / 'test_parity_runner.py')
 
 
+def paired_sheets(mac, win, pin):
+    sheets = []
+    for report in (mac, win):
+        system = report['platform']
+        with patch.object(M.sys, 'platform', system), patch.object(M.sys, 'version', report['python']), patch.object(
+                M, 'native_version', return_value='10.0.22000' if system == 'win32' else '15.3'):
+            sheet = M.worksheet(report)
+        sheets.append(sheet)
+        for row in sheet['sessions']:
+            host, entry = row['host'], row['entry']
+            review = M.R.digest([system, host, entry])
+            event = dict(M.event_template(), host=host, entry=entry, platform=system,
+                         origin='native_desktop', baseline_sha256=sheet['baseline_sha256'],
+                         editor='Notepad' if system == 'win32' else 'TextEdit', host_version='2.0.1',
+                         loaded_skills=report['skill_digests'], steps=8, retries=1, host_permission_prompts=2,
+                         local_preparations=1, review_prompts=1, review_sha256=review,
+                         resumed_review_sha256=review, fixture_sha256='1'*64, converter_sha256='2'*64,
+                         accepted_proposal_sha256='3'*64, prepared_proposal_sha256='3'*64,
+                         package_sha256='4'*64, **dict.fromkeys(M.ZERO, 0))
+            if system == 'win32':
+                event['storage'] = {
+                    key: dict(marker=review[:32], location=review,
+                              identity='1'*64 if index < 3 else '2'*64, editor_save_verified=index >= 3)
+                    for index, key in enumerate(M.PROBES)}
+            row['observations'] = dict.fromkeys(M.CHECKS, True)
+            row['evidence_sha256'] = pin(event)
+
+    return sheets
+
+
 class DesktopMatrix(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
-        self.mac, self.win = [dict(F.example(native), python=M.sys.version.split()[0]) for native in (False, True)]
-        self.sheets = []
-        for report in (self.mac, self.win):
-            system = report['platform']
-            with patch.object(M.sys, 'platform', system), patch.object(
-                    M, 'native_version', return_value='10.0.22000' if system == 'win32' else '15.3'):
-                sheet = M.worksheet(report)
-            self.sheets.append(sheet)
-            for row in sheet['sessions']:
-                host, entry = row['host'], row['entry']
-                review = M.R.digest([system, host, entry])
-                event = dict(M.event_template(), host=host, entry=entry, platform=system,
-                             origin='native_desktop', baseline_sha256=sheet['baseline_sha256'],
-                             editor='Notepad' if system == 'win32' else 'TextEdit', host_version='2.0.1',
-                             loaded_skills=report['skill_digests'], steps=8, retries=1, host_permission_prompts=2,
-                             local_preparations=1, review_prompts=1, review_sha256=review,
-                             resumed_review_sha256=review, fixture_sha256='1'*64, converter_sha256='2'*64,
-                             accepted_proposal_sha256='3'*64, prepared_proposal_sha256='3'*64,
-                             package_sha256='4'*64, **dict.fromkeys(M.ZERO, 0))
-                row['observations'] = dict.fromkeys(M.CHECKS, True)
-                row['evidence_sha256'] = self.pin(event)
+        self.mac, self.win = F.example(False), F.example(True)
+        self.sheets = paired_sheets(self.mac, self.win, self.pin)
 
     def pin(self, event):
         raw = json.dumps(event).encode()
@@ -52,7 +63,7 @@ class DesktopMatrix(unittest.TestCase):
     def run_matrix(self):
         left, right = self.root/'mac.json', self.root/'windows.json'
         for path, sheet in zip((left, right), self.sheets):
-            path.write_text(json.dumps(sheet))
+            path.write_bytes(json.dumps(sheet).encode())
         return M.compare(self.mac, self.win, left, right)
 
     def test_both_native_starts_for_each_assistant_never_grant_approval(self):
@@ -63,6 +74,7 @@ class DesktopMatrix(unittest.TestCase):
         self.assertFalse(result['independently_verified'] or result['approval_granted'] or result['production_verified'])
 
     def test_worksheet_is_blank_and_cannot_turn_rehearsals_into_observations(self):
+        self.mac['python'] = M.sys.version.split()[0]
         with patch.object(M.sys, 'platform', 'darwin'), patch.object(M, 'native_version', return_value='15.3'):
             sheet = M.worksheet(self.mac)
             self.assertTrue(all(row['evidence_sha256'] is None and
@@ -122,9 +134,24 @@ class DesktopMatrix(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.run_matrix()
 
+    def test_marker_must_match_inside_outside_and_after_restart(self):
+        first, second = self.sheets[1]['sessions'][:2]
+        event = M.R.proof(self.root, first['evidence_sha256'], set())
+        stored = event['storage']
+        other = M.R.proof(self.root, second['evidence_sha256'], set())
+        for storage in (None, {}, other['storage'],
+                        dict(stored, outside=dict(stored['outside'], identity='9'*64)),
+                        dict(stored, saved_inside=dict(stored['saved_inside'], editor_save_verified=1)),
+                        dict(stored, saved_outside=dict(stored['saved_outside'], location='8'*64)),
+                        dict(stored, restarted_inside=stored['created']),
+                        dict(stored, restarted_outside=dict(stored['restarted_outside'], marker='0'*32))):
+            first['evidence_sha256'] = self.pin(dict(event, storage=storage))
+            with self.assertRaises(M.ObservationHold):
+                self.run_matrix()
+
     def test_cli_holds_without_echoing_sensitive_input(self):
         path = self.root/'input.json'
-        path.write_text('{"duplicate":"private-value","duplicate":2}')
+        path.write_bytes(b'{"duplicate":"private-value","duplicate":2}')
         result = subprocess.run([sys.executable, '-I', '-S', '-B', str(HERE/'desktop_matrix.py'),
                                  '--worksheet', str(path)], stdin=subprocess.DEVNULL,
                                 capture_output=True, timeout=30)

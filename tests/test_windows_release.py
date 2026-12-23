@@ -29,6 +29,8 @@ A = load(SCRIPTS / 'accelerator_start.py')
 P = load(SCRIPTS / 'windows_process.py')
 D = load(SCRIPTS / 'dashboard_render.py')
 S = R.FILES
+DESKTOP = load(HERE / 'test_desktop_matrix.py')
+TIMES = load(HERE / 'test_dashboard_timings.py')
 
 
 class Release(unittest.TestCase):
@@ -36,8 +38,10 @@ class Release(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
-        self.mac = dict(F.example(False), python='3.11.0')
-        self.windows = [dict(F.example(True), python='3.11.0', powershell=ps) for ps in ('5.1','7.4')]
+        self.mac = dict(F.example(False), dashboard_timings=TIMES.example(False))
+        self.windows = [dict(F.example(True), powershell=ps, checkout_units=dict(oaa=size, dma=size))
+                        for ps, size in (('5.1', 105), ('7.4', 125))]
+        self.windows[1]['dashboard_timings'] = TIMES.example(True)
         self.pair = R.pair(self.mac, self.windows[0])
         self.bound = R.digest(self.pair)
 
@@ -49,6 +53,8 @@ class Release(unittest.TestCase):
 
     def sessions(self):
         result = R.template(self.pair)
+        sheets = DESKTOP.paired_sheets(self.mac, self.windows[1], self.pin)
+        result['desktop'] = dict(mac=self.pin(sheets[0]), windows=self.pin(sheets[1]))
         result['signed_model_smoke'] = self.pin(dict(operation='native_windows_model_smoke',status='PASS',
             pair_sha256=self.bound, transport='simulation',platform='win32'))
         for case in result['sessions']:
@@ -59,7 +65,7 @@ class Release(unittest.TestCase):
                 case[side] = self.pin(dict(schema='omni-observation.v1',pair_sha256=self.bound,
                     platform='darwin' if side=='mac' else 'win32',host=case['host'],case=case['case'],
                     mode=case['mode'],status='PASS',skips=[],loaded_skills=self.mac['skill_digests'],
-                    python='3.11.0',host_version='1.0',os_version='11.0',windows_build=22000,powershell='7.4',
+                    python=self.mac['python'],host_version='2.0.1',os_version='11.0',windows_build=22000,powershell='7.4',
                     observations=[],outcomes=case['observations'],observed_live=live,independent_readback=live,
                     approval_sha256='1'*64,tenant_requests=int(live),steps=3,repeat_confirmations=0,retries=0,
                     first_result_ms=1,elapsed_ms=2,fixture_sha256='2'*64,permissions_sha256='3'*64,
@@ -68,8 +74,24 @@ class Release(unittest.TestCase):
 
     def test_review_cannot_authorize_a_release(self):
         result = R.review(self.mac,self.windows,self.sessions(),self.root)
-        self.assertEqual(result['sessions'],27)
+        self.assertEqual((result['sessions'], result['desktop_sessions']), (27, 12))
         self.assertFalse(result['approval_granted'] or result['production_verified'])
+
+    def test_review_requires_both_depths_real_measurements_and_bound_desktop_evidence(self):
+        sessions = self.sessions()
+        with patch.dict(self.windows[0]['checkout_units'], dma=125), self.assertRaisesRegex(ValueError, 'boundary'):
+            R.review(self.mac, self.windows, sessions, self.root)
+        with patch.dict(self.windows[1], dashboard_timings={}), self.assertRaisesRegex(ValueError, 'measurement'):
+            R.review(self.mac, self.windows, sessions, self.root)
+        with patch.dict(self.windows[1], seconds=1), self.assertRaisesRegex(ValueError, 'baseline'):
+            R.review(self.mac, self.windows, sessions, self.root)
+        with patch.dict(sessions['desktop'], mac=None), self.assertRaisesRegex(ValueError, 'evidence'):
+            R.review(self.mac, self.windows, sessions, self.root)
+        sheet = R.proof(self.root, sessions['desktop']['windows'], set())
+        sheet['sessions'][0]['observations']['no_automatic_replay'] = False
+        sessions['desktop']['windows'] = self.pin(sheet)
+        with self.assertRaisesRegex(ValueError, 'no_automatic_replay'):
+            R.review(self.mac, self.windows, sessions, self.root)
 
     def test_missing_case_or_edited_observation(self):
         sessions = self.sessions()
@@ -100,12 +122,12 @@ class Release(unittest.TestCase):
 
     def test_manifest_matches_content_and_detects_changed_checkout(self):
         path = self.root/'selection.json'
-        path.write_text(json.dumps(self.pair))
+        path.write_bytes(json.dumps(self.pair).encode())
         setup = {name: dict(pkg, status='ready') for name,pkg in self.pair['packages'].items()}
         self.assertEqual(S.check_manifest(setup,path)['status'],'match')
         setup['dma']['identity_sha256'] = '1'*64
         self.assertEqual(S.check_manifest(setup,path)['mismatch'],['dma'])
-        path.write_text('{"schema":1,"schema":2}')
+        path.write_bytes(b'{"schema":1,"schema":2}')
         with self.assertRaises(ValueError):
             S.check_manifest(setup,path)
 

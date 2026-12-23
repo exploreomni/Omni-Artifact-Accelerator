@@ -1,6 +1,6 @@
 # Check the two local accelerators together
 
-This is the **maintainer test** for Windows preview. End users open their workspace, say **Start Omni** and choose a goal. For setup or recovery see [Windows setup](windows-setup.md).
+This is the **maintainer test** for Windows. End users open their workspace, say **Start Omni** and choose a goal. For setup or recovery see [Windows setup](windows-setup.md).
 
 The test runs on an operator-controlled Windows 11 x64 client or client VM. A managed runner can invoke the same command. Use an ordinary user account, a fixed local NTFS volume, PowerShell 5.1 or 7, Git and approved native x64 Python 3.12 for the migration test. Keep the machine disconnected from customer services. Use a dedicated test profile without credentials and block outbound traffic at the host. The runner restricts environment variables and uses isolated Python. It does not provide network isolation.
 
@@ -10,28 +10,44 @@ The test runs on an operator-controlled Windows 11 x64 client or client VM. A ma
 2. In PowerShell, from the OAA checkout, run
 
    ```powershell
-   .\tests\Test-AcceleratorParity.ps1
+   .\tests\Test-AcceleratorParity.ps1 -WorkRoot 'C:\Omni QA' -MeasureDashboards
    ```
 
-   The default report folder is local application data. For a short existing local folder or a renamed peer, use `-WorkRoot 'C:\Omni QA'` or `-DmaCheckout 'C:\work\dma'`. To select an existing approved Python executable use `-Python 'C:\approved\python.exe'`. Keep the report and temporary directory outside both repositories and any other Git or project folder. Follow managed script policy. Never change permissions or execution policy for this check.
+   When you omit `-WorkRoot`, the runner uses the parent of the OAA checkout. Use a separate, short, private parent for nested checkout tests. For a short existing local folder or a renamed peer, use `-WorkRoot 'C:\Omni QA'` or `-DmaCheckout 'C:\work\dma'`. To select an existing approved Python executable use `-Python 'C:\approved\python.exe'`. Keep the report and temporary directory outside both repositories and any other Git or project folder. Follow managed script policy. Never change permissions or execution policy for this check.
 3. Keep the timestamped `Omni-local-*.json` report from each run. Exit 0 requires a complete run. An explicit `-Rehearsal` permits edits and produces only a rehearsal. Exit 2 indicates incomplete coverage or invalid invocation. Exit 1 indicates failure or a blocked run. The report identifies failed cases without copying raw test logs, credentials or query results. A failed prerequisite may stop before the file can be created.
 
 For the comparator, use a clean Mac baseline with the same Git revisions, the same interpreter release for sign-off. Run these from the OAA checkout with the approved interpreter. The comparison consumes two local report files.
 
 ```sh
-python3 -I -S -B tests/accelerator_parity.py --rehearsal
-python3 -I -S -B tests/accelerator_parity.py --compare "$MAC_JSON" "$WINDOWS_JSON"
+python3.12 -I -S -B tests/accelerator_parity.py --rehearsal --measure-dashboards
+python3.12 -I -S -B tests/accelerator_parity.py --compare "$MAC_JSON" "$WINDOWS_JSON"
 ```
 
 A match requires a complete Mac rehearsal, a Windows pass from PowerShell, clean matching Git revisions, identical reviewed skill digests and the exact suites and counts in `tests/accelerator_parity.py`. Windows must pass the original nine NTFS cases and the private-file suite in both checkouts with no skips. The Mac rehearsal omits the two native private-file suites and expects nine skips in the original NTFS suite. A match checks report consistency. Authenticate the reports separately through the controlled runner. It cannot establish production readiness, performance parity, live permissions or which skills an assistant actually loaded.
 
+## Release measurements
+
+For a release, record at least two native runs on the same clean pair. Cover both PowerShell editions and both DMA checkout lengths (105 and 125 UTF-16 units). For example, run 5.1 at 105 and 7 at 125. The reports retain lengths only. Use the same Python 3.12 patch release on the Mac and both Windows baselines. A tracked file that differs byte for byte from Git blocks a clean run even if Git normalizes line endings.
+
+Measure dashboards on the Mac baseline and at least one Windows run. The switch runs `dashboard-visual-native` and `custom-chart-render` individually and then each in parallel with the DMA smoke groups. It selects no optional runtime. Review `dashboard_timings` for elapsed, test process CPU, individual preview and actual overlap seconds. Compare `wall_seconds` in each `/alone` and `/alongside` pair. The native tests use their standard individual deadlines with a multiplier of one. A timeout, missing managed preview or missing overlap holds the check. Rehearsals can measure timing with runtime checks pending. Record approved optional coverage separately in M7. Do not install anything from this test.
+
+The paired branch tests exercise both entry points with synthetic, read-only responses. Verify missing and expired sessions, changed scope and failed reconnection. Reconnection must require a fresh request and lead review. Confirm that a handoff remains an unsent draft and no prior operation runs automatically. Test signed-in reads separately in M8.
+
 ## Check short and nested folders
 
-Use the same reviewed pair and Python 3.12 in the offline test workspace. Start with a short private local parent such as `C:\Work` if approved. Repeat with the same bytes under a deeper parent, then change only the temporary location. Use ordinary folders on local NTFS. Keep links, synced storage and existing projects out of the test. Never change system settings or Git defaults.
+Use the same reviewed pair and Python 3.12 in the offline test workspace. Start with a short private local parent such as `C:\Work` if approved. Repeat with checkout roots of 105 and 125 UTF-16 units, using the same revisions and content. Count each checkout name in its root. Confirm every tracked file is present and unchanged before running tests. Separately vary only the temporary location. Use ordinary folders on local NTFS. Keep links, synced storage and existing projects out of the test. Never change system settings or Git defaults.
+
+Check an intentionally incomplete companion under a long path in a disposable copy. A trusted entry should offer a shorter private folder before asking for another checkout. Test a synced root and the app-data root without writing to either. Confirm folder review and setup both refuse them, show the reason in chat and preserve the originals. The tour and the undecided choice should still work without a parser runtime.
 
 Run the maintainer checks from the Artifact Accelerator checkout with `python -I -S -B scripts/validate_source.py --case windows-paths`, then repeat with `--case dashboard-visual-native`. The Windows platform skip is valid only when the managed frozen preview passes. Missing coverage, a timeout or a path error cannot satisfy that check. Use the paired runner’s `-WorkRoot` option to select an existing shorter local parent for the test.
 
 Both entries should make the same routing decision. Long paths that work may have an advisory. An actual Windows path refusal must identify the affected step and offer a shorter location, with no write approval. Verify that the same revision succeeds there. A changed pin or line ending must still stop the check at either depth. Keep the final native Windows result separate from portable or simulated checks.
+
+### Measure the dashboard cases
+
+Run `--case custom-chart-render` and `--case dashboard-visual-native` one at a time with DMA idle, then repeat each alongside the same DMA smoke selection. Keep the reviewed runtime selection, checkout, temporary location and host fixed. Record the run mode, elapsed and CPU times, slow methods, any outer time limit and whether each managed preview completed. Repeat before drawing a conclusion about contention.
+
+A plain single case runs in process without an internal deadline. Package runs and single cases with an explicit Windows multiplier use bounded child processes. On native Windows the base limits are 780 seconds for visual preview and 450 seconds for custom render. Both retain 120 seconds on other platforms. Start with a multiplier of 1 to measure the default Windows budgets. The package deadline can shorten either budget. An incomplete or timed-out check cannot substitute for completed coverage.
 
 ## First visit in the desktop apps
 
@@ -153,10 +169,10 @@ Keep current approvals and preserve saved project pins. Run DMA's `tests/native_
 
 ## Prepare a matched candidate
 
-| Component | Windows preview qualification profile | Release record |
+| Component | Windows qualification profile | Release record |
 | --- | --- | --- |
 | OS | Windows 11 x64 client or client VM, build 22000 or later, standard account, private fixed local NTFS | Exact OS version, build and volume profile. Verify short names enabled and disabled on separate profiles. |
-| Shell and runtime | Windows PowerShell 5.1 and PowerShell 7, approved native x64 Python 3.9+ | One complete offline report per shell and matching exact Python patch version on the Mac baseline |
+| Shell and runtime | Windows PowerShell 5.1 and PowerShell 7, approved native x64 Python 3.12 | One complete offline report per shell and matching exact Python patch version on the Mac baseline |
 | Assistant | Claude Code, Codex and Cursor | Same host version on both platforms, loaded skill hashes and observed outcomes |
 | Tools | Approved pinned executables, managed execution policies, signed DMA runtime and renderer as required by the operation | Keep approvals, version pins, test results and rollback copies with the operator. No version qualifies from discovery alone. |
 
@@ -175,6 +191,10 @@ These are candidate profiles. Publish the exact passing versions with the review
 3. Use the template to record nine journeys in each of the three assistants. Preserve the expected digest of each normalized outcome under `observations` before comparing the two sessions. M1–M4 and M9 cover local entry, files, Excel, governance and recovery with zero tenant requests. M5–M8 require a separately approved test tenant and independent readback. Check a Looker dashboard at both widths with real tooltips, other BI captures and their exceptions, refactor and new builds, and recovery from failed operations. Approve writes individually. Review both first-result and elapsed times alongside steps and retries. Investigate differences before accepting a pair.
 
 ### Evidence format
+
+Use the `omni-sessions.v2` template. Pin the two completed desktop worksheets in `desktop.mac` and `desktop.windows` by SHA-256 of their exact bytes. Keep those sheets and their individual event files alongside the matrix, each named `<sha256>.json`. Bind the Windows sheet to exactly one of the supplied native reports. Review rechecks all 12 desktop sessions and the 27 paired journeys. Keep old records unchanged. An older worksheet missing the new observations cannot qualify this pair.
+
+For each Windows desktop event use `storage` to retain the seven synthetic probe results described below. Use `null` on the Mac. Test field mapping with names only and hold ambiguous inputs. Check that a wrong editor file leaves the profile untouched and the recovery choice agrees with setup. Test unavailable, expired and changed branch scope offline before the separately approved service checks.
 
 Keep each independent record as a separate `<sha256>.json` beside the completed matrix. Use the SHA-256 of the actual bytes, lowercase hex, as its reference in `mac`, `windows` or `signed_model_smoke`. Supply one unique record per observation session. Every record carries the template's `pair_sha256` and an actual `status` of `PASS` to qualify. The host smoke record needs `operation` set to `native_windows_model_smoke`, `platform` set to `win32` and `transport` set to `simulation`.
 
@@ -195,6 +215,9 @@ If a copy drifts, stop the affected operation, preserve local edits and compare 
 
 Use a standard Windows 11 x64 test account on fixed local NTFS, with a disposable installation, synthetic data and a network-isolated worker. The QA operator handles this test. Keep the analyst in chat. Never open, copy or relocate an existing profile or engagement.
 
-1. After test approval, run [the marker probe](../tests/native_windows_storage_probe.py) under the approved Python 3.12 with isolation enabled from each desktop host. Use **--create-disposable-marker** once per host. It creates an owner-only synthetic file in a new folder under local app data. Keep the returned random marker and identity digest in the private test log.
-2. In the normal editor, open the synthetic.txt file in the folder named OmniStorageTest- followed by the marker under local app data without saving. Confirm the marker text. Have the same host and a separate unpackaged process run the probe with **--inspect-marker** and that marker. Compare digests, which bind the resolved path, volume and file identity. Repeat after restart.
-3. Hold qualification on any missing marker or mismatch. Only a separately approved disposable app removal test can establish behavior on uninstall. Dispose of the temporary test account afterwards. An observed match never authorizes a profile move or relaxes the private storage checks.
+1. After test approval, run [the marker probe](../tests/native_windows_storage_probe.py) under the approved Python 3.12 with isolation enabled from each desktop host. Use **--create-disposable-marker** once per host and starting folder. It creates an owner-only synthetic file in a new folder under local app data. Keep the returned random marker, location and identity digests in the private test log.
+2. Run **--inspect-marker** with that marker in the same host and in a separate unpackaged process. Both location and file identity must match the original. Stop on any difference.
+3. Open only the disposable synthetic.txt in Notepad under local app data in the folder named OmniStorageTest- followed by the marker. Check that the visible text ends with that marker. Stop if it is missing or different. Add a second line containing only **OK**, save as UTF-8 in place and close the tab.
+4. In both processes run **--verify-editor-save** with that marker and **--expected-location** with the original location digest. Require editor_save_verified and matching post-save file identities. Repeat after restart. The original folder and resolved path must stay the same even if the editor replaced the file.
+5. Store each probe's exact JSON fields, including the disposable marker and both digests. Key the initial result as `created`, then use `inside` and `outside` for the pre-save inspections, `saved_inside` and `saved_outside` for the two save checks, and `restarted_inside` and `restarted_outside` for the final checks after restart. Keep paths, file content and account details out of the event.
+6. Hold qualification on any missing marker or mismatch. Only a separately approved disposable app removal test can establish behavior on uninstall. Dispose of the temporary test account afterwards. An observed match never authorizes a profile move or relaxes the private storage checks.

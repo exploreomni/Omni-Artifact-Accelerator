@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -500,12 +501,78 @@ class SourceRunnerTests(unittest.TestCase):
                 run.assert_called_once_with(str(R.ROOT/R.CASES['metadata']),run_name='__main__')
                 transport.assert_not_called()
 
+    def test_dashboard_timings_keep_coverage_and_exclude_skipped_and_unlisted_methods(self):
+        for name, (packaged, managed) in R.WINDOWS_EQUIVALENTS.items():
+            runtime = R.CHART_METHODS.get(name, ())
+            methods = {method.split('.')[1]: method for method in runtime}
+            methods.update(test_packaged=packaged, test_managed=managed)
+
+            class Dashboard(unittest.TestCase):
+                def id(self):
+                    return 'source_case.' + methods.get(self._testMethodName, 'Fixture.test_other')
+
+                def test_packaged(self):
+                    self.skipTest(R.NO_PACKAGED_CLI)
+
+                def test_managed(self):
+                    pass
+
+                def test_other(self):
+                    pass
+
+            for method in runtime:
+                setattr(Dashboard, method.split('.')[1], unittest.skip(R.NO_NODE)(lambda self: None))
+            module = SimpleNamespace(Dashboard=Dashboard)
+            with self.subTest(case=name), patch.object(R, 'WINDOWS', True), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                row = R._run_suite(name, module, None)
+                self.assertEqual((row['run_mode'], row['timeout_seconds']), ('in_process', None))
+                self.assertEqual((row['status'], row['tests_passed'], row['skipped']), ('PENDING', 2, 1 + len(runtime)))
+                self.assertFalse(row['required_coverage'])
+                timing = row['timing']
+                self.assertEqual(list(timing['method_seconds']), [managed])
+                self.assertGreaterEqual(timing['suite_seconds'], timing['method_seconds'][managed])
+                self.assertGreaterEqual(timing['process_cpu_seconds'], 0)
+
+    def test_timed_dashboard_failure_stays_failed(self):
+        class Fixture(unittest.TestCase):
+            def id(self):
+                return 'source_case.' + R.WINDOWS_EQUIVALENTS['dashboard-visual-native'][0]
+
+            def runTest(self):
+                self.fail('synthetic assertion')
+
+        with patch.object(R, 'WINDOWS', False), contextlib.redirect_stdout(io.StringIO()):
+            row = R._run_suite('dashboard-visual-native', SimpleNamespace(Fixture=Fixture), None)
+        self.assertEqual((row['status'], row['failures']), ('FAILED', 1))
+        self.assertFalse(row['passed'] or row['required_coverage'])
+        self.assertIn(R.WINDOWS_EQUIVALENTS['dashboard-visual-native'][0], row['timing']['method_seconds'])
+
+    def test_managed_preview_budgets_are_windows_only_and_honor_package_deadlines(self):
+        with patch.object(R, '_bounded', side_effect=T.ProcessError('windows_process.timeout')) as child, \
+                contextlib.redirect_stderr(io.StringIO()):
+            for name, seconds in (('custom-chart-render', 450), ('dashboard-visual-native', 780)):
+                for native in (True, False):
+                    with self.subTest(name=name, native=native), patch.object(R, 'WINDOWS', native):
+                        row = R.run_case(name, T)
+                        self.assertEqual(row['timeout_seconds'], seconds if native else 120)
+                        self.assertEqual(child.call_args.args[3], row['timeout_seconds'])
+                        self.assertEqual((row['status'], row['reason']), ('TIMEOUT', 'case_timeout'))
+                        self.assertFalse(row['passed'] or row['required_coverage'])
+                        limited = R.run_case(name, T, multiplier=4, deadline=time.monotonic()+30)
+                        self.assertLessEqual(child.call_args.args[3], 30)
+                        self.assertEqual((limited['status'], limited['reason']), ('TIMEOUT', 'package_deadline'))
+            with patch.object(R, 'WINDOWS', True):
+                self.assertEqual(R.run_case('workflow', T)['timeout_seconds'], 120)
+
     def test_focused_windows_multiplier_scales_once_and_keeps_flat_summary(self):
         name = 'dashboard-visual-native'
         packaged, managed = R.WINDOWS_EQUIVALENTS[name]
         with patch.object(R,'WINDOWS',True):
             summary = self.summary(name,[(packaged,R.NO_PACKAGED_CLI)],[managed])
-        data = b'fixture output\n' + json.dumps(summary).encode() + b'\n'
+        summary['timing'] = dict(suite_seconds=2, process_cpu_seconds=1, method_seconds={managed: 1})
+        child_summary = dict(summary, run_mode='in_process', timeout_seconds=None)
+        data = b'fixture output\n' + json.dumps(child_summary).encode() + b'\n'
         transport = Mock(ProcessError=T.ProcessError)
         transport._files.return_value.read_path.return_value = b'fixture interpreter'
         for factor in range(1,5):
@@ -522,11 +589,12 @@ class SourceRunnerTests(unittest.TestCase):
                 self.assertFalse(Path(folder).exists())
                 self.assertEqual(cmd,[sys.executable,'-I','-S','-B','-X','utf8',
                                       str(R.ROOT/'scripts/validate_source.py'),'--case',name])
-                self.assertEqual(timeout,120*factor)
+                self.assertEqual(timeout,780*factor)
                 log, line = out.getvalue().splitlines()
                 self.assertEqual(log,'fixture output')
                 row = json.loads(line)
                 self.assertEqual(row['timeout_seconds'],timeout)
+                self.assertEqual(row['run_mode'],'bounded_child')
                 self.assertEqual(row['cleanup'],'complete')
                 self.assertEqual({k:row[k] for k in summary},summary)
 
@@ -556,7 +624,9 @@ class SourceRunnerTests(unittest.TestCase):
                     contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(R.main(),1)
                 row = json.loads(out.getvalue())
-                self.assertEqual((row['status'],row.get('reason'),row['timeout_seconds']),(status,reason,360))
+                self.assertEqual((row['status'],row.get('reason'),row['timeout_seconds']),(status,reason,1350))
+                self.assertEqual(row['run_mode'], 'bounded_child')
+                self.assertNotIn('timing', row)
                 if reason is None:
                     self.assertEqual(row['failures'],1)
 

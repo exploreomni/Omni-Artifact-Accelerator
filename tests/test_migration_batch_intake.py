@@ -107,6 +107,10 @@ class BatchTests(unittest.TestCase):
             self.assertNotIn('LEGACY_TOKEN', str(error.exception))
             self.assertIn('LOOKER_ACCESS_TOKEN', str(error.exception))
             self.assertIn('LOOKER_CLIENT_ID', str(error.exception))
+        with self.assertRaises(P.ProfileFieldsError) as error:
+            P._credential_presence(dict(credential_names=['LOOKERSDK_CLIENT_ID', 'LOOKERSDK_CLIENT_SECRET'],
+                                        source_origin=origin, source=dict(origin=origin)), args)
+        self.assertIn('LOOKERSDK_CLIENT_ID may match LOOKER_CLIENT_ID', str(error.exception))
 
     def test_looker_resolution_link_version_retry_and_protected_cells(self):
         cols = {**COLS,'url':'Dashboard','resolution':'Resolution','reworked':'Reworked (Y/N)'}

@@ -1,10 +1,12 @@
 """Coverage, sanitization and read-only installation verification for the offline runner."""
 import ast
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 
@@ -42,7 +44,7 @@ class RunnerTests(unittest.TestCase):
         for repo in ('dma', 'oaa'):
             for native in (False, True):
                 suites = runner.cases(native)
-                self.assertEqual(suites.count((repo, 'test_accelerator_start', 21)), 1)
+                self.assertEqual(suites.count((repo, 'test_accelerator_start', 23)), 1)
                 self.assertEqual(suites.count((repo, 'test_accelerator_setup', 16)), 1)
                 self.assertEqual(suites.count((repo, 'test_dependency_review', 12)), 1)
                 self.assertEqual(suites.count((repo, 'test_accelerator_workspace', 6)), 1)
@@ -51,8 +53,8 @@ class RunnerTests(unittest.TestCase):
                 self.assertEqual(suites.count((repo, 'test_interview_draft', 15)), 1)
                 self.assertEqual(suites.count((repo, 'test_interview_recovery', 9)), 1)
                 self.assertEqual(suites.count((repo, 'test_interview_decisions', 4)), 1)
-                self.assertEqual(suites.count((repo, 'test_api_setup', 20)), 1)
-                self.assertEqual(suites.count((repo, 'test_chat_setup', 7)), 1)
+                self.assertEqual(suites.count((repo, 'test_api_setup', 21)), 1)
+                self.assertEqual(suites.count((repo, 'test_chat_setup', 9)), 1)
                 self.assertEqual(suites.count((repo, 'test_migration_environment', 9)), 1)
                 self.assertEqual(suites.count((repo, 'test_sigma_interview', 12)), 1)
                 reviews = 20 if repo == 'oaa' else 15
@@ -72,6 +74,35 @@ class RunnerTests(unittest.TestCase):
                 private = [count for package, name, count in suites
                            if package == repo and name == 'test_windows_private_credentials']
                 self.assertEqual(private, [11] if native else [])
+
+    def test_synthetic_workspace_and_app_storage_are_distinct(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            with patch.object(runner.os, 'name', 'nt'):
+                environment = runner.isolated_environment(work)
+            for key in ('LOCALAPPDATA', 'APPDATA'):
+                child = Path(environment[key])
+                self.assertEqual(child.parent, work)
+                self.assertTrue(child.is_dir())
+            self.assertEqual(environment['TEMP'], str(work))
+
+    def test_checkout_requires_original_file_bytes_even_if_git_normalizes_line_endings(self):
+        raw = b'synthetic\n'
+        oid = hashlib.sha256(b'blob 10\0' + raw).hexdigest()
+        index = '100644 ' + oid + ' 0\texample.txt\0'
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            path = root / 'example.txt'
+            with self.assertRaisesRegex(ValueError, 'incomplete'):
+                runner.verify_checkout(root, index)
+            path.write_bytes(raw)
+            runner.verify_checkout(root, index)
+            path.write_bytes(raw.replace(b'\n', b'\r\n'))
+            with self.assertRaisesRegex(ValueError, 'bytes differ'):
+                runner.verify_checkout(root, index)
+            for bad in ('', index.replace('example.txt', '../other'), index.replace('100644', '120000')):
+                with self.assertRaises(ValueError):
+                    runner.verify_checkout(root, bad)
 
     def test_partial_setup_evidence_never_matches(self):
         log = 'Ran 11 tests in 0.01s\n\nOK (skipped=5)\n'
@@ -122,14 +153,15 @@ class RunnerTests(unittest.TestCase):
     def test_current_entry_manifest_matches_real_checked_in_tests(self):
         # Independent discovery without importing or executing any test module.
         # These shared suites use explicit methods and the same counts in DMA.
+        local_only = ('test_parity_runner', 'test_dashboard_timings', 'test_desktop_matrix',
+                      'test_windows_release', 'test_windows_files')
         for name in ('test_accelerator_start', 'test_accelerator_setup', 'test_accelerator_interview', 'test_windows_paths',
-                     'test_chat_setup', 'test_windows_private_credentials', 'test_dependency_review',
-                     'test_parity_runner', 'test_windows_files'):
+                     'test_chat_setup', 'test_windows_private_credentials', 'test_dependency_review', *local_only):
             source = ast.parse((HERE / (name + '.py')).read_bytes())
             tests = {(cls.name, m.name) for cls in source.body if isinstance(cls, ast.ClassDef)
                      for m in cls.body if isinstance(m, ast.FunctionDef) and m.name.startswith('test_')}
             with self.subTest(module=name):
-                for repo in (('oaa',) if name in ('test_parity_runner', 'test_windows_files') else ('oaa', 'dma')):
+                for repo in (('oaa',) if name in local_only else ('oaa', 'dma')):
                     self.assertIn((repo, name, len(tests)), runner.cases(True))
                 if name == 'test_windows_files':
                     self.assertEqual({m for cls, m in tests if cls == 'NativeWindowsFiles'}, runner.NATIVE_FILE_TESTS)
