@@ -44,7 +44,7 @@ class RunnerTests(unittest.TestCase):
         for repo in ('dma', 'oaa'):
             for native in (False, True):
                 suites = runner.cases(native)
-                self.assertEqual(suites.count((repo, 'test_accelerator_start', 23)), 1)
+                self.assertEqual(suites.count((repo, 'test_accelerator_start', 29)), 1)
                 self.assertEqual(suites.count((repo, 'test_accelerator_setup', 16)), 1)
                 self.assertEqual(suites.count((repo, 'test_dependency_review', 12)), 1)
                 self.assertEqual(suites.count((repo, 'test_accelerator_workspace', 6)), 1)
