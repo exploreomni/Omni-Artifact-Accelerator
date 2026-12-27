@@ -172,6 +172,11 @@ class InterviewTests(unittest.TestCase):
         for vendor in ('lightdash', 'sigma'):
             self.assertNotIn(vendor, intro)
         self.assertIn('improve existing work', intro)
+        quick_start = readme.partition('## Quick start')[2].partition('## Resume work')[0]
+        windows = (fixtures.SCRIPTS.parents[2] / 'docs/windows-setup.md').read_text(encoding='utf-8')
+        for section in (quick_start, windows):
+            for option in ('Omni MCP', 'Omni CLI', 'Plan without connecting'):
+                self.assertIn(option, section)
         self.assertIn('(source-catalog.md)', guide)
         catalog = (refs / 'source-catalog.md').read_text(encoding='utf-8')
         for label in S.SOURCES.values():
@@ -193,7 +198,13 @@ class InterviewTests(unittest.TestCase):
         for side, name in (('source','Sigma'), ('omni','Omni')):
             q = self.report(data)['interview']
             self.assertEqual(q['step'], 'missing_capability')
-            self.assertIn('Help me connect ' + name, q['choices'])
+            if side == 'source':
+                self.assertIn('Help me connect ' + name, q['choices'])
+                self.assertFalse(any('Omni CLI' in s for s in q['choices']))
+            else:
+                self.assertIn('Connect Omni MCP', q['choices'])
+                self.assertIn('Set up Omni CLI (install if needed)', q['choices'])
+                self.assertIn('Omni CLI', q['message'])
             self.assertIn('Check API setup', q['choices'])
             self.assertIn('Plan without connecting', q['choices'])
             self.assertNotIn('Continue with current access', q['choices'])
@@ -262,7 +273,8 @@ class InterviewTests(unittest.TestCase):
         start = self.report(data)
         self.assertEqual(start, self.report(data, role='oaa'))
         prompt = start['interview']
-        self.assertEqual(prompt['choices'], ['Use both','Change source','Change Omni','Set up another method'])
+        self.assertEqual(prompt['choices'], ['Use both', 'Change source', 'Change Omni',
+                                             'Set up Omni CLI (install if needed)', 'Set up another method'])
         self.assertIn('Retail · Analyst and Omni for Sales sandbox · Builder', start['message'])
         self.confirm(data)
         account = data['source']['accounts'][0]

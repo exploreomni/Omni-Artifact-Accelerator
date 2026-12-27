@@ -36,14 +36,17 @@ class WorkspaceSetupTests(unittest.TestCase):
         self.assertFalse(result['native_write_authorized'])
         self.assertEqual(loader.call_args_list, [mock.call('omni_cli_setup')])
 
-    def test_blocked_local_workspace_retains_the_observed_mcp_route(self):
+    def test_blocked_local_workspace_preserves_choices_without_selecting_mcp(self):
         nt_files = mock.Mock()
         nt_files.check_workspace.side_effect = ValueError('fixed_local_ntfs_volume_required')
         modules = {'windows_files': nt_files, 'omni_cli_setup': self.ap.routing_helper('omni_cli_setup')}
-        with mock.patch.object(sys, 'platform', 'win32'):
+        with mock.patch.object(sys, 'platform', 'win32'), mock.patch.object(
+                modules['omni_cli_setup'], 'inspect_cli', return_value={'status': 'prepare_install_offer'}):
             result = self.setup.inspect(self.folder, 'auto', 'omni_list_topics', True, modules.__getitem__)
         self.assertEqual(result['workflow'], 'blocked')
-        self.assertEqual(result['connection']['route'], 'mcp')
+        self.assertEqual(result['connection']['route'], 'auto')
+        self.assertEqual(result['connection']['status'], 'choose_connection')
+        self.assertEqual(result['connection']['tool'], 'omni_list_topics')
         self.assertEqual(result['reason'], 'fixed_local_ntfs_volume_required')
         self.assertFalse(result['native_write_authorized'])
         self.assertEqual(list(self.folder.iterdir()), [])

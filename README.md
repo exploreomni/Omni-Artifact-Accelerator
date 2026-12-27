@@ -36,7 +36,9 @@ If you already have both folders open in one workspace, just say **Read AGENTS.m
 | Build something new | “Help store managers see why net sales fell this week.” |
 | Explore options | “I’m not sure what I need yet. Help me decide.” |
 
-**3. Choose how to connect.** Confirm the accounts the assistant found or say **Plan without connecting**. If you opt into [private API setup](skills/omni-artifact-accelerator/references/api-setup.md), the assistant opens a private `.env` file in TextEdit or Notepad. Enter credentials there, save and reply **Saved**. Keep keys and passwords out of chat.
+**3. Choose how to connect.** When you need live data, choose **Omni MCP** in your assistant, **Set up Omni CLI** on your computer, or **Plan without connecting**. Finding a connector doesn’t select it. The assistant checks for an existing CLI and asks before downloading or installing anything. Confirm the account and what the assistant can read separately. [Compare connection options](skills/omni-artifact-accelerator/references/start-omni.md#choose-an-omni-connection)
+
+If you opt into [private API setup](skills/omni-artifact-accelerator/references/api-setup.md) on a supported computer, the assistant opens a private `.env` file in TextEdit or Notepad. Enter credentials there, save and reply **Saved**. Keep keys and passwords out of chat.
 
 **Migrating reports?** A read-only browser comparison and a prefilled Excel tracker are optional. Use the yellow cells for your priorities and context. An editable Omni workbook holds the analysis itself. The assistant confirms your destination before building. BI Importer requires an explicit request and separate approval.
 

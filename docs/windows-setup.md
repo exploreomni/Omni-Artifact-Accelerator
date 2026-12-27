@@ -28,7 +28,9 @@ For a migration, use the [source guide](parser-coverage.md#choose-a-source) and 
 
 ## What the assistant checks
 
-Follow [Start Omni](../skills/omni-artifact-accelerator/references/start-omni.md). Answer setup questions in chat. If you choose [private API setup](../skills/omni-artifact-accelerator/references/api-setup.md), the assistant opens Notepad for you. Check the prefilled address first. If the tab is empty or the address differs, leave it unchanged and choose **The file looks different**. If you do not see the file, say **It didn’t open**. For Looker or Omni you can choose **Compare field names** without sharing your file. Once you have filled in the correct file, save it and reply **Saved**.
+Follow [Start Omni](../skills/omni-artifact-accelerator/references/start-omni.md). Answer setup questions in chat. Choose **Omni MCP**, **Set up Omni CLI** or **Plan without connecting** when you need a connection. The assistant honors a saved choice and asks before switching methods. Even if it finds MCP, you can choose the CLI. It checks for an approved CLI first and asks before downloading or installing anything. Windows CLI operations require a qualified runner. Confirm the organization, environment and read scope separately. Connection setup alone grants no access to data.
+
+If you choose [private API setup](../skills/omni-artifact-accelerator/references/api-setup.md), the assistant opens Notepad for you. Check the prefilled address first. If the tab is empty or the address differs, leave it unchanged and choose **The file looks different**. If you do not see the file, say **It didn’t open**. For Looker or Omni you can choose **Compare field names** without sharing your file. Once you have filled in the correct file, save it and reply **Saved**.
 
 **Assistant diagnostics only.** Locate the approved local Python interpreter and run `analyst_project.py workspace-setup` with the selected parent as `--workspace` under isolated Python.
 

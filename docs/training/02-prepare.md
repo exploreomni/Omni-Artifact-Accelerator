@@ -29,11 +29,11 @@ Say **Start Omni** to use the [shared guide](../../skills/omni-artifact-accelera
 
 ## Connect to Omni
 
-Start with your task. The agent checks for a matching tool on your host’s Omni MCP
-connection and looks for an existing Omni CLI if needed. You can also say **“Use
-my Omni CLI”** or **“Use my Omni MCP connection.”** If neither is available, you
-can connect MCP, review a CLI installation offer, or continue offline. A CLI
-offer shows the exact version, source and destination before you approve it.
+When your task needs live access, choose **Omni MCP** for the connector in your
+assistant, **Set up Omni CLI** for a local connection, or **Plan without connecting**.
+The assistant remembers your selection for this work. If you choose CLI, it checks
+for an approved copy first. You review the exact version, source and destination
+before approving any installation. Sign in privately and confirm the account in chat.
 [Connection setup](../../skills/omni-artifact-accelerator/references/omni-cli-setup.md)
 
 ## What the assistant sets up

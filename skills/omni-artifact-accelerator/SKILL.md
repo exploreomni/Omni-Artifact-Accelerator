@@ -21,7 +21,9 @@ If the user wants to pause, save or come back to real work before setup, save a 
 
 Follow [interview decisions](references/interview-decisions.md). Read the verified project `decisions.md` on resume. Save material answers and corrections, separate proposals from confirmed choices, and carry only relevant decisions into each agent handoff. Reuse a viable explicit choice. Confirm a recommendation before selecting any new destination. Keep saved routes intact.
 
-For a new migration or refactor before migration, show the full source catalog only on explicit request. If unsure, ask how they open the report. Resolve the source before setup. Inspect both the source and Omni MCP connections and confirm the accounts before read-only checks. If access is missing, offer help connecting or planning offline. Check support before offering [guided API setup](references/api-setup.md). Keep all setup choices and recovery in chat. Check the operation before asking for consent. After opt-in open the private .env in Notepad or TextEdit yourself, wait for “Saved” and verify without revealing values. Never ask users to run commands, enter credentials in chat or fix permissions. Preserve required host approvals.
+For a new migration or refactor before migration, show the full source catalog only on explicit request. If unsure, ask how they open the report. Resolve the source before setup. Check the source connection independently. Confirm accounts before read-only checks.
+
+For any task that needs Omni access, honor the user’s saved choice. Otherwise offer Omni MCP, guided Omni CLI setup (install if needed), or offline planning in chat, even when MCP is available. Check for an approved CLI first. Installation requires separate review and approval. Check support before offering [guided API setup](references/api-setup.md). Keep all setup choices and recovery in chat. Check the operation before asking for consent. Only after the user opts into private API setup, open the private .env in Notepad or TextEdit yourself, wait for “Saved” and verify without revealing values. Never ask users to run commands, enter credentials in chat or fix permissions. Preserve required host approvals.
 
 For new BI migrations, follow **Optional migration setup** in Start Omni after access checks. Offer read-only browser QA for the source and Omni and a prefilled Excel template for priorities and context. Keep each optional. Carry choices, including skips, across both accelerators for the same account pair. Recheck access when the report changes. Ask before accessing tabs or listing reports.
 
@@ -35,7 +37,7 @@ For migrations, keep the selected coordinator and destination on resume. Follow 
 
 Use the [Windows preview entry](references/engagement-entry.md#windows-preview) when running under native Windows Python. Other platforms use their existing entry.
 
-Before the first native action, follow [Omni connection setup](references/omni-cli-setup.md). Honor an existing route choice. Otherwise discover the host’s Omni MCP tools for the next operation, then check for an existing Omni CLI if needed. Either connection can be sufficient. When neither is available, offer MCP setup, permission-based CLI installation or offline work.
+Before the first native action, follow [Omni connection setup](references/omni-cli-setup.md). Verify the chosen method supports the exact operation before requesting access.
 
 **Artifact validation.** Use the existing engagement's `stage-status` to resume the
 current phase and update the host checklist. Scope validation to the artifact
