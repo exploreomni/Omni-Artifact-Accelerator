@@ -65,6 +65,8 @@ class SourceRunnerTests(unittest.TestCase):
     def test_explicit_and_legacy_package_release_select_every_case(self):
         self.assertEqual(R.CASES['text-encoding'],'tests/test_text_encoding.py')
         self.assertEqual(R.CASES['windows-paths'], 'tests/test_windows_paths.py')
+        self.assertEqual(R.CASES['parity-runner'], 'tests/test_parity_runner.py')
+        self.assertEqual(R.CASES['chat-setup'], 'tests/test_chat_setup.py')
         args_with_pin = ['--node-runtime', str(self.binary), '--node-sha256', self.selection['sha256']]
         for args in (['--full-package', *args_with_pin], args_with_pin, ['--full-package']):
             with self.subTest(args=args), patch.object(sys, 'argv', ['validate_source.py', *args]), \

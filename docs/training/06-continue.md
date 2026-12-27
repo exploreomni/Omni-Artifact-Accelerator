@@ -25,7 +25,9 @@ The artifact translator and selected source specialist distinguish:
 - What must be rebuilt or redesigned explicitly in Omni.
 - What remains unknown or unsupported and needs review.
 
-The same A–F sequence applies. Screenshots help communicate layout; they do not prove formulas, security or interactions. A connected source tool does not establish every capture operation or an end-to-end migration path. Check the [migration matrix](../../README.md#choose-a-workflow) and [source coverage](../parser-coverage.md) for the selected platform.
+Check the [source guide](../parser-coverage.md#choose-a-source) first. The [Lightdash pilot](../../skills/omni-artifact-accelerator/references/lightdash-migration.md) ends with read-only review and an optional comparison.
+
+For migrations that include a build, the same A–F sequence applies. Screenshots help communicate layout; they do not prove formulas, security or interactions. A connected source tool does not establish every capture operation or an end-to-end migration path. Confirm the [destination](../../README.md#choose-a-workflow) before building.
 
 > Use [source artifact/export] to migrate [scoped analytical experience]. Inventory its calculations, filters, interactions and access behavior. Preserve source IDs and separate verified behavior from missing evidence. Preserve the existing experience. Follow A–F and show me one source-matched specification with all deviations before coding. Reuse the existing Omni model where it meets the requirements; return specific backend gaps rather than rebuilding it by default.
 

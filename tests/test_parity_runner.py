@@ -44,7 +44,7 @@ class RunnerTests(unittest.TestCase):
         for repo in ('dma', 'oaa'):
             for native in (False, True):
                 suites = runner.cases(native)
-                self.assertEqual(suites.count((repo, 'test_accelerator_start', 29)), 1)
+                self.assertEqual(suites.count((repo, 'test_accelerator_start', 30)), 1)
                 self.assertEqual(suites.count((repo, 'test_accelerator_setup', 16)), 1)
                 self.assertEqual(suites.count((repo, 'test_dependency_review', 12)), 1)
                 self.assertEqual(suites.count((repo, 'test_accelerator_workspace', 6)), 1)
@@ -54,7 +54,7 @@ class RunnerTests(unittest.TestCase):
                 self.assertEqual(suites.count((repo, 'test_interview_recovery', 9)), 1)
                 self.assertEqual(suites.count((repo, 'test_interview_decisions', 4)), 1)
                 self.assertEqual(suites.count((repo, 'test_api_setup', 21)), 1)
-                self.assertEqual(suites.count((repo, 'test_chat_setup', 9)), 1)
+                self.assertEqual(suites.count((repo, 'test_chat_setup', 14)), 1)
                 self.assertEqual(suites.count((repo, 'test_migration_environment', 9)), 1)
                 self.assertEqual(suites.count((repo, 'test_sigma_interview', 12)), 1)
                 reviews = 20 if repo == 'oaa' else 15
@@ -110,11 +110,14 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(row['status'], 'INCOMPLETE')
         for repo in ('dma', 'oaa'):
             for native in (False, True):
-                for name in ('test_api_setup', 'test_accelerator_interview'):
+                for name in ('test_api_setup', 'test_accelerator_interview',
+                             'test_accelerator_start', 'test_chat_setup'):
                     mac, windows = example(False), example(True)
                     target = windows if native else mac
                     target['suites'][repo + '/' + name]['tests'] -= 1
-                    with self.assertRaises(ValueError):
+                    target['passed'] -= 1
+                    with self.subTest(repo=repo, native=native, suite=name), self.assertRaisesRegex(
+                            ValueError, 'unexpected skips or case count'):
                         runner.compare(mac, windows)
             windows = example(True)
             windows['suites'][repo + '/test_windows_private_credentials'] = row
@@ -156,7 +159,8 @@ class RunnerTests(unittest.TestCase):
         local_only = ('test_parity_runner', 'test_dashboard_timings', 'test_desktop_matrix',
                       'test_windows_release', 'test_windows_files')
         for name in ('test_accelerator_start', 'test_accelerator_setup', 'test_accelerator_interview', 'test_windows_paths',
-                     'test_chat_setup', 'test_windows_private_credentials', 'test_dependency_review', *local_only):
+                     'test_chat_setup', 'test_api_setup', 'test_windows_private_credentials', 'test_dependency_review',
+                     *local_only):
             source = ast.parse((HERE / (name + '.py')).read_bytes())
             tests = {(cls.name, m.name) for cls in source.body if isinstance(cls, ast.ClassDef)
                      for m in cls.body if isinstance(m, ast.FunctionDef) and m.name.startswith('test_')}

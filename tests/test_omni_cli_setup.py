@@ -52,17 +52,24 @@ class SetupTests(unittest.TestCase):
         self.which.assert_not_called()
 
     def test_auto_offers_both_methods_even_with_matching_mcp(self):
-        for existing in (None, "/example/bin/omni"):
-            self.which.return_value = existing
-            result = self.cli("--omni-mcp-tool", "listTopics")
-            self.assertEqual(result["status"], "choose_connection")
-            self.assertEqual(result["route"], "auto")
-            self.assertEqual(result["mcp_status"], "observed")
-            self.assertEqual(result["tool"], "listTopics")
-            self.assertIn("Use Omni MCP", result["choices"])
-            self.assertIn("existing Omni CLI" if existing else "Omni CLI installation", result["choices"][1])
-            self.assertNotIn("path", result)
-            self.assertFalse(result["authorizes_install"] or result["authorizes_read"] or result["authorizes_write"])
+        for system, machine, path in (("Linux", "x86_64", "/example/bin/omni"),
+                                      ("Darwin", "arm64", "/example/bin/omni"),
+                                      ("Windows", "AMD64", r"C:\Tools\omni.exe")):
+            for existing in (None, path):
+                with self.subTest(system=system, installed=bool(existing)), \
+                        patch.object(setup.platform, "system", return_value=system), \
+                        patch.object(setup.platform, "machine", return_value=machine):
+                    self.which.return_value = existing
+                    result = self.cli("--omni-mcp-tool", "listTopics")
+                    self.assertEqual(result["status"], "choose_connection")
+                    self.assertEqual(result["route"], "auto")
+                    self.assertEqual(result["mcp_status"], "observed")
+                    self.assertEqual(result["tool"], "listTopics")
+                    self.assertIn("Use Omni MCP", result["choices"])
+                    self.assertIn("existing Omni CLI" if existing else "Omni CLI installation", result["choices"][1])
+                    self.assertIn("Plan without connecting", result["choices"])
+                    self.assertNotIn("path", result)
+                    self.assertFalse(result["authorizes_install"] or result["authorizes_read"] or result["authorizes_write"])
 
     def test_detected_cli_still_requires_a_choice(self):
         self.which.return_value = "/example/bin/omni"

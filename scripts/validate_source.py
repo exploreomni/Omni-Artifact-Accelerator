@@ -29,6 +29,8 @@ CASES = {
     "dependency-review": "tests/test_dependency_review.py",
     "source-runner": "tests/test_source_runner.py",
     "windows-paths": "tests/test_windows_paths.py",
+    "parity-runner": "tests/test_parity_runner.py",
+    "chat-setup": "tests/test_chat_setup.py",
     "text-encoding": "tests/test_text_encoding.py",
     "text-recovery": "tests/test_text_recovery.py",
     "workspace-setup": "tests/test_workspace_setup.py",

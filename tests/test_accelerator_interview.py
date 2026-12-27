@@ -172,6 +172,11 @@ class InterviewTests(unittest.TestCase):
         for vendor in ('lightdash', 'sigma'):
             self.assertNotIn(vendor, intro)
         self.assertIn('improve existing work', intro)
+        quick_start = readme.partition('## Quick start')[2].partition('## Resume work')[0]
+        windows = (fixtures.SCRIPTS.parents[2] / 'docs/windows-setup.md').read_text(encoding='utf-8')
+        for section in (quick_start, windows):
+            for option in ('Omni MCP', 'Omni CLI', 'Plan without connecting'):
+                self.assertIn(option, section)
         self.assertIn('(source-catalog.md)', guide)
         catalog = (refs / 'source-catalog.md').read_text(encoding='utf-8')
         for label in S.SOURCES.values():
