@@ -74,6 +74,14 @@ def baseline(source, *, pilot=False):
                 cases=rows, deviations=[], **({} if controls else {'no_controls_evidence': [SOURCE]}))
 
 
+def matches_source(root, project, approved, source, *, pilot):
+    # The independently validated delivery plan is pinned as part of the baseline.
+    # It can never replace or edit the generated source cases, controls or totals.
+    if isinstance(approved, dict) and 'dashboard_exports' in approved and P.migration_export_channels(root, project):
+        approved = {k: v for k, v in approved.items() if k != 'dashboard_exports'}
+    return P.canonical(approved) == P.canonical(baseline(source, pilot=pilot))
+
+
 def prefill(root, destination):
     root, route, source = context(root)
     pilot = route.get('pilot_review') == 'sigma-tabs-v1'
@@ -81,7 +89,8 @@ def prefill(root, destination):
     missing_totals = pilot and any(type(c.get('totals')) is not dict for c in source['cases'].values())
     wf = P.routing_helper('visual_workflow')
     if (root / destination).exists():
-        need(P.canonical(wf.load(root, destination)) == P.canonical(spec), 'sigma.retain_prior_baseline')
+        need(matches_source(root, P.load_project(root)[1], wf.load(root, destination), source, pilot=pilot),
+             'sigma.retain_prior_baseline')
     else:
         wf.output(root, destination, spec)
     report = P.routing_helper('migration_fidelity').baseline(root, destination)
@@ -160,7 +169,7 @@ def review(root, project, evidence, artifacts, baseline_path):
     wf = P.routing_helper('visual_workflow')
     source = wf.load(root, SOURCE)
     pilot = project.get('migration_route', {}).get('pilot_review') == 'sigma-tabs-v1'
-    need(P.canonical(wf.load(root, baseline_path)) == P.canonical(baseline(source, pilot=pilot)), 'sigma.source_changed')
+    need(matches_source(root, project, wf.load(root, baseline_path), source, pilot=pilot), 'sigma.source_changed')
     report = wf.load(root, evidence['sigma_coverage']['path'])
     pins = {row['path']: row['sha256'] for row in artifacts}
     candidate = report['candidate']

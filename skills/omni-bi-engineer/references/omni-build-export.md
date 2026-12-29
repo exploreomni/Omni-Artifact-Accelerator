@@ -151,6 +151,8 @@ This helper requires the sibling accelerator skill and either a supported POSIX 
 
 ### Durable draft export
 
+For a selected migration dashboard with required files, apply the [renderer guidance](../../omni-dashboard-designer/references/migration-chart-mapping.md#file-delivery-for-a-selected-migration-dashboard) before building. Review each saved presentation with `dashboard_export_policy.review` against the prior tile and its ownership restrictions. Resolve a held design on a copy. Keep native KPI sections and annotations where appropriate. Carry the [delivery evidence](../../omni-artifact-accelerator/references/migration-fidelity.md#verify-requested-dashboard-exports) into QA. An export receipt alone cannot establish a visible plot.
+
 `export-start --candidate EXACT_SHA256 --request export.json --state state.json --authorization-ref approved-export-record` starts one bounded job against the **draft ID**. `export-status --export-id EXPORT_SHA256` performs one status check, and `export-file --export-id EXPORT_SHA256` saves verified media bytes after a confirmed complete status. Poll externally at the documented interval; no tight loop is built into the helper.
 
 The request uses the documented download schema. Supported formats are PNG/PDF and single-tile JSON/CSV; numerical exports require an explicit `maxRowLimit` from 1 to 100,000. The state file requires `state_id`, `filters`, `persona` (membership ID), `timezone`, `data_watermark` and `viewport`. Unknown watermark/viewport may be recorded explicitly; neither becomes verified evidence. Filters must exactly match the export request. CSV/JSON row-limit completeness and data-watermark equivalence remain independent QA obligations.

@@ -735,6 +735,12 @@ def _payload_shape(stage, payload, saved=True):
     qa = stage == 'review' and payload.get('scope') == 'qa'
     if saved and 'migration_parity' in payload:
         expected.add('migration_parity')
+        if 'dashboard_delivery' in payload:
+            expected.add('dashboard_delivery')
+            delivery = payload['dashboard_delivery']
+            _need(type(delivery) is list and all(k in ('png', 'pdf', 'scheduled_png', 'scheduled_pdf')
+                                                 for k in delivery) and delivery == sorted(set(delivery)),
+                  'stage_gate_invalid_dashboard_delivery')
         _need(qa and payload['migration_parity'] in {'matched', 'partial'}, 'stage_gate_invalid_migration_parity')
     if saved and (treatment or 'migration_parity' in payload):
         expected.add('migration_dependencies')
@@ -1311,6 +1317,9 @@ def _report(root, fd, project, required, state, P, provider, *, changed_candidat
                 report['migration_parity'] = qa['payload'].get('migration_parity', 'not_assessed')
                 if 'migration_parity' in qa['payload']:
                     report['migration_parity_basis'] = 'supplied_observations_only'
+                if qa['payload'].get('dashboard_delivery') != P.migration_export_channels(root, project):
+                    report['migration_parity'] = 'stale'
+                    report['findings'].append('dashboard_delivery_review_required')
                 if 'stale_iteration_evidence' in report['findings'] and not _fresh(fd, qa, P):
                     report['migration_parity'] = 'stale'
             by_basis = {}
@@ -1693,7 +1702,7 @@ def record(root, request, *, P=None, provider=None):
                     approved = _json(_read(fd, payload['evidence']['source_baseline']['path'], P.MAX_BYTES), P)
                     source = _json(_read(fd, express.SOURCE, P.MAX_BYTES), P)
                     pilot = project['migration_route'].get('pilot_review') == 'sigma-tabs-v1'
-                    _need(P.canonical(approved) == P.canonical(express.baseline(source, pilot=pilot)), 'sigma.baseline_changed')
+                    _need(express.matches_source(root, project, approved, source, pilot=pilot), 'sigma.baseline_changed')
                 payload['baseline_sha256'] = baseline['baseline_sha256']
                 payload['migration_dependencies'] = baseline['pins']
                 if 'dashboard_ids' in baseline:
@@ -1770,11 +1779,16 @@ def record(root, request, *, P=None, provider=None):
                 parity = P.routing_helper('migration_fidelity').parity(
                     root, offer['evidence']['source_baseline']['path'], observations['path'], payload['candidate_sha256'],
                     dashboard_visuals=offer.get('visual_sources', {}),
-                    frozen_artifacts=state['candidate']['payload']['artifacts'])
+                    frozen_artifacts=state['candidate']['payload']['artifacts'],
+                    iteration_sha256=payload['iteration_sha256'], qa_reviewer=payload['reviewer'])
                 _need(parity['baseline_sha256'] == offer['baseline_sha256'] and
                       parity['candidate_sha256'] == payload['candidate_sha256'] and observations in parity['pins'] and
                       all(_pin(fd, pin['path'], P) == pin for pin in parity['pins']), 'stage_gate_migration_qa_changed')
                 payload['migration_parity'] = parity['status']
+                if 'dashboard_exports' in parity:
+                    payload['dashboard_delivery'] = parity['dashboard_exports']['channels']
+                    if payload['outcome'] == 'resolved':
+                        _need(not parity['dashboard_exports']['findings'], 'stage_gate_dashboard_exports_unresolved')
                 payload['migration_dependencies'] = parity['pins']
                 if expected and payload['outcome'] == 'resolved':
                     dependencies = P.routing_helper('sigma_express').review(

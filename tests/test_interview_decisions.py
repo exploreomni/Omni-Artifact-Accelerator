@@ -49,6 +49,20 @@ class InterviewDecisions(unittest.TestCase):
             self.read(self.run)
         self.assertEqual(revised, self.read(self.run, refresh=True))
         self.assertNotIn('publish everything', self.path.read_text())
+        delivery = dict(id='dashboard_delivery', status='open', value='How is this shared?', ref='turn-6')
+        self.assertIsNone(summary.dashboard_delivery(self.load()))
+        self.update(delivery)
+        self.assertEqual(summary.dashboard_delivery(self.load()), [])
+        self.update(dict(delivery, status='proposed', value='PNG download', ref='turn-7'))
+        self.assertEqual(summary.dashboard_delivery(self.load()), [])
+        self.assertNotIn('dashboard_delivery', json.dumps(summary.context(self.load(), 'qa-analyst')))
+        confirmed = dict(delivery, status='confirmed', value='scheduled_pdf, png,interactive', ref='turn-8')
+        self.update(confirmed)
+        self.assertEqual(summary.dashboard_delivery(self.load()), ['interactive', 'png', 'scheduled_pdf'])
+        self.assertIn('Scheduled PDF', self.path.read_text(encoding='utf-8'))
+        self.update(dict(confirmed, value='interactive', ref='turn-9'))
+        self.assertEqual(summary.dashboard_delivery(self.load()), ['interactive'])
+        self.assertNotIn('Scheduled PDF', self.path.read_text(encoding='utf-8'))
 
     def test_untrusted_or_unsupported_answers_do_not_modify_state(self):
         original = self.read(self.run)
@@ -58,10 +72,23 @@ class InterviewDecisions(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.update(item)
         self.assertEqual(original, self.read(self.run))
+        for value in ('png,png', 'png,', 'pdf, jpeg', 'scheduled', 'PDF'):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.update(dict(self.goal, id='dashboard_delivery', value=value))
+        self.assertEqual(original, self.read(self.run))
+        for mode, surfaces in (('migration', ['app']), ('migration', ['workbook']),
+                               ('migration', ['report']), ('net-new', ['dashboard']),
+                               ('enhancement', ['dashboard'])):
+            state = dict(self.load(), mode=mode, surfaces=surfaces)
+            item = dict(self.goal, id='dashboard_delivery', value='png')
+            with self.subTest(mode=mode, surfaces=surfaces), self.assertRaises(ValueError):
+                summary.revise(state, dict(revision=summary.context(state)['revision'], items=[item]))
+            self.assertIsNone(summary.dashboard_delivery(dict(state, interview_log=[item])))
 
     def test_only_applicable_answers_reach_workers_and_other_coordinator(self):
         self.update(self.goal, dict(id='brief', status='confirmed', value='Original request only', ref='turn-1'),
                     dict(id='presentation', status='confirmed', value='Large labels', ref='turn-2'),
+                    dict(id='dashboard_delivery', status='confirmed', value='scheduled_png,pdf', ref='turn-2'),
                     dict(id='tracker', status='confirmed', value='Skip tracker', ref='turn-3'),
                     dict(id='change', status='proposed', value='Change KPI', ref='turn-4'))
         state = self.load()
@@ -70,6 +97,12 @@ class InterviewDecisions(unittest.TestCase):
         for term in ('Original request only', 'Large labels', 'Skip tracker', 'Change KPI'):
             self.assertNotIn(term, json.dumps(scoped))
         self.assertIn('Large labels', json.dumps(summary.context(state, 'qa-analyst')))
+        combined = dict(state, surfaces=['dashboard', 'app'])
+        self.assertEqual(summary.dashboard_delivery(combined), ['pdf', 'scheduled_png'])
+        for role in ('dashboard-designer', 'bi-engineer', 'qa-analyst', 'artifact-translator'):
+            self.assertIn('scheduled_png,pdf', json.dumps(summary.context(combined, role)))
+        for role in ('app-designer', 'app-engineer', 'warehouse_architect'):
+            self.assertNotIn('dashboard_delivery', json.dumps(summary.context(combined, role)))
         shared = summary.handoff(state)
         self.assertEqual(shared['items'], [self.goal])
         summary.check_handoff(shared, shared['origin'])

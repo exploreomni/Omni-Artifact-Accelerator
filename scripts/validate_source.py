@@ -57,6 +57,8 @@ CASES = {
     "migration-work-log": "tests/test_migration_work_log.py",
     "migration-stage-gates": "tests/test_migration_stage_gates.py",
     "migration-fidelity": "tests/test_migration_fidelity.py",
+    "dashboard-exports": "tests/test_dashboard_exports.py",
+    "dashboard-export-policy": "tests/test_dashboard_export_policy.py",
     "host-entry": "tests/test_host_entry.py",
     "app-experience-release": "tests/test_app_experience_release.py",
     "native-consumers": "tests/test_native_data_consumers.py",

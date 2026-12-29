@@ -277,6 +277,19 @@ def interview_context(root, project, role=None):
     return helper.context(project, role)
 
 
+def migration_export_channels(root, project):
+    """Only a selected migration dashboard can require static delivery evidence."""
+    if project.get('mode') != 'migration' or 'dashboard' not in project.get('surfaces', []):
+        return None
+    answers = routing_helper('interview_decisions').dashboard_delivery(project)
+    if answers is None:
+        return None
+    interview_context(root, project)
+    if answers == ['interactive']:
+        return None
+    return [channel for channel in answers if channel != 'interactive']
+
+
 def write_interview(root, project):
     if 'interview_log' in project:
         helper = routing_helper('interview_decisions')
@@ -1035,7 +1048,17 @@ def plan(root, scope_ids=None, *, plan_batch=False):
             passed=gates.get('release_ready') is True and gates.get('migration_parity') == 'matched'
                    and pilot['pilot_review']['status'] == 'passed')
     need(not plan_batch or pilot, 'migration.batch_planning_requires_sigma_pilot')
-    return {"kind": "suggested_role_plan", "agents_dispatched": False, "mode": obj["mode"],
+    exports = {}
+    if not focused and scope_ids is None and not (route and route.get('superseded')):
+        channels = migration_export_channels(root, obj)
+        if channels is not None:
+            exports['dashboard_delivery'] = {
+                'channels': channels, 'scope': 'migration_dashboard_only',
+                'next_action': ('Review the required files, pages and known values with the source baseline. '
+                                'Check each delivered file separately from the on-screen view.' if channels else
+                                'Confirm how people use the dashboard before signing off on delivery.'),
+                'authorizes_write': False}
+    return {"kind": "suggested_role_plan", "agents_dispatched": False, "mode": obj["mode"], **exports,
             **({'interview': interview_view} if interview_view else {}),
             **pilot,
             **({'migration_route': route} if route else {}),
@@ -1362,11 +1385,11 @@ def trusted_stage_provider(provider):
     """
     need(callable(getattr(provider, 'verify_choice', None)), 'Trusted host choice verifier required')
     module = routing_helper('stage_gates')
-    token = module._host_provider_context.set(provider)
+    restore_point = module._host_provider_context.set(provider)
     try:
         yield
     finally:
-        module._host_provider_context.reset(token)
+        module._host_provider_context.reset(restore_point)
 
 
 def stage_status(root):

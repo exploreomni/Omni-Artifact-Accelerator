@@ -80,6 +80,21 @@ class Pilot(unittest.TestCase):
         self.assertFalse(review['native_verified'] or result['acceptance_authority'] or review['authorizes_write'])
         return review
 
+    def test_delivery_plan_never_changes_the_generated_source(self):
+        self.prepare()
+        P.interview(self.root, dict(revision=P.interview(self.root)['revision'], items=[
+            dict(id='dashboard_delivery', status='confirmed', value='png', ref='turn-format')]))
+        project = P.load_project(self.root)[1]
+        base = X.baseline(self.source, pilot=True)
+        original = base['views'][0]
+        base['dashboard_exports'] = {original['id']: dict(document_id='summary', page='main',
+            placements={'plot': original['components'][0]}, cases=['default'])}
+        self.save(self.baseline, base)
+        self.assertIn('dashboard_exports', M.baseline(self.root, self.baseline))
+        self.assertTrue(X.matches_source(self.root, project, base, self.source, pilot=True))
+        base['cases'][0]['outputs'] = {}
+        self.assertFalse(X.matches_source(self.root, project, base, self.source, pilot=True))
+
     def test_two_tabs_all_states_and_optional_batch(self):
         self.prepare()
         self.assertEqual(self.compare('passed')['counts'], dict(passed=6, different=0, unverified=0))
