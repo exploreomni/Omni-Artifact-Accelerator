@@ -33,6 +33,8 @@ Keep a viable destination the user already requested or confirmed in a handoff. 
 
 If the destination is missing, ask **“What should people be able to do with the result in Omni?”** Use known needs and observed behavior to recommend a fit. Explain one meaningful tradeoff and ask whether to use the recommendation. Wait for the answer before creating a project. When asked to pause, [save the interview](interview-decisions.md#save-before-a-project-exists) with that question open. If an explicit choice cannot preserve a required behavior, explain the gap and ask before changing it.
 
+Only after a migration dashboard is selected, reuse any known delivery requirements. If delivery is unclear, follow the [delivery question](interview-decisions.md#delivery-for-a-selected-migration-dashboard) and record the answer before proposing the visual approach. A requested file format alone never selects a destination. For combined work, keep [export review](migration-fidelity.md#verify-requested-dashboard-exports) on the dashboard portion.
+
 | Source and intent | How to recommend a destination |
 | --- | --- |
 | Compare shared numbers using charts, tabs or filters | Consider a dashboard. Check filters, cross-tile actions, visual behavior and navigation. For a preserved Looker dashboard, pass `--source-platform looker --source-kind dashboard --dashboard-fit "Date and region controls filter the bars and the native drill opens detail"` only when those observations apply. Map built-ins to native charts and source plugins to reviewed custom visualizations. |

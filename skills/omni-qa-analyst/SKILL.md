@@ -17,6 +17,8 @@ Browser QA permits only authorized observation and reversible interactions on th
 
 For an OAA-authored or standalone reused Topic, apply [semantic access verification](references/semantic-access.md) at model validation and again on the exact artifact draft.
 
+For the dashboard portion of a migration with confirmed file requirements, [verify the requested exports](../omni-artifact-accelerator/references/migration-fidelity.md#verify-requested-dashboard-exports). Check actual files separately from browser behavior. Report the affected page, placement and channel. Missing evidence leaves delivery open and never changes the selected destination.
+
 For a preserved Looker dashboard, compare every scoped placement at both review widths, exercise applicable controls and reconcile the saved queries against the exact target revision. Attach the [render review](../omni-artifact-accelerator/references/dashboard-visual-parity.md) to the existing migration QA evidence.
 
 Check the saved Omni renderer against each source KPI and chart, even when the figures and screenshots match. Record the source feature that requires any new custom renderer. Identify an existing analyst exception from the preserved tile and placement in the pre-build snapshot and frozen build receipt.

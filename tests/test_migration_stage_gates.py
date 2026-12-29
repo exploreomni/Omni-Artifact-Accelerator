@@ -247,6 +247,22 @@ class MigrationGateTests(unittest.TestCase):
         self.write(new_obs, check)
         for scope in ('security', 'product_owner', 'ui_ux'):
             P.stage_record(self.root, dict(req, scope=scope, evidence={'review': self.flow.evidence(scope)}))
+        # Changing only the requested delivery must invalidate an earlier interactive review.
+        P.interview(self.root, dict(revision=P.interview(self.root)['revision'], items=[
+            dict(id='dashboard_delivery', status='confirmed', value='pdf', ref='turn-format')]))
+        held = P.stage_status(self.root)
+        self.assertIn('dashboard_delivery_review_required', held['findings'])
+        self.assertEqual(held['migration_parity'], 'stale')
+        self.assertFalse(held['release_ready'])
+        with self.assertRaisesRegex(ValueError, 'dashboard_exports_unresolved'):
+            P.stage_record(self.root, req)
+        pending = P.stage_record(self.root, dict(req, outcome='changes_requested'))
+        self.assertEqual(pending['reviews']['qa']['dashboard_delivery'], ['pdf'])
+        self.assertEqual(pending['migration_parity'], 'partial')
+        P.interview(self.root, dict(revision=P.interview(self.root)['revision'], items=[
+            dict(id='dashboard_delivery', status='confirmed', value='interactive',
+                 reason='Screen use confirmed', ref='turn-correction')]))
+        self.assertEqual(P.stage_record(self.root, req)['migration_parity'], 'matched')
         revised = P.stage_record(self.root, {'stage': 'candidate', 'iteration_id': 'two', 'builders': ['builder'],
                                              'artifacts': [self.flow.evidence('changed-summary')]})
         self.assertNotEqual(revised['candidate_sha256'], sha)

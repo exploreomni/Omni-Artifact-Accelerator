@@ -2,6 +2,15 @@
 
 Checked against official Omni chart documentation on 2026-10-21. This is an analyst/design decision guide, not a Domo chart-code converter. Preserve the source chart identifier and raw configuration; choose target configuration from the actual tenant schema.
 
+## File delivery for a selected migration dashboard
+
+Use this check only for the dashboard portion of a confirmed migration with required PNG, PDF or scheduled files. Keep the selected destination and the App experience intact. Preserve on-screen behavior as a separate requirement.
+
+- Start with a built-in chart that preserves the source question, filters and drill. Preserve headings, explanatory Markdown and native KPI number, progress and comparison sections.
+- For a custom chart, inspect the saved presentation. Avoid encoding the data marks as Markdown, templated HTML or CSS. If a built-in renderer cannot express them, assess the advanced Vega-Lite editor on a private copy. Explain any drill or interaction tradeoff before seeking approval for a change. Keep the existing code-chart, date, dependency and ownership checks.
+- Preserve analyst-built visuals. Check existing data-bearing Markdown against each required file before proposing any replacement. A missing plot calls for a tile-level review. Never rewrite a protected tile, change destination or convert a dashboard to an App as a fallback.
+- Record the page, placements, control state and known value for [file review](../../omni-artifact-accelerator/references/migration-fidelity.md#verify-requested-dashboard-exports). A renderer name alone cannot establish export support.
+
 ## Map intent and behavior
 
 For every source placement record chart family, fields and aggregation, encodings, sort, axis bounds/scale, stacking, series, labels, units, totals, tooltip, filters, drill/action behavior, viewport and theme. Assign each facet `exact`, `adapted`, `unsupported`, or `unknown` with evidence. Record the implementation route separately, such as native chart or custom Vega-Lite; `custom` is not a parity outcome. Matching a chart family does not prove matching behavior.

@@ -722,6 +722,22 @@ class DashboardEvidence:
             self._visual_destination(record)
         return self._pin(path)
 
+    def _dashboard_delivery(self, candidate):
+        if self.surface != 'dashboard' or not candidate.get('engagement'):
+            return None
+        _, project = WORKFLOW.ap.load_project(self.root)
+        channels = WORKFLOW.ap.migration_export_channels(self.root, project)
+        if channels:
+            policy = _rebuild_tools().sibling('dashboard_export_policy')
+            original = candidate['before']['state']['queryPresentations']['data']
+            expected = candidate['expected_state']['queryPresentations']['data']
+            for key in candidate['payload'].get('queryPresentations', {}).get('data', {}):
+                if key in expected and expected[key] != original.get(key):
+                    review = policy.review(expected[key], original.get(key))
+                    if review['findings']:
+                        raise NativeError(review['findings'][0] + '. ' + review['guidance'])
+        return channels
+
     def _candidate(self, candidate_hash, check_evidence=True):
         if not isinstance(candidate_hash, str) or not HASH.fullmatch(candidate_hash):
             raise NativeError("Invalid candidate digest")
@@ -734,6 +750,8 @@ class DashboardEvidence:
         if candidate["target"] != asdict(self.target):
             raise NativeError("Candidate target does not match configured target")
         if check_evidence:
+            if self._dashboard_delivery(candidate) != candidate.get('dashboard_delivery'):
+                raise NativeError('Dashboard delivery changed. Review the formats and prepare again.')
             pins = candidate["pins"]
             chart_pin = pins.get('chart_bindings')
             if chart_pin and self._pin(chart_pin['path']) != chart_pin:
@@ -1291,6 +1309,9 @@ class NativeAdapter(DashboardEvidence):
                               baseline["check"]["semantic_snapshot"] if baseline else None)
         if topics is not None:
             candidate["dma_topics"] = topics
+        delivery = self._dashboard_delivery(candidate)
+        if delivery is not None:
+            candidate['dashboard_delivery'] = delivery
         candidate_hash = digest(candidate)
         candidate["candidate_sha256"] = candidate_hash
         self._stage_gate(gate_action, payload_bytes, expected=engagement, execution=True)

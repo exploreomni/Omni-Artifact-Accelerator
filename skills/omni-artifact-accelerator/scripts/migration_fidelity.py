@@ -49,16 +49,19 @@ class Evidence:
         self.pins = {}
         self.size = 0
 
-    def capture(self, path, *, document=False):
+    def capture(self, path, *, document=False, binary=False):
         G._relative(path)
-        if not document and path in self.pins:
+        if not document and not binary and path in self.pins:
             return
         need(len(self.pins) < 512, 'file_limit')
         raw = G._read(self.fd, path, P.MAX_BYTES)
         need(bool(raw.strip()), 'empty_evidence')
         self.size += len(raw)
         need(self.size <= 32 * 1024 * 1024, 'byte_limit')
-        self.pins[path] = {'path': path, 'sha256': P.digest(raw), 'bytes': len(raw)}
+        pin = {'path': path, 'sha256': P.digest(raw), 'bytes': len(raw)}
+        need(self.pins.setdefault(path, pin) == pin, 'inconsistent_evidence_pin')
+        if binary:
+            return raw
         if document:
             return G._json(raw, P)
 
@@ -113,7 +116,7 @@ def _baseline(fd, path, *, visual=False):
     evidence = Evidence(fd)
     source = evidence.capture(path, document=True)
     fields(source, ('schema_version', 'source_evidence', 'views', 'controls', 'cases', 'deviations'),
-           ('no_controls_evidence', 'unresolved', 'dashboard_scope', 'dashboard_visual_captures'))
+           ('no_controls_evidence', 'unresolved', 'dashboard_scope', 'dashboard_visual_captures', 'dashboard_exports'))
     need(type(source['schema_version']) is int and source['schema_version'] == 1, 'source_version')
     evidence.references(source['source_evidence'])
     controls = rows(source['controls'])
@@ -213,7 +216,10 @@ def _baseline(fd, path, *, visual=False):
             visual_sources[identity] = binding
     if visual:
         need(set(scoped_elements) <= visual_sources.keys(), 'visual_scope_requires_dashboard_export_and_element_inventory')
+    if 'dashboard_exports' in source:
+        _module('dashboard_exports').validate_plan(source['dashboard_exports'], views, cases)
     return {'schema_version': 1, 'baseline_path': path, 'baseline_sha256': P.digest(P.canonical(pins)),
+            **({'dashboard_exports': source['dashboard_exports']} if 'dashboard_exports' in source else {}),
             **({'visual_sources':visual_sources} if visual_sources else {}),
             **({'dashboard_ids': sorted(dashboard_ids)} if dashboard_ids is not None else {}),
             'pins': pins, 'control_ids': sorted(controls), 'case_ids': sorted(cases),
@@ -228,12 +234,36 @@ def baseline(project_root, baseline_relpath, *, visual=False):
         return _baseline(fd, baseline_relpath, visual=visual)
 
 
-def frozen_visual_builds(fd, artifacts):
+def retained_visual_pins(fd, artifacts):
+    """Map the delivery workflow's immutable .bin copies back to their reviewed logical paths."""
+    by_path = {p['path']: p for p in artifacts}
+    logical = {}
+    for path, pin in by_path.items():
+        if not path.startswith('evidence/candidate-history/') or not path.endswith('/candidate.json'):
+            continue
+        raw = G._read(fd, path, P.MAX_BYTES)
+        record = G._json(raw, P)
+        need(P.digest(raw) == pin['sha256'] and record.get('kind') == 'analyst_candidate'
+             and record['retained'].keys() == record['artifacts'].keys(), 'invalid_retained_manifest')
+        for original, retained in record['retained'].items():
+            G._relative(original)
+            need(retained in by_path and original not in logical and
+                 record['artifacts'][original] == by_path[retained]['sha256'] and
+                 G._pin(fd, retained, P) == by_path[retained], 'invalid_retained_artifact')
+            logical[original] = dict(by_path[retained], path=original)
+    return list(logical.values()) if logical else artifacts
+
+
+def frozen_visual_builds(fd, artifacts, *, delivery=False):
     """Index only actual compiler receipts and confirm their companion payloads were frozen."""
     builds = {}
+    if delivery:
+        artifacts = retained_visual_pins(fd, artifacts)
     for pin in artifacts:
         if pin['path'].endswith('.build.json'):
-            doc = G._json(G._read(fd, pin['path'], P.MAX_BYTES), P)
+            raw = G._read(fd, pin['path'], P.MAX_BYTES)
+            need(P.digest(raw) == pin['sha256'], 'visual_receipt_changed')
+            doc = G._json(raw, P)
             if isinstance(doc, dict) and doc.get('schema_version') == 'dashboard-native-build.v1':
                 key = doc.get('dashboard_id')
                 need(G._text(key) and key not in builds and doc['pins']['payload'] in artifacts,
@@ -243,7 +273,7 @@ def frozen_visual_builds(fd, artifacts):
 
 
 def parity(project_root, baseline_relpath, observations_relpath, candidate_sha256, *, dashboard_visuals=None,
-           frozen_artifacts=None):
+           frozen_artifacts=None, iteration_sha256=None, qa_reviewer=None):
     """The integrating gate supplies the current frozen candidate's digest."""
     with G._root_fd(project_root, P) as (root, fd):
         base = _baseline(fd, baseline_relpath, visual=dashboard_visuals is None)
@@ -266,7 +296,7 @@ def parity(project_root, baseline_relpath, observations_relpath, candidate_sha25
         evidence = Evidence(fd)
         observed = evidence.capture(observations_relpath, document=True)
         fields(observed, ('schema_version', 'baseline_sha256', 'candidate_sha256', 'controls', 'cases'),
-               ('dashboard_render_specs', 'views') if pilot else ('dashboard_render_specs',))
+               ('dashboard_render_specs', 'dashboard_exports') + (('views',) if pilot else ()))
         need(type(observed['schema_version']) is int and observed['schema_version'] == 1, 'observation_version')
         need(G._hash(candidate_sha256) and observed['candidate_sha256'] == candidate_sha256, 'stale_candidate')
         need(observed['baseline_sha256'] == base['baseline_sha256'], 'stale_source')
@@ -345,7 +375,8 @@ def parity(project_root, baseline_relpath, observations_relpath, candidate_sha25
             specs = observed.get('dashboard_render_specs', {})
             need(type(specs) is dict and set(specs) <= set(visual_sources), 'unexpected_dashboard_render')
             checker = _module('dashboard_render')
-            builds = frozen_visual_builds(fd, frozen_artifacts) if frozen_artifacts is not None else None
+            builds = (frozen_visual_builds(fd, frozen_artifacts, delivery='dashboard_exports' in base)
+                      if frozen_artifacts is not None else None)
             destinations = set()
             for dashboard_id, source in visual_sources.items():
                 if dashboard_id not in specs:
@@ -374,6 +405,18 @@ def parity(project_root, baseline_relpath, observations_relpath, candidate_sha25
                     findings.append({'kind':'dashboard_render_held', 'id':dashboard_id,
                                      'blockers':result['blockers']})
                 visual_reports[dashboard_id] = result['status']
+        exports = None
+        if os.path.lexists(root / 'project.json'):
+            _, project = P.load_project(root)
+            channels = P.migration_export_channels(root, project)
+            if channels is not None:
+                prior_pins = set(evidence.pins)
+                exports = _module('dashboard_exports').compare(
+                    project, channels, base, observed.get('dashboard_exports', []), evidence,
+                    candidate_sha256, frozen_artifacts, iteration_sha256, qa_reviewer)
+                need(not source_paths.intersection(evidence.pins.keys() - prior_pins), 'independent_export_evidence')
+                findings.extend(exports['findings'])
+        need(exports is not None or 'dashboard_exports' not in observed, 'unexpected_dashboard_exports')
         all_pins = {pin['path']: pin for pin in base['pins']}
         for pin in evidence.manifest():
             need(all_pins.setdefault(pin['path'], pin) == pin, 'inconsistent_evidence_pin')
@@ -384,6 +427,7 @@ def parity(project_root, baseline_relpath, observations_relpath, candidate_sha25
                 findings.append({'kind': 'sigma_pilot_incomplete', 'id': 'pilot', 'status': report['status']})
         return {'schema_version': 1, 'baseline_sha256': base['baseline_sha256'], 'candidate_sha256': candidate_sha256,
                 'status': 'partial' if findings else 'matched', 'findings': findings, 'cases': dispositions,
+                **({'dashboard_exports': exports} if exports else {}),
                 **({'pilot_review': report} if pilot else {}),
                 'deviations': base['deviations'], 'pins': pins, 'qualification': 'supplied_observations_only',
                 **({'visual_reviews': visual_reports} if visual_sources else {}),
