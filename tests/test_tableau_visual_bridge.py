@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import secrets
 import socket
 import struct
 import subprocess
@@ -95,11 +96,13 @@ def request(xml=XML, expected=EXPECTED, sheets=None):
 
 class Source:
     def __init__(self, xml=XML, selected=None, csv=b"Team,Value\nA,10\nB,20\n"):
+        self.session_marker = secrets.token_hex(16)
         self.xml, self.csv = xml, csv
         self.selected = selected or request(xml)
         self.calls = []
 
     def transport(self, url, token, maximum, timeout):
+        assert token == self.session_marker
         self.calls.append(url)
         path = urlsplit(url).path
         if path.endswith("/sessions/current"):
@@ -119,8 +122,9 @@ class Source:
         return 200, {"content-type": "application/json"}, json.dumps(value).encode()
 
     def capture(self, path):
+        session = self.session_marker
         with patch.object(socket.socket, "connect", side_effect=AssertionError("network forbidden")):
-            result = c.capture_rest(self.selected, directory=path, session_token="synthetic-token", transport=self.transport,
+            result = c.capture_rest(self.selected, directory=path, session_token=session, transport=self.transport,
                                     allow_source_read=True, allow_source_query=True)
         if result["status"] != "complete":
             raise AssertionError(result["capture"]["gaps"])

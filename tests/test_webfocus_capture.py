@@ -4,6 +4,7 @@ from contextlib import redirect_stdout
 import importlib.util
 import io
 from pathlib import Path
+import secrets
 import stat
 import tempfile
 import unittest
@@ -81,17 +82,18 @@ def evidence_spec():
 
 
 class FakeTransport:
-    def __init__(self, status=200, raw=b'TABLE FILE garden\nPRINT QUANTITY\nEND\n', media='text/plain'):
+    def __init__(self, status=200, raw=b'TABLE FILE garden\nPRINT QUANTITY\nEND\n', media='text/plain', *, marker=None):
+        self.session_cookie = marker or "SYNTHETICSESSION=" + secrets.token_hex(16)
         self.status, self.raw, self.media = status, raw, media
         self.calls, self.grants = [], []
 
     def authority(self, operation, fingerprint):
         self.grants.append((operation, copy.deepcopy(fingerprint)))
-        return {'Cookie': 'SYNTHETICSESSION=fixture-never-retained'}
+        return {'Cookie': self.session_cookie}
 
     def __call__(self, method, url, headers, body, maximum, timeout):
         self.calls.append((method, url, body))
-        assert headers['Cookie'] == 'SYNTHETICSESSION=fixture-never-retained'
+        assert headers['Cookie'] == self.session_cookie
         assert method == 'GET' and body is None
         return self.status, {'Content-Type': self.media}, self.raw
 
@@ -325,22 +327,25 @@ class WebfocusCaptureTests(unittest.TestCase):
         C.check_capture(out['output'])
 
     def test_echoed_credentials_and_secret_source_are_not_persisted(self):
-        for index, raw in enumerate((b'SYNTHETICSESSION=fixture-never-retained', b'PASSWORD="synthetic-sensitive-value"',
-                                    b'<unknown password="synthetic-sensitive-value"/>')):
+        session_cookie = "SYNTHETICSESSION=" + secrets.token_hex(16)
+        marker = secrets.token_hex(16)
+        attribute = f'password="{marker}"'
+        for index, raw in enumerate((session_cookie, attribute, f"<unknown {attribute}/>")):
             root = self.root / ('case-%d' % index); root.mkdir()
             r, _ = prepare(root, True)
-            fake = FakeTransport(raw=raw)
+            fake = FakeTransport(raw=raw.encode('ascii'), marker=session_cookie)
             out = C.capture(r, root / 'capture', authority=fake.authority, transport=fake)
             self.assertEqual(out['status'], 'partial')
             self.assertEqual(out['capture']['api_pages'], [])
             self.assertFalse(list((root / 'capture').glob('response-*')))
-            self.assertNotIn(b'synthetic-sensitive-value', C.encoded(out))
+            for value in (session_cookie, marker):
+                self.assertNotIn(value.encode("ascii"), C.encoded(out))
             C.check_capture(root / 'capture')
 
     def test_zip_text_member_secret_rejected_and_opaque_marked(self):
         data = io.BytesIO()
         with zipfile.ZipFile(data, 'w') as z:
-            z.writestr('cm/source.acx', 'PASSWORD="synthetic-sensitive-value"')
+            z.writestr('cm/source.acx', f'password="{secrets.token_hex(16)}"')
         with self.assertRaisesRegex(ValueError, 'credential'):
             C.inspect_zip(data.getvalue())
         opaque = io.BytesIO()

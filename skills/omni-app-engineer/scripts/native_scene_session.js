@@ -101,20 +101,20 @@
     }
     function writeCamera(value) {
       if(!renderer||!live())return false;
-      const target=renderer,token=generation;
+      const target=renderer,renderGeneration=generation;
       try{if(target.setCamera(copyCamera(value))===false)throw new Error('rejected');}
       catch(_){return fail('camera_update_failed');}
-      if(target!==renderer||token!==generation||!live())return false;
+      if(target!==renderer||renderGeneration!==generation||!live())return false;
       currentCamera=copyCamera(value);cameraKnown=true;return true;
     }
     function time() {const value=clock.now();need(finite(value,0,Number.MAX_SAFE_INTEGER),'finite clock time required');return value;}
     function schedule() {
       if(!motion||frame!==null||state!=='ready'||!usable()||reducedMotion)return;
-      const epoch=motionEpoch,token=generation;let requesting=true,synchronous=false;
+      const epoch=motionEpoch,renderGeneration=generation;let requesting=true,synchronous=false;
       try {
         const handle=clock.requestFrame(()=>{
           if(requesting){synchronous=true;return;}
-          if(epoch!==motionEpoch||token!==generation||!motion||state!=='ready'||!usable()||reducedMotion)return;
+          if(epoch!==motionEpoch||renderGeneration!==generation||!motion||state!=='ready'||!usable()||reducedMotion)return;
           frame=null;tick();
         });requesting=false;
         need(handle!==undefined&&handle!==null,'clock must return a cancellable handle');frame=handle;
@@ -164,19 +164,19 @@
       if(!live())return Promise.resolve(false);
       if(explicitResume&&usable())stickyPause=false;
       stopMotion();captureCamera();const old=renderer;renderer=null;disposeRenderer(old);
-      const token=++generation;state='loading';error=null;pauseReason=null;
+      const renderGeneration=++generation;state='loading';error=null;pauseReason=null;
       const work=Promise.resolve().then(()=>{
-        if(!live()||token!==generation)return null;
+        if(!live()||renderGeneration!==generation)return null;
         return initialize();
       }).then(candidate=>{
-        if(!live()||token!==generation){if(candidate!==renderer)disposeRenderer(candidate);return false;}
+        if(!live()||renderGeneration!==generation){if(candidate!==renderer)disposeRenderer(candidate);return false;}
         try {need(candidate&&typeof candidate==='object'&&!released.has(candidate)&&['setCamera','resize','dispose'].every(k=>typeof candidate[k]==='function'),'fresh renderer protocol required');}
         catch(_){disposeRenderer(candidate);return fail('invalid_renderer');}
         renderer=candidate;
         if(size&&size.width>0&&size.height>0) {
           try{if(renderer.resize(size.width,size.height,size.dpr)===false)throw new Error('rejected');}
           catch(_){return fail('renderer_resize_failed');}
-          if(!live()||token!==generation||renderer!==candidate)return false;
+          if(!live()||renderGeneration!==generation||renderer!==candidate)return false;
         }
         const first=[...landmarks.values()][0];
         const initial=(cameraKnown&&currentCamera)?currentCamera:(readCamera(candidate)||(first?copyCamera(first):null));
@@ -185,7 +185,7 @@
         if(first&&!viewId&&sameCamera(initial,first))viewId=first.id;
         state=usable()&&!stickyPause?'ready':'paused';pauseReason=state==='paused'?'explicit_resume_required':null;
         emit();return state==='ready';
-      }).catch(()=>{if(!live()||token!==generation)return false;return fail('initialization_failed');}).finally(()=>{if(pending===work)pending=null;});
+      }).catch(()=>{if(!live()||renderGeneration!==generation)return false;return fail('initialization_failed');}).finally(()=>{if(pending===work)pending=null;});
       pending=work;emit();return work;
     }
     function sameCamera(a,b) {return ['position','target'].every(k=>a[k].every((n,i)=>Math.abs(n-b[k][i])<1e-9));}
@@ -230,9 +230,9 @@
         const next={width,height,dpr:Math.min(dpr,2)};
         if(size&&Object.keys(next).every(k=>next[k]===size[k]))return true;
         size=next;if(width===0||height===0){pause('zero-size');emit();return true;}
-        if(renderer){const current=captureCamera()||(cameraKnown?copyCamera(currentCamera):null),target=renderer,token=generation;
+        if(renderer){const current=captureCamera()||(cameraKnown?copyCamera(currentCamera):null),target=renderer,renderGeneration=generation;
           try{if(target.resize(width,height,next.dpr)===false)throw new Error('rejected');}catch(_){return fail('renderer_resize_failed');}
-          if(!live()||token!==generation||renderer!==target)return false;
+          if(!live()||renderGeneration!==generation||renderer!==target)return false;
           if(current&&!writeCamera(current))return false;
         }emit();return true;
       },

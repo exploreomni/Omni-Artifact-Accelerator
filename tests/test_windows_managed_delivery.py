@@ -49,13 +49,13 @@ class Host:
         if binding["transport"] == "cli":
             result["returncode"] = 0
             if self.fake:
-                env = {"OMNI_API_TOKEN": "test-placeholder-only"} if binding["credential"] else {}
+                env = {n.TargetConfig.token_env: self.fake.credential_marker} if binding["credential"] else {}
                 completed = self.fake.runner(["omni", *binding["argv"]], input=payload, shell=False, env=env)
                 result.update(returncode=completed.returncode, stdout=completed.stdout)
         else:
             result.update(status=200, headers={})
             if self.fake:
-                status, headers, raw = self.fake.http(binding["method"], binding["url"], "test-placeholder-only",
+                status, headers, raw = self.fake.http(binding["method"], binding["url"], self.fake.credential_marker,
                                                       json.loads(payload) if payload else None, binding["max_stdout"])
                 result.update(status=status, headers=headers, stdout=raw)
         result.update(self.updates)
@@ -161,7 +161,7 @@ class NamedDraft(unittest.TestCase):
         self.assertEqual(receipt["approval"]["binding_sha256"], n.digest(self.host.approvals[-1]))
         self.assertEqual(self.fake.state["queryPresentations"]["data"]["1"], preserved)
         self.assertEqual(self.fake.patch_count, 1)
-        self.assertNotIn("test-placeholder-only", json.dumps(self.host.calls))
+        self.assertNotIn(self.fake.credential_marker, json.dumps(self.host.calls))
         job = self.adapter.export_start(candidate, "export.json", "state.json", "export-review")
         self.assertEqual(self.host.approvals[-1]["action"], "dashboard_draft_export")
         self.assertEqual(job["status"], "submitted")

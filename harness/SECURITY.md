@@ -82,7 +82,7 @@ host-level misuse.
 
 ## Dependency and execution inventory
 
-- `requirements.txt` still records PyYAML 6.0.3. Optional Looker YAML and Hex
+- `requirements.txt` records PyYAML 6.0.5. Optional Looker YAML and Hex
   export readers import it; the broad historical suite can reach those paths.
   Existing presence does not establish approval. Do not run them until scoped
   package use is approved.

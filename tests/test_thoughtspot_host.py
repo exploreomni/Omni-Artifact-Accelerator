@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import os
+import secrets
 from pathlib import Path
 import sys
 import tempfile
@@ -25,6 +26,9 @@ f = load('thoughtspot_host_fixture', 'tests/test_thoughtspot_capture.py')
 
 class ThoughtspotHost(unittest.TestCase):
     def setUp(self):
+        self.schema = h.workflow.ap.routing_helper('api_setup').KEYS
+        self.source_marker = f.FakeTransport().source_marker
+        self.other_marker = secrets.token_hex(16)
         temp = tempfile.TemporaryDirectory(); self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve() / 'engagement'
         ap.init(self.root, 'Synthetic scoped source host', 'migration', 'both')
@@ -37,7 +41,7 @@ class ThoughtspotHost(unittest.TestCase):
         self.assertTrue({'thoughtspot_import_local', 'thoughtspot_import_evidence', 'thoughtspot_translate',
             'thoughtspot_import_capture', 'thoughtspot_check_capture', 'thoughtspot_normalize_results'} <= names)
         self.assertFalse({'thoughtspot_capture', 'native_execute', 'app_execute'} & names)
-        path = str(Path(self.result['output']).relative_to(self.root))
+        path = Path(self.result['output']).relative_to(self.root).as_posix()
         bridge.call('thoughtspot_check_capture', {'source': path})
         bridge.call('thoughtspot_import_capture', {'source': path, 'output': 'inputs/projection.json'})
         self.assertEqual(v.load(self.root, 'inputs/projection.json')['source']['platform'], 'thoughtspot')
@@ -51,7 +55,7 @@ class ThoughtspotHost(unittest.TestCase):
         spec = f.C.operation_spec(command.config, command.config['operations'][0])
         fingerprint = {'request_sha256': command.request_hash, 'method': 'POST',
                        'body_sha256': f.C.sha(spec['body']), 'url': spec['url']}
-        with patch.dict(os.environ, {'THOUGHTSPOT_ACCESS_TOKEN': 'fixture-never-retained-token'}):
+        with patch.dict(os.environ, {self.schema['thoughtspot'][0]: self.source_marker}):
             self.assertEqual(set(command.authorize('metadata', fingerprint)), {'Authorization'})
             for operation, change in [('query', {}), ('render', {}), ('create_dashboard', {}),
                 ('metadata', {'url': fingerprint['url'] + '/other'}),
@@ -76,7 +80,7 @@ class ThoughtspotHost(unittest.TestCase):
             h.ThoughtspotCommand(self.root, 'inputs/expanded.json', 'inputs/capture', allow_query=True, allow_render=True)
         f.prepare(self.root / 'expanded', req=req)
         command = h.ThoughtspotCommand(self.root, 'inputs/expanded.json', 'expanded/capture', allow_query=True, allow_render=True)
-        with patch.dict(os.environ, {'THOUGHTSPOT_ACCESS_TOKEN': 'fixture-never-retained-token'}):
+        with patch.dict(os.environ, {self.schema['thoughtspot'][0]: self.source_marker}):
             for op in req['operations']:
                 spec = f.C.operation_spec(command.config, op)
                 fingerprint = {'request_sha256': command.request_hash, 'method': spec['method'],
@@ -86,18 +90,18 @@ class ThoughtspotHost(unittest.TestCase):
                     command.authorize(spec['scope'], {**fingerprint, 'body_sha256': f.C.sha({**spec['body'], 'unknown': 1})})
 
     def test_host_retains_reads_but_never_credentials_or_native_authority(self):
-        fake = f.FakeTransport()
+        fake = f.FakeTransport(marker=self.source_marker)
         command = h.ThoughtspotCommand(self.root, 'inputs/request.json', 'inputs/capture', transport=fake)
         bridge = h.Bridge(self.root, thoughtspot=command)
-        with patch.dict(os.environ, {'THOUGHTSPOT_ACCESS_TOKEN': 'fixture-never-retained-token',
-                                    'OMNI_API_TOKEN': 'synthetic-target-only'}):
+        with patch.dict(os.environ, {self.schema['thoughtspot'][0]: self.source_marker,
+                                    self.schema['omni'][0]: self.other_marker}):
             result = bridge.call('thoughtspot_capture', {'resume': True})
         self.assertEqual(result['status'], 'acquired_requested_operations')
         self.assertEqual(len(fake.calls), 1)
-        self.assertNotIn('fixture-never-retained', json.dumps(result))
+        self.assertNotIn(self.source_marker, json.dumps(result))
         capture = v.load(self.root, result['evidence']['path'])
         self.assertFalse(capture['target_write_authority']); self.assertFalse(capture['source_execution'])
-        self.assertNotIn('synthetic-target-only', json.dumps(capture))
+        self.assertNotIn(self.other_marker, json.dumps(capture))
         with self.assertRaises(ValueError):
             bridge.call('thoughtspot_capture', {'resume': True, 'source_origin': 'https://other.example.invalid'})
 
@@ -111,9 +115,9 @@ class ThoughtspotHost(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'source_changed|changed_file'): command.capture(True)
 
     def test_known_journal_head_cannot_be_removed_to_repeat_dispatch(self):
-        fake = f.FakeTransport()
+        fake = f.FakeTransport(marker=self.source_marker)
         command = h.ThoughtspotCommand(self.root, 'inputs/request.json', 'inputs/capture', transport=fake)
-        with patch.dict(os.environ, {'THOUGHTSPOT_ACCESS_TOKEN': 'fixture-never-retained-token'}):
+        with patch.dict(os.environ, {self.schema['thoughtspot'][0]: self.source_marker}):
             command.capture(True)
             self.assertEqual(len(fake.calls), 1)
             (self.root / command.journal_pin['path']).unlink()

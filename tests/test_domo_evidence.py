@@ -2,6 +2,7 @@
 import copy
 import importlib.util
 from pathlib import Path
+import secrets
 import struct
 import tempfile
 import unittest
@@ -36,7 +37,7 @@ def profile():
 def png():
     def chunk(kind, value):
         return struct.pack('>I', len(value)) + kind + value + struct.pack('>I', zlib.crc32(kind + value) & 0xffffffff)
-    return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 1, 1, 8, 2, 0, 0, 0)) + \
+    return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 1, 1, 8, 2, 0, 0, 0)) +\
         chunk(b'IDAT', zlib.compress(b'\x00\x22\x33\x44')) + chunk(b'IEND', b'')
 
 
@@ -344,7 +345,7 @@ class DomoEvidenceTests(unittest.TestCase):
     def test_image_metadata_cannot_smuggle_plaintext_credential(self):
         value = fixture(self.root)
         artifact(value, self.root, 'image', 'source_asset', 'jpeg',
-                 b'\xff\xd8\xff\xe1 api_key=synthetic-secret-value \xff\xd9', ['card'])
+                 b'\xff\xd8\xff\xe1 api_key=' + secrets.token_hex(12).encode() + b' \xff\xd9', ['card'])
         with self.assertRaisesRegex(ValueError, 'credential_bearing_evidence'):
             D.verify_capture_files(seal(value), self.root)
 
@@ -356,7 +357,7 @@ class DomoEvidenceTests(unittest.TestCase):
                 D.validate_capture(seal(value))
         value = fixture(self.root)
         a = artifact(value, self.root, 'source', 'source_asset', 'javascript',
-                     b'const client_secret = "synthetic-never-output";', ['card'])
+                     b'const client_secret = "' + secrets.token_hex(12).encode() + b'";', ['card'])
         with self.assertRaisesRegex(ValueError, 'credential_bearing_evidence'):
             D.verify_capture_files(seal(value), self.root)
 

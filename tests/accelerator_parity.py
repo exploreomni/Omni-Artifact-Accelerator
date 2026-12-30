@@ -50,6 +50,24 @@ NATIVE_FILE_TESTS = frozenset({
     'test_project_cli_rejects_junction_before_resolving_its_destination',
 })
 LOCAL = (
+    ('oaa', 'test_databricks_aibi_interview', 8),
+    ('dma', 'test_databricks_aibi_interview', 8),
+    ('oaa', 'test_databricks_aibi_capture', 11),
+    ('dma', 'test_databricks_aibi_model', 15),
+    ('oaa', 'databricks_aibi_journey', 7),
+    ('oaa', 'test_databricks_aibi_content', 4),
+    ('oaa', 'test_databricks_aibi_drift', 12),
+    ('oaa', 'databricks_aibi_review_journey', 16),
+    ('oaa', 'test_databricks_aibi_reader', 11),
+    ('oaa', 'test_databricks_aibi_access', 13),
+    ('dma', 'test_databricks_aibi_results', 11),
+    ('dma', 'test_databricks_aibi_parameters', 6),
+    ('oaa', 'test_databricks_aibi_visual', 11),
+    ('oaa', 'databricks_aibi_validation_journey', 16),
+    ('oaa', 'test_databricks_aibi_readback', 7),
+    ('dma', 'test_databricks_aibi_branch', 10),
+    ('oaa', 'test_databricks_aibi_candidate', 4),
+    ('oaa', 'databricks_aibi_build_journey', 15),
     ('oaa', 'connection_journey', 4),
     ('dma', 'branch_recovery_journey', 4),
     ('oaa', 'test_sigma_chat_review', 20),
@@ -71,10 +89,10 @@ LOCAL = (
     ('oaa', 'test_sigma_interview', 12),
     ('dma', 'test_sigma_interview', 12),
     ('oaa', 'test_sigma_destination', 10),
-    ('oaa', 'test_sigma_pilot', 10),
+    ('oaa', 'test_sigma_pilot', 11),
     ('dma', 'test_migration_routing', 11),
-    ('oaa', 'test_accelerator_start', 30),
-    ('dma', 'test_accelerator_start', 30),
+    ('oaa', 'test_accelerator_start', 33),
+    ('dma', 'test_accelerator_start', 33),
     ('oaa', 'test_windows_paths', 15),
     ('dma', 'test_windows_paths', 15),
     ('oaa', 'test_accelerator_workspace', 6),
@@ -91,8 +109,8 @@ LOCAL = (
     ('dma', 'test_interview_recovery', 9),
     ('oaa', 'test_interview_decisions', 4),
     ('dma', 'test_interview_decisions', 4),
-    ('oaa', 'test_chat_setup', 14),
-    ('dma', 'test_chat_setup', 14),
+    ('oaa', 'test_chat_setup', 15),
+    ('dma', 'test_chat_setup', 15),
     ('oaa', 'test_api_setup', 21),
     ('dma', 'test_api_setup', 21),
     ('dma', 'test_guided_joint_assessment', 6),
@@ -106,6 +124,14 @@ LOCAL = (
     ('oaa', 'test_windows_release', 13),
     ('oaa', 'test_windows_connected_sources', 7),
     ('oaa', 'test_windows_managed_delivery', 9),
+    ('oaa', 'test_omni_draft_open', 7),
+    ('oaa', 'test_windows_draft_transport', 10),
+    ('oaa', 'test_windows_draft_host', 9),
+    ('oaa', 'test_windows_draft_updates', 3),
+    ('oaa', 'test_windows_draft_consent', 6),
+    ('oaa', 'test_windows_draft_api', 6),
+    ('oaa', 'test_windows_draft_local', 9),
+    ('oaa', 'test_windows_local_update', 6),
     ('dma', 'test_windows_execution', 10),
 )
 NATIVE = (
@@ -117,7 +143,8 @@ NATIVE = (
 )
 JOURNEYS = ('looker_workbook_journey', 'priority_workbook_journey', 'connection_journey',
             'lightdash_journey', 'lightdash_review_journey', 'lightdash_validation_journey',
-            'lightdash_desktop_journey')
+            'lightdash_desktop_journey', 'databricks_aibi_journey', 'databricks_aibi_review_journey',
+            'databricks_aibi_validation_journey', 'databricks_aibi_build_journey')
 
 
 def isolated_environment(work):
@@ -230,7 +257,7 @@ def entry(roots, env, work):
     # metadata can establish that an assistant has loaded the selected skills.
     results = {}
     executor = None
-    lightdash = None
+    lightdash = aibi = None
     for key, skill in [('oaa', 'omni-artifact-accelerator'), ('dma', 'data-model-accelerator')]:
         peer = roots['dma' if key == 'oaa' else 'oaa']
         script = roots[key] / 'skills' / skill / 'scripts/accelerator_start.py'
@@ -242,6 +269,14 @@ def entry(roots, env, work):
         if lightdash is not None and lightdash != implementation:
             raise ValueError('different Lightdash handoff implementations')
         lightdash = implementation
+        pair = tuple(script.with_name(name).read_bytes() for name in
+                     ('databricks_aibi_migration.py', 'databricks_aibi_review.py',
+                      'databricks_aibi_reader.py', 'databricks_aibi_access.py', 'databricks_aibi_cases.py',
+                      'databricks_aibi_results.py', 'databricks_aibi_visual.py', 'databricks_aibi_validation.py',
+                      'databricks_aibi_build.py', 'databricks_aibi_readback.py'))
+        if aibi is not None and aibi != pair:
+            raise ValueError('different Databricks AI/BI handoff implementations')
+        aibi = pair
         # Exercise one native Job Object harness only when both packages
         # contain the very same implementation.
         image = script.with_name('windows_process.py').read_bytes()

@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import secrets
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -12,16 +13,18 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, quote, urlsplit
 
 import test_looker_capture as fixture
+from test_looker_capture import ACCESS
 import test_looker_mcp as host
 import test_windows_connected_sources as windows
 
 
 C = fixture.C
 ORIGIN = fixture.request()['source_instance']
-CLIENT = 'synthetic-client-id'
-SECRET = 'synthetic-+-secret&/=?'
-REFRESH = 'synthetic-refresh-value'
-PAIR = dict(origin=ORIGIN, client_id=CLIENT, client_secret=SECRET)
+CLIENT = secrets.token_hex(12)
+PROOF = secrets.token_hex(12) + '+&/=?'
+REFRESH = secrets.token_hex(12)
+SESSION = secrets.token_hex(12)
+PAIR = dict(origin=ORIGIN, client_id=CLIENT, client_secret=PROOF)
 
 
 class SyntheticTransport:
@@ -38,12 +41,12 @@ class SyntheticTransport:
         self.paths.append(parsed.path)
         if parsed.path == C.API + '/login':
             assert method == 'POST' and token is None and not parsed.query
-            assert parse_qs(body.decode()) == dict(client_id=[CLIENT], client_secret=[SECRET])
+            assert parse_qs(body.decode()) == dict(client_id=[CLIENT], client_secret=[PROOF])
             self.logins += 1
-            return fixture.reply(dict(access_token='temporary-value-' + str(self.logins),
+            return fixture.reply(dict(access_token=SESSION + str(self.logins),
                                       token_type='Bearer', expires_in=60, refresh_token=REFRESH))
-        assert token == 'temporary-value-' + str(self.logins)
-        return self.hook(parsed.path) or self.source(method, url, fixture.TOKEN, body, maximum, timeout)
+        assert token == SESSION + str(self.logins)
+        return self.hook(parsed.path) or self.source(method, url, ACCESS, body, maximum, timeout)
 
 
 class LookerLoginTests(unittest.TestCase):
@@ -66,7 +69,7 @@ class LookerLoginTests(unittest.TestCase):
         for path in self.root.rglob('*'):
             if path.is_file():
                 data = path.read_bytes()
-                for private in (SECRET, quote(SECRET, safe=''), CLIENT, 'temporary-value-', REFRESH):
+                for private in (PROOF, quote(PROOF, safe=''), CLIENT, SESSION, REFRESH):
                     self.assertNotIn(private.encode(), data, path.name)
 
     def test_raw_http_matches_login_contract_and_has_no_authorization_header(self):
@@ -82,7 +85,7 @@ class LookerLoginTests(unittest.TestCase):
             self.assertEqual(sent.full_url, url)
             self.assertNotIn('Authorization', sent.headers)
             self.assertEqual(sent.headers['Content-type'], 'application/x-www-form-urlencoded')
-            self.assertEqual(parse_qs(sent.data.decode()), {'client_id':[CLIENT], 'client_secret':[SECRET]})
+            self.assertEqual(parse_qs(sent.data.decode()), {'client_id':[CLIENT], 'client_secret':[PROOF]})
             with self.assertRaises(ValueError):
                 C._http_request('POST', url + '?client_id=forbidden', None, body, 1000, 5)
             self.assertEqual(opener.return_value.open.call_count, 1)
@@ -117,7 +120,7 @@ class LookerLoginTests(unittest.TestCase):
             self.assertEqual(self.server.paths[0], C.API + '/login')
             self.assertEqual(len(self.server.paths), 4)
             with self.assertRaisesRegex(ValueError, 'looker_auth_method_changed'):
-                self.capture(request=request, transport=send, resume=True, client_login=None, token=fixture.TOKEN)
+                self.capture(request=request, transport=send, resume=True, client_login=None, token=ACCESS)
             self.assertEqual(len(self.server.paths), 4)
             resumed = self.capture(request=request, transport=send, resume=True)
             self.assertEqual(self.server.paths[4:6], [C.API + '/login', C.API + '/user'])
@@ -127,9 +130,9 @@ class LookerLoginTests(unittest.TestCase):
     def test_token_only_unauthorized_and_exhausted_attempt_budget_do_not_login_again(self):
         def unauthorized(*args):
             self.assertEqual(args[0], 'GET')
-            self.assertEqual(args[2], fixture.TOKEN)
+            self.assertEqual(args[2], ACCESS)
             return fixture.reply({}, status=401)
-        result = self.capture('token', client_login=None, token=fixture.TOKEN, transport=unauthorized)
+        result = self.capture('token', client_login=None, token=ACCESS, transport=unauthorized)
         self.assertEqual(result['status'], 'blocked')
         self.assertEqual(result['capture']['budget']['requests'], 1)
         self.server.hook = lambda _: fixture.reply({}, status=401)
@@ -196,7 +199,7 @@ class LookerLoginTests(unittest.TestCase):
             self.server = SyntheticTransport()
             def hook(path):
                 if scenario == 'timeout':
-                    raise TimeoutError(SECRET)
+                    raise TimeoutError(PROOF)
                 if scenario == 'permission':
                     return fixture.reply({}, status=403)
                 if scenario in path:
@@ -211,19 +214,19 @@ class LookerLoginTests(unittest.TestCase):
 
     def test_invalid_login_responses_never_persist_or_repeat(self):
         for i, response in enumerate([
-                fixture.reply(dict(access_token=SECRET, expires_in=0)),
-                fixture.reply(dict(access_token=fixture.TOKEN, expires_in=True)),
-                fixture.reply(dict(access_token=fixture.TOKEN, expires_in=3600), status=302,
+                fixture.reply(dict(access_token=PROOF, expires_in=0)),
+                fixture.reply(dict(access_token=ACCESS, expires_in=True)),
+                fixture.reply(dict(access_token=ACCESS, expires_in=3600), status=302,
                               headers={'Location': 'https://redirect.example.invalid'}),
-                fixture.reply(dict(access_token=fixture.TOKEN, expires_in=3600), headers={'Location': SECRET}),
-                fixture.reply(dict(access_token=fixture.TOKEN, expires_in=3600, token_type='invalid')),
+                fixture.reply(dict(access_token=ACCESS, expires_in=3600), headers={'Location': PROOF}),
+                fixture.reply(dict(access_token=ACCESS, expires_in=3600, token_type='invalid')),
                 (200, {'content-type':'application/json'}, b'{"expires_in":60,"expires_in":1}'),
-                (200, {'content-type':'text/html'}, SECRET.encode()), None]):
+                (200, {'content-type':'text/html'}, PROOF.encode()), None]):
             calls = []
             def rejected(*args):
                 calls.append(args[1])
                 if response is None:
-                    raise TimeoutError(SECRET)
+                    raise TimeoutError(PROOF)
                 return response
             result = self.capture('rejected' + str(i), transport=rejected)
             self.assertEqual(result['status'], 'blocked')
@@ -239,7 +242,7 @@ class LookerLoginTests(unittest.TestCase):
         self.assert_private()
 
     def test_reject_credentials_reflected_in_payload_and_headers(self):
-        for i, value in enumerate([SECRET, quote(SECRET, safe=''), CLIENT, REFRESH, 'temporary-value-1']):
+        for i, value in enumerate([PROOF, quote(PROOF, safe=''), CLIENT, REFRESH, SESSION + '1']):
             self.server = SyntheticTransport()
             self.server.hook = lambda _: fixture.reply({'id': value}) if i % 2 else fixture.reply(
                 {'id':'user1'}, headers={'ETag':value})
@@ -248,7 +251,7 @@ class LookerLoginTests(unittest.TestCase):
 
     def test_wrong_binding_mixed_methods_and_missing_grants_never_dispatch(self):
         for kwargs in (dict(client_login=dict(PAIR, origin='https://other.example.invalid')),
-                       dict(client_login=dict(PAIR, client_secret='')), dict(token=fixture.TOKEN),
+                       dict(client_login=dict(PAIR, client_secret='')), dict(token=ACCESS),
                        dict(allow_source_read=False), dict(allow_source_query=False)):
             with self.assertRaises(ValueError):
                 self.capture(**kwargs)
@@ -270,7 +273,7 @@ class LookerBridgeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 command.capture(False)
             self.assertEqual(run.call_args.args[0][1:4], ['-I', '-S', '-B'])
-            self.assertNotIn(SECRET, repr(run.call_args.args))
+            self.assertNotIn(PROOF, repr(run.call_args.args))
 
     def test_pair_requires_explicit_approved_host_profile_and_does_not_use_ambient_credentials(self):
         m = host.m
@@ -278,10 +281,11 @@ class LookerBridgeTests(unittest.TestCase):
         helper = m.workflow.ap.routing_helper('api_setup')
         server = SyntheticTransport()
         ingress = []
+        omni, ambient = secrets.token_hex(12), secrets.token_hex(12)
         def runner(args, **kwargs):
             ingress.append((args, kwargs))
             private = kwargs['input']
-            for item in (CLIENT, SECRET, 'ambient-target', 'ambient-source'):
+            for item in (CLIENT, PROOF, omni, ambient):
                 self.assertNotIn(item, repr((args, kwargs['env'])))
             self.assertNotIn('ambient', private.decode())
             self.assertIn('--client-login-stdin', args)
@@ -289,19 +293,19 @@ class LookerBridgeTests(unittest.TestCase):
             if len(ingress) == 1:
                 private = private.replace(json.loads(private)['request_sha256'].encode(), b'0' * 64)
             out, err = io.StringIO(), io.StringIO()
-            with patch.object(sys,'stdin',SimpleNamespace(buffer=io.BytesIO(private))), \
+            with patch.object(sys,'stdin',SimpleNamespace(buffer=io.BytesIO(private))),\
                     patch.object(C, 'default_transport', server), redirect_stdout(out), redirect_stderr(err):
                 rc = C.main(args[2:])
-            for item in (SECRET, CLIENT, REFRESH, 'temporary-value-'):
+            for item in (PROOF, CLIENT, REFRESH, SESSION):
                 self.assertNotIn(item, out.getvalue() + err.getvalue())
             return SimpleNamespace(returncode=rc, stdout=out.getvalue().encode(), stderr=err.getvalue().encode())
 
         def command(login):
             return m.LookerCommand(self.root, sys.executable, str(path.relative_to(self.root).as_posix()),
                                    'inputs/authenticated', runner, allow_query=True, allow_login=login)
-        with patch.object(m.workflow.ap, 'routing_helper', return_value=helper), \
-                patch.object(helper, 'credentials', return_value=dict(LOOKER_CLIENT_ID=CLIENT, LOOKER_CLIENT_SECRET=SECRET)), \
-                patch.dict(os.environ, {'LOOKER_ACCESS_TOKEN':'ambient-source','OMNI_API_TOKEN':'ambient-target'}):
+        with patch.object(m.workflow.ap, 'routing_helper', return_value=helper),\
+                patch.object(helper, 'credentials', return_value=dict(LOOKER_CLIENT_ID=CLIENT, LOOKER_CLIENT_SECRET=PROOF)),\
+                patch.dict(os.environ, {'LOOKER_ACCESS_TOKEN':ambient,'OMNI_API_TOKEN':omni}):
             disabled = command(False)
             m._select_profile('looker=retail', {'looker':disabled})
             with self.assertRaisesRegex(ValueError, 'login_not_authorized'):

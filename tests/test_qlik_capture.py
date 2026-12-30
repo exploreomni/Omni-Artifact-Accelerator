@@ -3,6 +3,7 @@ import copy
 import importlib.util
 import io
 from pathlib import Path
+import secrets
 import tempfile
 import unittest
 import zipfile
@@ -87,6 +88,7 @@ def evidence_spec():
 
 class FakeTransport:
     def __init__(self, directory=None, req=None, overrides=None):
+        self.source_marker = secrets.token_hex(16)
         self.directory, self.req, self.overrides = directory, req, overrides or {}
         self.calls, self.grants = [], []
 
@@ -98,7 +100,7 @@ class FakeTransport:
             self_fingerprint = {'request_sha256': C.sha(C.validate_request(self.req)), 'operation_id': selected['operation_id'],
                 'phase': selected['phase'], 'method': selected['method'], 'url': selected['url'], 'body_sha256': C.sha(selected['body'])}
             assert fingerprint == self_fingerprint
-        return {'Authorization': 'Bearer fixture-never-retained-token'}
+        return {'Authorization': 'Bearer ' + self.source_marker}
 
     def __call__(self, method, url, headers, body, maximum, timeout):
         phase = 'create' if method == 'POST' else 'status' if url.endswith('/status') else 'outputs' if url.endswith('/outputs') else 'download'
@@ -227,7 +229,9 @@ class QlikCaptureTests(unittest.TestCase):
         self.assertNotIn('private failure', C.encoded(updated['capture']).decode())
 
     def test_secrets_and_redirect_bodies_are_not_retained(self):
-        _, result, transport = self.run_capture(overrides={'create': (202, b'{"requestId":"job-one","password":"fixture-sensitive"}')})
+        sample = secrets.token_hex(16)
+        body = C.encoded({'requestId': 'job-one', 'password': sample})
+        _, result, transport = self.run_capture(overrides={'create': (202, body)})
         self.assertEqual(result['status'], 'blocked'); self.assertEqual(result['capture']['responses'], [])
         self.assertFalse(list(Path(result['output']).parent.glob('response-*')))
         with self.assertRaises(ValueError): C.inspect_attachment(b'password,value\nsecret,2\n', 'csv')
@@ -285,7 +289,7 @@ class QlikCaptureTests(unittest.TestCase):
             with zipfile.ZipFile(buf, 'w') as z: z.writestr(name, raw)
             return buf.getvalue()
         with self.assertRaises(ValueError): C.zip_members(archive('../escape', b'x'))
-        with self.assertRaises(ValueError): C.zip_members(archive('code.qvs', b'password=secret'))
+        with self.assertRaises(ValueError): C.zip_members(archive('code.qvs', b'password=' + secrets.token_hex(16).encode('ascii')))
         members = C.zip_members(archive('readme.txt', b'Original inert fixture'))
         self.assertEqual(members['readme.txt']['raw'], b'Original inert fixture')
 

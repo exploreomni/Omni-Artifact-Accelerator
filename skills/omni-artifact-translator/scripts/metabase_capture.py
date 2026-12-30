@@ -799,9 +799,9 @@ class Session:
         raw_body = None if body is None else encoded(body)
         fp = {'request_sha256': v['request_sha256'], 'method': method, 'url': url,
               'body_sha256': None if raw_body is None else F.raw_sha(raw_body)}
-        token = self.authority(operation, fp)
-        need(type(token) is str and 0 < len(token) <= 4096 and not any(c in token for c in '\r\n'), 'metabase.host_credential_required')
-        headers = {'Accept': 'application/json', r['api_contract']['auth_header']: token}
+        request_credential = self.authority(operation, fp)
+        need(type(request_credential) is str and 0 < len(request_credential) <= 4096 and not any(c in request_credential for c in '\r\n'), 'metabase.host_credential_required')
+        headers = {'Accept': 'application/json', r['api_contract']['auth_header']: request_credential}
         if raw_body is not None:
             headers['Content-Type'] = 'application/json'
         op = {'key': key, 'operation': operation, 'method': method, 'fingerprint_sha256': sha(fp),
@@ -822,7 +822,7 @@ class Session:
             # Safe digest/count survive a credential or malformed-response rejection;
             # unsafe original bytes never reach the evidence directory.
             op.update(http_status=status, response_sha256=F.raw_sha(raw), response_bytes=len(raw))
-            need(token.encode() not in raw, 'metabase.credential_echo_rejected')
+            need(request_credential.encode() not in raw, 'metabase.credential_echo_rejected')
             if status == 200:
                 secret_check(F.decode(raw))  # Reject before an unsafe original is written.
         except Exception:

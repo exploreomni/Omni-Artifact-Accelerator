@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -28,19 +29,20 @@ class SecurityCliTests(unittest.TestCase):
             self.assertTrue(Path(kwargs["cwd"]).is_dir())
             self.assertEqual(kwargs["cwd"], kwargs["env"]["HOME"])
             return subprocess.CompletedProcess(argv, 0, b'{}', b'')
+        target = native.TargetConfig("https://test.example", "test", "doc", "draft", "model", "member", None)
+        target_marker = secrets.token_hex(16)
         ambient = {"AWS_SECRET_ACCESS_KEY": "synthetic", "GITHUB_TOKEN": "synthetic",
                    "SIGMA_CLIENT_SECRET": "synthetic", "LOOKER_TOKEN": "synthetic",
                    "NODE_OPTIONS": "synthetic", "NODE_PATH": "synthetic", "PYTHONPATH": "synthetic",
-                   "OMNI_API_TOKEN": "synthetic-target", "HOME": "/not-the-real-home", "PATH": "/untrusted"}
+                   target.token_env: target_marker, "HOME": "/not-the-real-home", "PATH": "/untrusted"}
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, ambient, clear=True):
-            target = native.TargetConfig("https://test.example", "test", "doc", "draft", "model", "member", None)
             adapter = native.NativeAdapter(folder, target, runner=fake)
             adapter._cli(["--help"], auth=False)
             adapter._cli(["documents", "list-drafts", "doc"])
         expected = {"PATH", "LANG", "LC_ALL", "HOME", "XDG_CONFIG_HOME", "TMPDIR"}
         self.assertEqual(set(calls[0]["env"]), expected)
         self.assertEqual(set(calls[1]["env"]), expected | {"OMNI_API_TOKEN"})
-        self.assertEqual(calls[1]["env"]["OMNI_API_TOKEN"], "synthetic-target")
+        self.assertEqual(calls[1]["env"]["OMNI_API_TOKEN"], target_marker)
         self.assertTrue(all(not Path(c["cwd"]).exists() for c in calls))
 
     def test_real_transport_requires_pinned_canonical_files_and_explicit_runtime(self):

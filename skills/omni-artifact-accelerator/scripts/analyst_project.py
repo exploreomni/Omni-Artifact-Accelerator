@@ -1357,12 +1357,12 @@ def routing_helper(name='task_routing'):
                   'execution_runtime', 'execution_qualification', 'assembly_provenance', 'analytical_evidence',
                   'execution_contracts', 'execution_observability', 'execution_preparation', 'selective_reads',
                   'experience_intent', 'experience_review', 'engagement_bootstrap', 'dma_topics', 'semantic_lane',
-                  'migration_workbook', 'host_entry', 'migration_fidelity', 'domo_workflow', 'native_data_consumers', 'windows_files', 'workspace_setup', 'omni_cli_setup', 'api_setup'}, 'unknown routing helper')
+                  'migration_workbook', 'host_entry', 'migration_fidelity', 'domo_workflow', 'native_data_consumers', 'windows_files', 'workspace_setup', 'omni_cli_setup', 'api_setup', 'windows_draft_local'}, 'unknown routing helper')
     # Fixed first-party module only. The host verifier never comes from a request,
     # file path or environment variable. Share its scope across helper imports.
     # The existing DMA module is per caller. Share only the stage provider and
     # the standalone coordinator; their evidence reads remain operation scoped.
-    shared = name in ('stage_gates', 'semantic_lane', 'windows_files')
+    shared = name in ('stage_gates', 'semantic_lane', 'windows_files', 'windows_draft_local')
     cache_key = '_oaa_' + name + '_' + digest(str(Path(__file__).resolve().parent).encode())
     if shared and cache_key in sys.modules:
         return sys.modules[cache_key]

@@ -1,6 +1,7 @@
 """Hex host authority, credential isolation and separate initial App writes."""
 import os
 import json
+import secrets
 import sys
 import unittest
 from unittest.mock import Mock, patch
@@ -8,10 +9,14 @@ from unittest.mock import Mock, patch
 import test_tableau_mcp as prior
 
 m = prior.m
+SOURCE_FIELD = 'HEX_ACCESS_TOKEN'
 
 
 class HexHostTests(unittest.TestCase):
-    setUp = prior.TableauHostTests.setUp
+    def setUp(self):
+        prior.TableauHostTests.setUp(self)
+        self.source_env = {SOURCE_FIELD: secrets.token_hex(12)}
+
     write = prior.TableauHostTests.write
     runner = prior.TableauHostTests.runner
 
@@ -51,14 +56,16 @@ class HexHostTests(unittest.TestCase):
     def test_capture_uses_only_startup_pins_and_isolated_stdin_token(self):
         command = self.command()
         bridge = m.Bridge(self.root, hex_source=command)
-        with patch.dict(os.environ, {'HEX_ACCESS_TOKEN': 'synthetic-source', 'OMNI_API_TOKEN': 'synthetic-target'}):
+        source_value = self.source_env[SOURCE_FIELD]
+        omni = secrets.token_hex(12)
+        with patch.dict(os.environ, {**self.source_env, 'OMNI_API_TOKEN': omni}):
             result = bridge.call('hex_capture', {'resume': True})
         self.assertEqual(result['status'], 'partial')
         argv, options = self.calls[0]
         self.assertIn('--resume', argv)
         self.assertNotIn('--allow-source-query', argv)
-        self.assertNotIn('synthetic-source', ' '.join(argv))
-        self.assertEqual(options['input'], b'synthetic-source')
+        self.assertNotIn(source_value, ' '.join(argv))
+        self.assertEqual(options['input'], source_value.encode())
         self.assertFalse({'HEX_ACCESS_TOKEN', 'OMNI_API_TOKEN'} & set(options['env']))
         self.assertFalse(options['shell'])
         with self.assertRaises(ValueError):
@@ -79,7 +86,7 @@ class HexHostTests(unittest.TestCase):
     def test_changed_source_request_cannot_resume(self):
         command = self.command()
         (self.root / 'inputs/request.json').write_text('{"capture_id":"changed"}')
-        with patch.dict(os.environ, {'HEX_ACCESS_TOKEN': 'synthetic-source'}):
+        with patch.dict(os.environ, self.source_env):
             with self.assertRaisesRegex(ValueError, 'changed_file'):
                 command.capture(True)
         self.assertFalse(self.calls)

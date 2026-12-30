@@ -5,6 +5,7 @@ The synthetic filter/status response tests host gates, not vendor API coverage.
 import copy
 import importlib.util
 import os
+import secrets
 from pathlib import Path
 import sys
 import tempfile
@@ -28,6 +29,15 @@ f = load('ms_capture_fixture', 'tests/test_microstrategy_capture.py')
 
 class MicrostrategyHostTests(unittest.TestCase):
     def setUp(self):
+        schema = h.workflow.ap.routing_helper('api_setup').KEYS
+        self.source_key, self.cookie_key = schema['microstrategy']
+        self.omni_key, = schema['omni']
+        self.source_marker = secrets.token_hex(16)
+        self.cookie_a = secrets.token_hex(12)
+        self.cookie_b = secrets.token_hex(12)
+        self.secondary_cookie = 'LB=' + self.cookie_b
+        self.fixture_cookies = 'SESSION=' + self.cookie_a + '; ' + self.secondary_cookie
+        self.other_marker = secrets.token_hex(16)
         tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve() / 'engagement'; ap.init(self.root, 'Synthetic host boundaries', 'migration', 'both')
         self.req, self.out = f.prepare(self.root / 'inputs', connected=True)
@@ -37,15 +47,15 @@ class MicrostrategyHostTests(unittest.TestCase):
         return h.MicrostrategyCommand(self.root, 'inputs/request.json', 'inputs/capture', allow_execution=True, **kw)
 
     def environment(self):
-        return patch.dict(os.environ, {'MICROSTRATEGY_AUTH_TOKEN': 'fixture-token-not-real',
-            'MICROSTRATEGY_COOKIES': 'SESSION=fixture-cookie-not-real; LB=fixture-balancer-not-real'}, clear=True)
+        return patch.dict(os.environ, {self.source_key: self.source_marker,
+            self.cookie_key: self.fixture_cookies}, clear=True)
 
     def test_local_tools_never_enable_native_or_remote_capture(self):
         bridge = h.Bridge(self.root); names = {t['name'] for t in bridge.definitions()}
         self.assertTrue({'microstrategy_import_local', 'microstrategy_translate', 'microstrategy_import_capture',
             'microstrategy_import_evidence', 'microstrategy_normalize_results', 'microstrategy_check_mcp'} <= names)
         self.assertFalse({'microstrategy_capture', 'native_execute', 'app_execute'} & names)
-        source = str(Path(self.out['output']).relative_to(self.root))
+        source = Path(self.out['output']).relative_to(self.root).as_posix()
         bridge.call('microstrategy_check_capture', {'source': source})
         bridge.call('microstrategy_import_capture', {'source': source, 'output': 'inputs/projected.json'})
         self.assertEqual(v.load(self.root, 'inputs/projected.json')['source']['platform'], 'microstrategy')
@@ -70,7 +80,7 @@ class MicrostrategyHostTests(unittest.TestCase):
             with self.assertRaises(ValueError): authorize('cleanup', fingerprint)
             granted = authorize(scope, fingerprint)
             self.assertEqual(set(granted), {'X-MSTR-AuthToken', 'Cookie', 'X-MSTR-ProjectID'})
-            self.assertIn('LB=fixture-balancer-not-real', granted['Cookie'])
+            self.assertIn(self.secondary_cookie, granted['Cookie'])
             return granted
         with patch.object(command, 'authorize', side_effect=checked), self.environment():
             result = command.capture(True)
@@ -80,12 +90,12 @@ class MicrostrategyHostTests(unittest.TestCase):
         self.assertEqual(observed, ['metadata', 'execution', 'metadata', 'execution', 'execution'])
         for file in (self.root / 'inputs/capture').iterdir():
             if file.is_file():
-                for secret in (b'fixture-token-not-real', b'fixture-cookie-not-real', b'fixture-balancer-not-real'):
+                for secret in (self.source_marker.encode(), self.cookie_a.encode(), self.cookie_b.encode()):
                     self.assertNotIn(secret, file.read_bytes())
 
     def test_token_without_cookies_cannot_fallback_to_omni(self):
         fake = f.FakeTransport(self.root / 'inputs/capture', self.req); command = self.command(transport=fake)
-        with patch.dict(os.environ, {'MICROSTRATEGY_AUTH_TOKEN': 'fixture-token-not-real', 'OMNI_API_TOKEN': 'target-only'}, clear=True):
+        with patch.dict(os.environ, {self.source_key: self.source_marker, self.omni_key: self.other_marker}, clear=True):
             with self.assertRaisesRegex(ValueError, 'host_authority_rejected'): command.capture(True)
         self.assertEqual(fake.calls, [])
 

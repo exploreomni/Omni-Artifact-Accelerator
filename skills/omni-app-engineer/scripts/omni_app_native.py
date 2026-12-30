@@ -477,7 +477,7 @@ class AppNativeAdapter(AppEvidence, n.NativeAdapter):
 
     def capabilities(self):
         base = super().capabilities()
-        result = {"contract": CONTRACT, "surface": "app", "document_cli": base,
+        result = {"contract": CONTRACT, "surface": "app", ("document_api" if self._draft_api else "document_cli"): base,
             "api": {"schema_url": SCHEMA_URL, "schema_sha256": SCHEMA_SHA256, "reviewed": "2026-10-22",
                     "release_label": "experimental", "methods": ["GET", "PATCH", "PUT"],
                     "route": "/api/v2/documents/{documentId}/draft/{draftId}/app"},
@@ -498,7 +498,7 @@ class AppNativeAdapter(AppEvidence, n.NativeAdapter):
 
     def _inspect(self, allow_initial):
         identity = self._identity()
-        drafts = self._cli(["documents", "list-drafts", self.target.document_id])
+        drafts = self._document_drafts()
         need(type(drafts) is list, "app.draft_list_shape")
         selected = [d for d in drafts if type(d) is dict and d.get("identifier") == self.target.draft_id]
         need(len(selected) == 1, "app.named_draft_missing")
@@ -508,7 +508,7 @@ class AppNativeAdapter(AppEvidence, n.NativeAdapter):
              meta.get("draftOutOfDate") is False and "branch" in meta and
              (branch is None or type(branch) is dict) and
              (branch.get("id") if branch else None) == self.target.branch_id, "app.draft_context_mismatch")
-        document = self._cli(["documents", "v2-get-draft", self.target.document_id, self.target.draft_id])
+        document = self._named_state()
         need(type(document) is dict and document.get("modelId") == self.target.model_id and
              document.get("workbookModelId") == meta.get("workbookModelId") and bool(document.get("workbookModelId")) and
              type(document.get("queryPresentations", {}).get("data")) is dict and

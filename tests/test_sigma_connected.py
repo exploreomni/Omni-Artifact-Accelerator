@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -36,6 +37,7 @@ def hash_value(v):
 
 class ConnectedSigma(unittest.TestCase):
     def setUp(self):
+        self.schema = H.ap.routing_helper('api_setup').KEYS
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.base = Path(self.temp.name).resolve()
@@ -165,13 +167,14 @@ class ConnectedSigma(unittest.TestCase):
         obj, _, caps, _, calls = self.host()
         self.assertFalse(obj.describe()['runtime_loaded'])
         self.assertEqual(W.compatibility(caps)['status'], 'recognized_source_contract')
-        with patch.dict(os.environ, {'SIGMA_CLIENT_ID': 'fixture-id', 'SIGMA_CLIENT_SECRET': 'fixture-secret',
-                                     'OMNI_API_TOKEN': 'never-forward', 'PYTHONPATH': '/untrusted'}):
+        client_marker = secrets.token_hex(16)
+        with patch.dict(os.environ, {self.schema['sigma'][0]: secrets.token_hex(16), self.schema['sigma'][1]: client_marker,
+                                     self.schema['omni'][0]: secrets.token_hex(16), 'PYTHONPATH': '/untrusted'}):
             result = obj.run('operation-1')
         self.assertEqual(result['status'], 'source_operation_recorded')
         self.assertNotIn('SIGMA_CLIENT_SECRET', calls[0][1]['env'])
         env = calls[1][1]['env']
-        self.assertEqual(env['SIGMA_CLIENT_SECRET'], 'fixture-secret')
+        self.assertEqual(env['SIGMA_CLIENT_SECRET'], client_marker)
         self.assertNotIn('OMNI_API_TOKEN', env)
         self.assertNotIn('PYTHONPATH', env)
         self.assertFalse(Path(env['HOME']).exists())
@@ -181,8 +184,8 @@ class ConnectedSigma(unittest.TestCase):
         M._select_profile('sigma=retail', {'sigma': host})
         setup = H.ap.routing_helper('api_setup')
         injected = {'HOME': str(self.base), 'LOCALAPPDATA': str(self.base),
-                    'SIGMA_CLIENT_ID': 'ignored', 'SIGMA_CLIENT_SECRET': 'ignored',
-                    'OMNI_API_TOKEN': 'ignored'}
+                    self.schema['sigma'][0]: 'ignored', self.schema['sigma'][1]: 'ignored',
+                    self.schema['omni'][0]: 'ignored'}
         (self.base / 'Library/Application Support').mkdir(parents=True, mode=0o700)
         with patch.dict(os.environ, injected), patch.object(setup, '_local'):
             setup.prepare('sigma', 'retail', self.source['api_base_url'])
@@ -193,11 +196,18 @@ class ConnectedSigma(unittest.TestCase):
             self.assertFalse(calls)
             evidence = self.root / 'evidence/sigma-host'
             self.assertFalse(list(evidence.glob('*.json')))
-            path.write_bytes(path.read_bytes().replace(b'ID=', b'ID=test-id').replace(b'SECRET=', b'SECRET=synthetic-secret'))
+            selected = {field: secrets.token_hex(16) for field in setup.KEYS['sigma']}
+            profile = path.read_bytes()
+            for field, value in selected.items():
+                prefix = field.encode('ascii') + b'='
+                self.assertEqual(profile.count(prefix), 1)
+                profile = profile.replace(prefix, prefix + value.encode('ascii'))
+            path.write_bytes(profile)
             self.assertEqual(host.run('operation-1')['status'], 'source_operation_recorded')
         self.assertEqual(json.loads(next(evidence.glob('*.json')).read_bytes())['invocations'], 1)
         self.assertNotIn('SIGMA_CLIENT_SECRET', calls[0][1]['env'])
-        self.assertEqual(calls[1][1]['env']['SIGMA_CLIENT_SECRET'], 'synthetic-secret')
+        for field, value in selected.items():
+            self.assertEqual(calls[1][1]['env'][field], value)
         self.assertNotIn('OMNI_API_TOKEN', calls[1][1]['env'])
         self.assertNotIn(b'synthetic-secret', b''.join(p.read_bytes() for p in self.root.rglob('*.json')))
 
@@ -221,7 +231,7 @@ class ConnectedSigma(unittest.TestCase):
         def timeout(*args, **kwargs):
             raise TimeoutError('synthetic timeout')
         obj.runner = timeout
-        with patch.dict(os.environ, {'SIGMA_CLIENT_ID': 'fixture-id', 'SIGMA_CLIENT_SECRET': 'fixture-secret'}):
+        with patch.dict(os.environ, {self.schema['sigma'][0]: secrets.token_hex(16), self.schema['sigma'][1]: secrets.token_hex(16)}):
             for _ in range(2):
                 with self.assertRaises(TimeoutError):
                     obj.run('operation-1', True)

@@ -6,6 +6,7 @@ import io
 import json
 from pathlib import Path
 from runpy import run_path
+import secrets
 import socket
 import struct
 import subprocess
@@ -26,7 +27,7 @@ C = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(C)
 F = C.F
 NOW = datetime(2026, 10, 21, 12, tzinfo=timezone.utc)
-TOKEN = "synthetic-looker-token"
+ACCESS = secrets.token_hex(12)
 DID = "inventory::exceptions"
 
 
@@ -245,7 +246,7 @@ class Transport:
 
     def __call__(self, method, url, token, body, maximum, timeout):
         self.calls.append((method, url, token, body))
-        assert token == TOKEN
+        assert token == ACCESS
         parsed = urlsplit(url)
         assert parsed.netloc == "looker.example.invalid"
         path = unquote(parsed.path)
@@ -321,7 +322,7 @@ class LookerCapture(unittest.TestCase):
         return C.capture(
             req or request(),
             self.directory,
-            token=TOKEN,
+            token=ACCESS,
             transport=kwargs.pop("transport", self.transport),
             now=kwargs.pop("now", NOW),
             allow_source_read=True,
@@ -420,7 +421,7 @@ class LookerCapture(unittest.TestCase):
             C.capture(
                 request(),
                 self.directory,
-                token=TOKEN,
+                token=ACCESS,
                 transport=self.transport,
                 allow_source_read=True,
             )
@@ -491,7 +492,7 @@ class LookerCapture(unittest.TestCase):
 
         def transport(*args):
             if args[0] == "POST":
-                raise TimeoutError("credential " + TOKEN)
+                raise TimeoutError("credential " + ACCESS)
             return original(*args)
 
         result = self.run_capture(transport=transport)
@@ -500,7 +501,7 @@ class LookerCapture(unittest.TestCase):
         self.assertEqual(self.run_capture(resume=True)["status"], "blocked")
         self.assertEqual(len(original.calls), before)
         for path in self.directory.iterdir():
-            self.assertNotIn(TOKEN.encode(), path.read_bytes())
+            self.assertNotIn(ACCESS.encode(), path.read_bytes())
         op = next(o for o in result["capture"]["operations"] if o["method"] == "POST")
         self.assertEqual(op["status"], "ambiguous")
 
@@ -630,11 +631,11 @@ class LookerCapture(unittest.TestCase):
                         return 200, {"content-type": "text/html"}, png()
                 if "/dashboards/" in args[1] and args[0] == "GET":
                     if mode == "rawtoken":
-                        return reply({"id": DID, "note": TOKEN})
+                        return reply({"id": DID, "note": ACCESS})
                     if mode == "encodedtoken":
                         raw = (
                             '{"id":"x","note":"'
-                            + "".join("\\u%04x" % ord(c) for c in TOKEN)
+                            + "".join("\\u%04x" % ord(c) for c in ACCESS)
                             + '"}'
                         ).encode()
                         return 200, {"content-type": "application/json"}, raw
@@ -647,7 +648,7 @@ class LookerCapture(unittest.TestCase):
                 any(p.name.endswith(".png") for p in self.directory.iterdir())
             )
             for path in self.directory.iterdir():
-                self.assertNotIn(TOKEN.encode(), path.read_bytes())
+                self.assertNotIn(ACCESS.encode(), path.read_bytes())
 
     def test_query_error_and_row_limit_remain_partial(self):
         for value in (
@@ -734,7 +735,7 @@ class LookerCapture(unittest.TestCase):
         with self.assertRaises(ValueError):
             C.import_local(request(), source, self.directory, allow_source_read=True)
         (source / "link.lkml").unlink()
-        write_utf8(source / "credentials.json", '{"access_token":"do-not-retain"}')
+        write_utf8(source / "credentials.json", json.dumps(dict(access_token=ACCESS)))
         with self.assertRaises(ValueError):
             C.import_local(request(), source, self.directory, allow_source_read=True)
         self.assertFalse(self.directory.exists())
@@ -808,13 +809,13 @@ class LookerCapture(unittest.TestCase):
             code, headers, raw = send(
                 "GET",
                 "https://looker.example.invalid/api/4.0/user",
-                TOKEN,
+                ACCESS,
                 None,
                 100,
                 5,
             )
         self.assertEqual((code, headers["retry-after"], raw), (429, "5", b"{}"))
-        self.assertEqual(requests[0].headers["Authorization"], "token " + TOKEN)
+        self.assertEqual(requests[0].headers["Authorization"], "token " + ACCESS)
         with self.assertRaisesRegex(ValueError, "redirect"):
             C.NoRedirect().redirect_request(
                 None, None, 302, "", {}, "https://other.invalid"

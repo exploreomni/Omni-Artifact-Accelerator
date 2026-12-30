@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import secrets
 import socket
 import struct
 import subprocess
@@ -36,7 +37,7 @@ P, VERSION, CELL, INPUT, CODE, NOTE, STATIC, RUN, BUTTON, WRITE, COMPONENT = [
     "20000000-0000-4000-8000-" + str(n).zfill(12) for n in range(1, 12)
 ]
 NOW = datetime(2026, 10, 21, 12, tzinfo=timezone.utc)
-TOKEN = "synthetic-hex-token"
+ACCESS = secrets.token_hex(12)
 
 
 def native():
@@ -274,7 +275,7 @@ def capture_fixture(directory, supplied_request=None, rest=False):
             return C.capture(
                 supplied_request or request(True),
                 directory,
-                token=TOKEN,
+                token=ACCESS,
                 transport=Transport(),
                 allow_source_read=True,
                 now=NOW,
@@ -297,7 +298,7 @@ class HexCapture(unittest.TestCase):
         return C.capture(
             r or request(True),
             self.root / "capture",
-            token=TOKEN,
+            token=ACCESS,
             transport=transport or Transport(),
             allow_source_read=True,
             resume=resume,
@@ -330,7 +331,7 @@ class HexCapture(unittest.TestCase):
                 for method, url, _ in transport.calls
             )
         )
-        self.assertNotIn(TOKEN, Path(result["output"]).read_text())
+        self.assertNotIn(ACCESS, Path(result["output"]).read_text())
 
     def test_timeout_post_is_durable_no_replay(self):
         def fail(t, method, url, value):
@@ -386,7 +387,7 @@ class HexCapture(unittest.TestCase):
                 result = C.capture(
                     request(True),
                     self.root / key,
-                    token=TOKEN,
+                    token=ACCESS,
                     transport=Transport(mutate),
                     allow_source_read=True,
                     now=NOW,
@@ -419,7 +420,7 @@ class HexCapture(unittest.TestCase):
             result = C.capture(
                 request(True),
                 self.root / label,
-                token=TOKEN,
+                token=ACCESS,
                 transport=Transport(bad),
                 allow_source_read=True,
                 now=NOW,
@@ -432,24 +433,24 @@ class HexCapture(unittest.TestCase):
                 (
                     200,
                     {"content-type": "application/json"},
-                    json.dumps({"echo": TOKEN}).encode(),
+                    json.dumps({"echo": ACCESS}).encode(),
                 ),
             ]
         ):
             result = C.capture(
                 request(),
                 self.root / str(n),
-                token=TOKEN,
+                token=ACCESS,
                 transport=lambda *args: reply,
                 allow_source_read=True,
                 now=NOW,
             )
             self.assertEqual(result["status"], "blocked")
-            self.assertNotIn(TOKEN, Path(result["output"]).read_text())
+            self.assertNotIn(ACCESS, Path(result["output"]).read_text())
 
     def test_grant_url_token_and_schema_rejections(self):
         with self.assertRaises(ValueError):
-            C.capture(request(), self.root / "no", token=TOKEN)
+            C.capture(request(), self.root / "no", token=ACCESS)
         for origin in [
             "http://hex.invalid",
             "https://hex.invalid/path",
@@ -575,13 +576,13 @@ class HexCapture(unittest.TestCase):
             status, headers, raw = send(
                 "POST",
                 "https://hex.synthetic.invalid/api/v1/projects/export",
-                TOKEN,
+                ACCESS,
                 b"{}",
                 2,
                 1,
             )
         self.assertEqual((status, raw), (429, b"{}"))
-        self.assertEqual(opener.req.get_header("Authorization"), "Bearer " + TOKEN)
+        self.assertEqual(opener.req.get_header("Authorization"), "Bearer " + ACCESS)
         self.assertEqual(headers["retry-after"], "1")
         with self.assertRaisesRegex(ValueError, "redirect_rejected"):
             C.NoRedirect().redirect_request(
@@ -607,7 +608,7 @@ class HexCapture(unittest.TestCase):
                 send(
                     "GET",
                     "https://hex.synthetic.invalid/api/v1/projects/" + P,
-                    TOKEN,
+                    ACCESS,
                     None,
                     10,
                     1,
@@ -616,7 +617,7 @@ class HexCapture(unittest.TestCase):
                 send(
                     "GET",
                     "https://hex.synthetic.invalid/api/v1/projects/" + P,
-                    TOKEN,
+                    ACCESS,
                     None,
                     1,
                     1,

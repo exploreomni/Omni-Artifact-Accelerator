@@ -183,9 +183,10 @@ class PowerBIVisualBridge(unittest.TestCase):
     def test_actual_rest_producer_keeps_cross_page_names_and_unknown_state(self):
         producer = module("powerbi_actual_capture_fixture", ROOT / "tests/test_powerbi_capture.py")
         transport = producer.Transport()
+        fabric, powerbi = transport.fabric_marker, transport.powerbi_marker
         with patch.object(socket.socket, "connect", side_effect=AssertionError("network forbidden")):
             result = producer.C.capture(producer.request(), self.folder / "rest",
-                fabric_token="fabric-synthetic-token", powerbi_token="powerbi-synthetic-token",
+                fabric_token=fabric, powerbi_token=powerbi,
                 transport=transport, allow_source_read=True, allow_source_query=True, now=producer.NOW)
         capture = result["capture"]
         b.verify_capture_files(capture, Path(result["output"]).parent)
@@ -231,9 +232,10 @@ class PowerBIVisualBridge(unittest.TestCase):
             if args[1].endswith("/executeQueries"):
                 return 200, {"content-type": "application/json"}, raw
             return transport(*args)
+        fabric, powerbi = transport.fabric_marker, transport.powerbi_marker
         with patch.object(socket.socket, "connect", side_effect=AssertionError("network forbidden")):
             result = producer.C.capture(producer.request(), self.folder / "decimal",
-                fabric_token="fabric-synthetic-token", powerbi_token="powerbi-synthetic-token", transport=precise,
+                fabric_token=fabric, powerbi_token=powerbi, transport=precise,
                 allow_source_read=True, allow_source_query=True, now=producer.NOW)
         capture = result["capture"]
         attachment = next(a for a in capture["attachments"] if a.get("query_id"))
@@ -346,9 +348,16 @@ class ActualDMAProfiles(unittest.TestCase):
 
     def test_real_legacy_billing_inventory_preserved_and_unsupported_role_cannot_drop_visuals(self):
         checkout = Path(os.environ["OMNI_ANALYST_DMA_CHECKOUT"])
-        root = checkout / "skills/data-model-accelerator/examples/powerbi-omni-e2e/input/repo"
+        examples = checkout.resolve() / "skills/data-model-accelerator/examples"
+        layouts = (examples / "pbi/p", examples / "powerbi-omni-e2e/input/repo")
+        roots = [path for path in layouts if path.is_dir()]
+        self.assertEqual(len(roots), 1, "Expected one bundled Power BI project")
+        root = roots[0]
+        self.assertEqual(root.resolve(), root)
         files = {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+        self.assertEqual(sum(name.endswith("/visual.json") for name in files), 3)
         legacy = produce_dma(files, generic=False)
+        self.assertNotIn("schema_validation_unavailable", [gap["kind"] for gap in legacy["gaps"]])
         self.assertEqual(len(legacy["visuals"]), 3)
         imported = t.translate(json.dumps(legacy).encode(), "dma-inventory", t.DMA_REVISION)
         self.assertEqual(len([a for a in imported["assets"] if a["kind"] == "visual"]), 3)

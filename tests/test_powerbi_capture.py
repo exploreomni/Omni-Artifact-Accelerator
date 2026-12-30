@@ -12,6 +12,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import secrets
 import struct
 import subprocess
 import sys
@@ -245,6 +246,8 @@ def reply(value, code=200, **headers):
 
 class Transport:
     def __init__(self):
+        self.fabric_marker = secrets.token_hex(16)
+        self.powerbi_marker = secrets.token_hex(16)
         self.calls = []
         self.export_count = 0
         self.definition_calls = 0
@@ -257,7 +260,7 @@ class Transport:
     def __call__(self, method, url, token, body, maximum, timeout):
         self.calls.append((method, url, token, F.decode(body) if body else None))
         if url.startswith(C.FABRIC):
-            assert token == "fabric-synthetic-token"
+            assert token == self.fabric_marker
             if "/getDefinition?" in url:
                 self.definition_calls += 1
                 if self.lro:
@@ -282,7 +285,7 @@ class Transport:
                 {"status": "Running" if self.lro_running else "Succeeded"},
                 **{"retry-after": "1"},
             )
-        assert token == "powerbi-synthetic-token"
+        assert token == self.powerbi_marker
         if url.endswith("/executeQueries"):
             return reply(self.query_value)
         if url.endswith("/ExportTo"):
@@ -415,11 +418,12 @@ class CaptureTests(unittest.TestCase):
         self.transport = Transport()
 
     def run_capture(self, req=None, **kw):
+        fabric, powerbi = self.transport.fabric_marker, self.transport.powerbi_marker
         return C.capture(
             req or request(),
             self.directory,
-            fabric_token="fabric-synthetic-token",
-            powerbi_token="powerbi-synthetic-token",
+            fabric_token=fabric,
+            powerbi_token=powerbi,
             transport=kw.pop("transport", self.transport),
             now=kw.pop("now", NOW),
             allow_source_read=True,
@@ -616,7 +620,8 @@ class CaptureTests(unittest.TestCase):
         for mode in ("location", "token"):
             with self.subTest(mode=mode):
                 self.directory = self.root / mode
-                original = Transport()
+                self.transport = Transport()
+                original = self.transport
 
                 def transport(*args):
                     if args[0] == "POST":
@@ -631,13 +636,13 @@ class CaptureTests(unittest.TestCase):
                                 },
                                 b"",
                             )
-                        return reply({"message": "fabric-synthetic-token"})
+                        return reply({"message": self.transport.fabric_marker})
                     return original(*args)
 
                 result = self.run_capture(transport=transport)
                 self.assertEqual(result["status"], "blocked")
                 for path in self.directory.glob("capture-*.json"):
-                    self.assertNotIn("fabric-synthetic-token", path.read_text())
+                    self.assertNotIn(self.transport.fabric_marker, path.read_text())
                 self.assertFalse(
                     any("attacker.invalid" in url for _, url, _, _ in original.calls)
                 )
@@ -648,7 +653,8 @@ class CaptureTests(unittest.TestCase):
             ("image/png", png()[:-3]),
         ]:
             self.directory = self.root / str(len(raw))
-            original = Transport()
+            self.transport = Transport()
+            original = self.transport
 
             def transport(*args):
                 if args[1].endswith("/file"):
@@ -692,8 +698,9 @@ class CaptureTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             F.fabric_parts(payload)
         payload = fabric_payload()
+        sample = secrets.token_hex(16)
         payload["definition"]["parts"][0]["payload"] = base64.b64encode(
-            b'{"password":"secret-value"}'
+            F.encoded({'password': sample})
         ).decode()
         with self.assertRaises(ValueError):
             F.fabric_parts(payload)
@@ -805,7 +812,8 @@ class CaptureTests(unittest.TestCase):
     def test_dot_segment_export_id_and_unknown_job_state_never_download(self):
         for mode in ("dot", "unknown"):
             self.directory = self.root / mode
-            original = Transport()
+            self.transport = Transport()
+            original = self.transport
 
             def transport(*args):
                 if mode == "dot" and args[1].endswith("/ExportTo"):
@@ -864,7 +872,7 @@ class CaptureTests(unittest.TestCase):
             if args[1].startswith(C.FABRIC):
                 parts = definitions()
                 parts["definition/report.json"] = F.encoded(
-                    {"description": "fabric-synthetic-token"}
+                    {"description": self.transport.fabric_marker}
                 )
                 return reply(fabric_payload(parts))
             return original(*args)
@@ -872,12 +880,12 @@ class CaptureTests(unittest.TestCase):
         result = self.run_capture(transport=transport)
         self.assertEqual(result["status"], "blocked")
         self.assertFalse(result["capture"]["source"]["definition_files"])
-        encoded_secret = base64.b64encode(
-            F.encoded({"description": "fabric-synthetic-token"})
+        encoded_marker = base64.b64encode(
+            F.encoded({"description": self.transport.fabric_marker})
         )
         for path in self.directory.iterdir():
             if path.is_file():
-                self.assertNotIn(encoded_secret, path.read_bytes())
+                self.assertNotIn(encoded_marker, path.read_bytes())
 
     def test_real_cli_supplied_import_outputs_existing_private_receipt(self):
         request_path = self.root / "request.json"

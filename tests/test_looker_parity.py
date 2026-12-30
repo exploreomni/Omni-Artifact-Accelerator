@@ -15,7 +15,7 @@ write_utf8 = run_path(str(Path(__file__).with_name('text_fixtures.py')))['write_
 fixture_spec=importlib.util.spec_from_file_location('parity_capture_fixture', Path(__file__).with_name('test_looker_capture.py'))
 fixtures=importlib.util.module_from_spec(fixture_spec)
 fixture_spec.loader.exec_module(fixtures)
-C,F,NOW,ROOT,TOKEN=(fixtures.C,fixtures.F,fixtures.NOW,fixtures.ROOT,fixtures.TOKEN)
+C,F,NOW,ROOT,ACCESS=(fixtures.C,fixtures.F,fixtures.NOW,fixtures.ROOT,fixtures.ACCESS)
 Transport,dashboard,query,reply,request=(fixtures.Transport,fixtures.dashboard,fixtures.query,fixtures.reply,fixtures.request)
 
 SCRIPT=ROOT/'skills/omni-artifact-translator/scripts/looker_parity.py'
@@ -86,7 +86,7 @@ class Parity(unittest.TestCase):
         self.root=Path(temp.name).resolve()
         self.transport=Scoped()
         req=request(); req.update(queries=[],renders=[],expected_manifest={'reference':'fixture','completeness':'partial','objects':[]})
-        cap=C.capture(req,self.root/'source',token=TOKEN,transport=self.transport,now=NOW,allow_source_read=True)
+        cap=C.capture(req,self.root/'source',token=ACCESS,transport=self.transport,now=NOW,allow_source_read=True)
         self.assertEqual(cap['status'],'complete',cap['capture']['gaps'])
         self.cap=cap['capture']
         self.capfile=Path(cap['output'])
@@ -99,7 +99,7 @@ class Parity(unittest.TestCase):
     def mapping(self):
         r=A.plan(self.cap,['tile-trend'])['cases'][0]
         self.assertIsNone(r['reason'])
-        compiled=C.capture(r['compile_request'],self.root/'compile',token=TOKEN,transport=self.transport,now=NOW,
+        compiled=C.capture(r['compile_request'],self.root/'compile',token=ACCESS,transport=self.transport,now=NOW,
                            allow_source_read=True,allow_source_compile=True)
         self.assertEqual(compiled['status'],'complete',compiled['capture']['gaps'])
         target={'instance_url':'https://target.example.invalid','model_id':'reviewed-model','topic':'catalog','table':'catalog','branch_id':None}
@@ -212,7 +212,7 @@ class Parity(unittest.TestCase):
         row=p['cases'][0]
         self.assertEqual(row['merge_component'],{'merge_id':'merge-1','ordinal':0})
         self.assertIn('merge_reconciliation',[h['kind'] for h in p['assets'][0]['builder_handoff']])
-        c=C.capture(row['compile_request'],self.root/'merge-sql',token=TOKEN,transport=self.transport,now=NOW,
+        c=C.capture(row['compile_request'],self.root/'merge-sql',token=ACCESS,transport=self.transport,now=NOW,
                     allow_source_compile=True,allow_source_read=True)
         self.assertEqual(c['status'],'complete',c['capture']['gaps'])
         changed=copy.deepcopy(row['compile_request']); changed['compilations'][0]['merge_component']['ordinal']=7
@@ -352,7 +352,7 @@ class Parity(unittest.TestCase):
 
     def test_original_pivot_csv_through_both_executions_and_field_coverage(self):
         self.transport.pivot=True
-        saved=C.capture(self.cap['request'],self.root/'pivot-source',token=TOKEN,transport=self.transport,
+        saved=C.capture(self.cap['request'],self.root/'pivot-source',token=ACCESS,transport=self.transport,
                         now=NOW,allow_source_read=True)
         self.cap,self.capfile=saved['capture'],Path(saved['output'])
         manifest=self.mapping()
@@ -453,7 +453,7 @@ class Parity(unittest.TestCase):
                     return reply(q)
                 return super().__call__(method,url,token,body,maximum,timeout)
         self.transport=MapSource()
-        capture=C.capture(self.cap['request'],self.root/'map',token=TOKEN,transport=self.transport,
+        capture=C.capture(self.cap['request'],self.root/'map',token=ACCESS,transport=self.transport,
                           now=NOW,allow_source_read=True)
         self.cap,self.capfile=capture['capture'],Path(capture['output'])
         spec=self.mapping()

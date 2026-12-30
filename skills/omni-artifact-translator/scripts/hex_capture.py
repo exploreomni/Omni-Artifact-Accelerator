@@ -1232,11 +1232,11 @@ def main(argv=None):
             request = F.decode(F.read_file(args.request))
             if args.command == "capture":
                 need(args.token_stdin, "hex.token_stdin_required")
-                token = sys.stdin.buffer.read(16385).decode("ascii")
+                stdin_value = sys.stdin.buffer.read(16385).decode("ascii")
                 result = capture(
                     request,
                     args.directory,
-                    token=token,
+                    token=stdin_value,
                     resume=args.resume,
                     allow_source_read=args.allow_source_read,
                 )

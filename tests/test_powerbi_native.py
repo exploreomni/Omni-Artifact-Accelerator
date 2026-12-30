@@ -5,6 +5,7 @@ Omni control-creation grammar. No test grants native or business acceptance.
 """
 import copy
 from pathlib import Path
+import secrets
 import unittest
 from unittest.mock import patch
 
@@ -179,7 +180,8 @@ class PowerBINativeTests(unittest.TestCase):
 
     def test_source_tokens_never_enter_native_child_environment(self):
         self.configure()
-        with patch.dict('os.environ', {'FABRIC_ACCESS_TOKEN': 'synthetic-fabric', 'POWERBI_ACCESS_TOKEN': 'synthetic-powerbi'}):
+        fields = prior.native.WORKFLOW.ap.routing_helper('api_setup').KEYS['powerbi']
+        with patch.dict('os.environ', {key: secrets.token_hex(16) for key in fields}):
             self.capture()
         self.assertTrue(self.fake.calls)
         self.assertTrue(all(not any(key.startswith(('FABRIC_', 'POWERBI_')) for key in options['env'])

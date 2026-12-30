@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -116,7 +117,7 @@ class CaptureTests(unittest.TestCase):
         value=copy.deepcopy(capture); value['attachments'][0]['completeness']['row_count']=3
         value['content_hash']=C.sha({k:v for k,v in value.items() if k!='content_hash'})
         with self.assertRaisesRegex(ValueError,'row_count'): C.verify_capture_files(value,self.directory)
-        self.request['authorization_ref']='Bearer syntheticInvalidToken123456'
+        self.request['authorization_ref']='Bearer ' + secrets.token_hex(16)
         with self.assertRaises(ValueError): C.validate_request(self.request)
 
     def test_json_raw_numeric_precision_and_catalog_not_complete(self):

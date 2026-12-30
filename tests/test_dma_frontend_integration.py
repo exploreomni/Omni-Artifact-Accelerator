@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 import sys
 
 SCRIPT = Path(__file__).resolve().parents[1] / "skills/omni-backend-handoff/scripts/dma_frontend.py"
@@ -81,7 +82,7 @@ class DmaFrontendIntegrationTests(unittest.TestCase):
                     "rationale": "Synthetic supplied denominator", "frontend_asset_ids": ["orders"], "surfaces": ["dashboard"]}]}
             spec = self.frontend / ("contracts/scope-" + str(self.serial) + ".json")
             spec.write_text(json.dumps(value))
-            self.migration.freeze(self.frontend, str(spec.relative_to(self.frontend)), str(destination.relative_to(self.frontend)))
+            self.migration.freeze(self.frontend, spec.relative_to(self.frontend).as_posix(), destination.relative_to(self.frontend).as_posix())
             self.scope_path = destination
         else:
             if self.scope_path is None:
@@ -91,8 +92,8 @@ class DmaFrontendIntegrationTests(unittest.TestCase):
             spec.write_text(json.dumps({"schema_version": 1, "kind": "analyst_migration_return_spec",
                 "scope_sha256": scope["sha256"], "candidate_review_sha256": None, "assets": [], "lanes": [],
                 "unresolved": ["Assessment only: candidate files and native evidence are unavailable"]}))
-            self.migration.prepare_return(self.frontend, str(self.scope_path.relative_to(self.frontend)),
-                                          str(spec.relative_to(self.frontend)), str(destination.relative_to(self.frontend)))
+            self.migration.prepare_return(self.frontend, self.scope_path.relative_to(self.frontend).as_posix(),
+                                          spec.relative_to(self.frontend).as_posix(), destination.relative_to(self.frontend).as_posix())
         value = json.loads(destination.read_text())
         value.pop("sha256")
         value.update(changes)
@@ -240,10 +241,12 @@ class DmaFrontendIntegrationTests(unittest.TestCase):
         scope = json.loads(scope_path.read_text())
         adapter.record(self.run, scope_path, context_path, "analyst_frontend_scope",
                        dma_scripts=self.scripts, frontend_project=journey.root)
-        sys.path.insert(0, str(Path(DMA).resolve() / "tests"))
-        from test_omni_contract import files, context
-        from omni_handoff import build_handoff, write_handoff, REVIEW_PATH
-        import omni_contract
+        # Both suites define test_omni_native. Keep the DMA fixture's imports
+        # local to this step even when an optional parser is unavailable.
+        with patch.object(sys, "path", [str(Path(DMA).resolve() / "tests"), *sys.path]):
+            from test_omni_contract import files, context
+            from omni_handoff import build_handoff, write_handoff, REVIEW_PATH
+            import omni_contract
         if omni_contract.yaml is None or omni_contract.sqlglot is None:
             raise RuntimeError("Selected Python runtime needs trusted DMA YAML/SQL dependencies")
         state = self.gw.load_engagement(self.run)

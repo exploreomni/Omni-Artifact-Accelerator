@@ -32,7 +32,7 @@ Prepare one reviewable record per requested package/runtime action outside the r
 | Recovery | Removal, rollback, expiry/revocation handling and exact evidence retention |
 | Decision | Trusted operator-held sign-off tied to those bytes/actions; never a worker/agent-written approval boolean |
 
-`requirements.txt` records PyYAML 6.0.3 only. It does not choose an artifact, prove provenance or authorize imports. Complete artifact/closure selection before requesting its use. An unavailable or incomplete record stays blocked; a version pin or a previous successful import is insufficient.
+`requirements.txt` records PyYAML 6.0.5 only. It does not choose an artifact, prove provenance or authorize imports. Complete artifact/closure selection before requesting its use. An unavailable or incomplete record stays blocked; a version pin or a previous successful import is insufficient.
 
 ## CI activation contract
 

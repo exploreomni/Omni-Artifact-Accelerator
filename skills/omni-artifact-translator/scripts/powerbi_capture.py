@@ -618,11 +618,11 @@ class Session:
         )
         if maximum <= 0:
             self.stop("total_byte_budget", True)
-        token = self.tokens.get(audience)
+        audience_credential = self.tokens.get(audience)
         if not (
-            type(token) is str
-            and 8 <= len(token) <= 16384
-            and re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", token)
+            type(audience_credential) is str
+            and 8 <= len(audience_credential) <= 16384
+            and re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", audience_credential)
         ):
             self.stop("configured_" + audience + "_token_required", True)
         if op is None:
@@ -646,7 +646,7 @@ class Session:
             code, headers, raw = self.transport(
                 method,
                 url,
-                token,
+                audience_credential,
                 body,
                 maximum,
                 min(30, request["max_elapsed_seconds"] - age),

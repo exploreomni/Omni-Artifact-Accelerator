@@ -4,6 +4,7 @@ import base64
 import importlib.util
 import io
 from pathlib import Path
+import secrets
 import tempfile
 import unittest
 import zipfile
@@ -286,11 +287,13 @@ class CaptureTests(unittest.TestCase):
             self.assertFalse(imported['capture']['source_execution'])
 
     def test_zip_and_secret_screening(self):
-        for name, data in [('../escape.json', b'{}'), ('source.json', b'{"password":"synthetic-bad-secret"}')]:
+        marker = secrets.token_hex(12)
+        sensitive = C.encoded(dict(password=marker))
+        for name, data in [('../escape.json', b'{}'), ('source.json', sensitive)]:
             stream = io.BytesIO()
             with zipfile.ZipFile(stream, 'w') as z: z.writestr(name, data)
             with self.assertRaises(ValueError): C.zip_members(stream.getvalue())
-        with self.assertRaises(ValueError): C.screen_bytes(b'X-MSTR-AuthToken=synthetic-bad-secret')
+        with self.assertRaises(ValueError): C.screen_bytes(b'X-MSTR-AuthToken=' + secrets.token_hex(12).encode())
 
     def test_pdf_base64_is_bounded_and_decoded_before_echo_screen(self):
         raw = b'%PDF-1.7\nsynthetic\n%%EOF'

@@ -1,7 +1,8 @@
 import io
 import json
 import os
-from pathlib import Path
+import secrets
+from pathlib import Path, PureWindowsPath
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -27,6 +28,11 @@ class Native:
 
 class HostBridge(unittest.TestCase):
     def setUp(self):
+        self.schema = m.workflow.ap.routing_helper('api_setup').KEYS
+        self.client_marker = secrets.token_hex(16)
+        self.source_marker = secrets.token_hex(16)
+        self.other_marker = secrets.token_hex(16)
+        self.unrelated_marker = secrets.token_hex(16)
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve() / "run"
@@ -39,6 +45,39 @@ class HostBridge(unittest.TestCase):
     def initialize(self):
         self.request("initialize", {"protocolVersion": m.PROTOCOL})
         self.bridge.handle({"jsonrpc": "2.0", "method": "notifications/initialized"})
+
+    def test_capture_and_journal_pins_use_canonical_paths_and_verify_content(self):
+        for name in ("capture.json", "journal.json"):
+            relative = "inputs/imported/" + name
+            saved = self.root / relative
+            saved.parent.mkdir(exist_ok=True)
+            m.workflow.ap.write_json(saved, {"status": "partial"})
+            pin = m._evidence_pin(self.root, PureWindowsPath(saved))
+            self.assertEqual(pin, m._evidence_pin(self.root, saved))
+            self.assertEqual(pin["path"], relative)
+            self.assertEqual(m.workflow.check_pin(self.root, pin), saved)
+            saved.write_bytes(b"{}")
+            with self.assertRaisesRegex(ValueError, "changed_file"):
+                m.workflow.check_pin(self.root, pin)
+        with self.assertRaises(ValueError):
+            m._evidence_pin(self.root, PureWindowsPath(self.root) / "../outside.json")
+        with self.assertRaises(ValueError):
+            m.workflow.pin(self.root, r"inputs\imported\capture.json")
+
+    def test_paired_source_fields_stay_bound_to_their_destinations(self):
+        helper = m.workflow.ap.routing_helper('api_setup')
+        command = SimpleNamespace(api_profile='sample', config={'identity': {'source_origin': 'https://example.invalid'}},
+                                  powerbi_token_env='first', fabric_token_env='second',
+                                  token_env='first', cookie_env='second')
+        for provider in ('powerbi', 'microstrategy'):
+            first, second = helper.KEYS[provider]
+            one, two = object(), object()
+            with patch.object(m.workflow.ap, 'routing_helper', return_value=helper), \
+                    patch.object(helper, 'credentials', return_value={second: two, first: one}):
+                self.assertEqual(m._source_values(command, provider), {'first': one, 'second': two})
+                with patch.dict(helper.KEYS, {provider: (second, first)}):
+                    with self.assertRaisesRegex(ValueError, 'profile_schema_changed'):
+                        m._source_values(command, provider)
 
     def test_initialization_and_only_local_tools_by_default(self):
         self.assertIn("error", self.request("tools/list"))
@@ -171,12 +210,12 @@ class HostBridge(unittest.TestCase):
             calls.append((argv, options))
             return SimpleNamespace(returncode=0, stdout=json.dumps({"status": "partial", "output": str(captured)}).encode())
         source = m.SigmaCommand(self.root, sys.executable, "inputs/capture.json", "inputs/captured", runner)
-        with patch.dict(os.environ, {"SIGMA_CLIENT_ID": "synthetic-id", "SIGMA_CLIENT_SECRET": "synthetic-secret",
-                                     "OMNI_API_TOKEN": "target-secret", "TABLEAU_SESSION_TOKEN": "other-source-secret"}):
+        with patch.dict(os.environ, {self.schema['sigma'][0]: self.client_marker, self.schema['sigma'][1]: self.source_marker,
+                                     self.schema['omni'][0]: self.other_marker, self.schema['tableau'][0]: self.unrelated_marker}):
             self.assertEqual(source.capture(True)["status"], "partial")
         self.assertFalse(calls[0][1]["shell"])
         self.assertIn("--resume", calls[0][0])
-        self.assertEqual(calls[0][1]["env"]["SIGMA_CLIENT_ID"], "synthetic-id")
+        self.assertEqual(calls[0][1]["env"]["SIGMA_CLIENT_ID"], self.client_marker)
         self.assertNotIn("OMNI_API_TOKEN", calls[0][1]["env"])
         self.assertNotIn("TABLEAU_SESSION_TOKEN", calls[0][1]["env"])
         request.write_text('{"capture_id":"different"}')

@@ -182,7 +182,7 @@ class Dependencies(unittest.TestCase):
                 return examples.reply(payload)
             return response
         def capture(request, name):
-            result = examples.C.capture(request, f.root/name, token=examples.TOKEN, transport=transport,
+            result = examples.C.capture(request, f.root/name, token=examples.ACCESS, transport=transport,
                                         now=examples.NOW, allow_source_read=True, allow_source_compile=True)
             self.assertEqual(result['status'], 'complete', result['capture']['gaps'])
             return f.pin(Path(result['output'])), result['capture']

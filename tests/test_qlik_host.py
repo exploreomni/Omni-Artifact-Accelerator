@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import os
+import secrets
 from pathlib import Path
 import sys
 import tempfile
@@ -25,6 +26,11 @@ f = load('qlik_host_fixture', 'tests/test_qlik_capture.py')
 
 class QlikHost(unittest.TestCase):
     def setUp(self):
+        schema = h.workflow.ap.routing_helper('api_setup').KEYS
+        self.source_key, = schema['qlik']
+        self.omni_key, = schema['omni']
+        self.source_marker = secrets.token_hex(16)
+        self.other_marker = secrets.token_hex(16)
         temp = tempfile.TemporaryDirectory(); self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve() / 'engagement'
         ap.init(self.root, 'Synthetic scoped source host', 'migration', 'both')
@@ -40,7 +46,7 @@ class QlikHost(unittest.TestCase):
         self.assertTrue({'qlik_import_local', 'qlik_import_evidence', 'qlik_translate', 'qlik_import_capture',
                          'qlik_check_capture', 'qlik_normalize_results', 'qlik_check_mcp'} <= names)
         self.assertFalse({'qlik_capture', 'native_execute', 'app_execute'} & names)
-        path = str(Path(self.result['output']).relative_to(self.root))
+        path = Path(self.result['output']).relative_to(self.root).as_posix()
         bridge.call('qlik_check_capture', {'source': path})
         bridge.call('qlik_import_capture', {'source': path, 'output': 'inputs/projection.json'})
         self.assertEqual(v.load(self.root, 'inputs/projection.json')['source']['platform'], 'qlik')
@@ -74,7 +80,7 @@ class QlikHost(unittest.TestCase):
             return original(operation, fingerprint)
 
         with patch.object(command, 'authorize', side_effect=check), patch.dict(os.environ, {
-                'QLIK_ACCESS_TOKEN': 'fixture-never-retained-token'}):
+                self.source_key: self.source_marker}):
             result = command.capture(True)
         self.assertEqual(observed, ['create', 'status', 'outputs', 'download'])
         self.assertEqual(len(fake.calls), 4)
@@ -83,8 +89,8 @@ class QlikHost(unittest.TestCase):
     def test_host_retains_render_evidence_not_credentials_or_native_authority(self):
         fake = f.FakeTransport(); command = self.command(transport=fake)
         bridge = h.Bridge(self.root, qlik=command)
-        with patch.dict(os.environ, {'QLIK_ACCESS_TOKEN': 'fixture-never-retained-token',
-                                    'OMNI_API_TOKEN': 'synthetic-target-only'}):
+        with patch.dict(os.environ, {self.source_key: self.source_marker,
+                                    self.omni_key: self.other_marker}):
             result = bridge.call('qlik_capture', {'resume': True})
             again = bridge.call('qlik_capture', {'resume': True})
         self.assertEqual(result['status'], again['status'])
@@ -94,7 +100,7 @@ class QlikHost(unittest.TestCase):
         self.assertFalse(capture['target_write_authority'])
         self.assertFalse(capture['arbitrary_source_code_execution'])
         self.assertEqual(capture['saved_query_execution'], 'not_requested')
-        for secret in ('fixture-never-retained-token', 'synthetic-target-only'):
+        for secret in (self.source_marker, self.other_marker):
             self.assertNotIn(secret, json.dumps(capture))
             self.assertFalse(any(secret.encode() in path.read_bytes()
                                  for path in (self.root / 'inputs/capture').iterdir() if path.is_file()))
@@ -103,7 +109,7 @@ class QlikHost(unittest.TestCase):
 
     def test_missing_source_credential_never_falls_back_to_target_credential(self):
         fake = f.FakeTransport(); command = self.command(transport=fake)
-        with patch.dict(os.environ, {'OMNI_API_TOKEN': 'synthetic-target-only'}, clear=True):
+        with patch.dict(os.environ, {self.omni_key: self.other_marker}, clear=True):
             with self.assertRaisesRegex(ValueError, 'host_authority_rejected'): command.capture(True)
         self.assertEqual(fake.calls, [])
         value, _ = f.C.load_latest(self.root / 'inputs/capture', self.req)
@@ -122,7 +128,7 @@ class QlikHost(unittest.TestCase):
 
     def test_known_journal_head_cannot_be_removed_to_repeat_dispatch(self):
         fake = f.FakeTransport(); command = self.command(transport=fake)
-        with patch.dict(os.environ, {'QLIK_ACCESS_TOKEN': 'fixture-never-retained-token'}):
+        with patch.dict(os.environ, {self.source_key: self.source_marker}):
             command.capture(True)
             (self.root / command.journal_pin['path']).unlink()
             with self.assertRaises(ValueError): command.capture(True)

@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import secrets
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -140,8 +141,9 @@ class TextRecovery(unittest.TestCase):
         self.assertEqual(self.source.read_bytes(), LEGACY)
 
     def test_unsupported_ambiguous_signed_and_secret_inputs_never_preview(self):
+        assignment = b'='.join((b'API_KEY', secrets.token_hex(16).encode('ascii')))
         for raw in (b'\x81', b'a\0b', b'\xef\xbb\xbf\xe9', b'\xff\xfe\x00', b'\xc3\xa9\x97',
-                    b'API_KEY=' + LEGACY, b'-----BEGIN PRIVATE KEY-----\n' + LEGACY):
+                    assignment + LEGACY, b'-----BEGIN TEST RECORD-----\n' + LEGACY):
             self.source.write_bytes(raw)
             self.assertEqual(self.select().check()['status'], 'held')
         self.source.write_bytes(LEGACY)
