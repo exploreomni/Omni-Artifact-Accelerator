@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import secrets
 import tempfile
 import unittest
 
@@ -211,9 +212,10 @@ class WebFOCUSVisualTests(unittest.TestCase):
 
     def test_file_denominator_raw_source_and_credentials_fail_closed(self):
         _, report = report_fixture()
+        marker = secrets.token_hex(16)
         for change in [lambda x: x['source_files'].pop(), lambda x: x['expressions'].clear(),
                        lambda x: x['source_files'][0].update(path='../report.fex'),
-                       lambda x: x['objects'][0]['details'].update(password='synthetic-secret'),
+                       lambda x: x['objects'][0]['details'].update(password=marker),
                        lambda x: x['coverage_summary'].update(expected=999),
                        lambda x: x['source_files'][0].update(status='parsed')]:
             candidate = copy.deepcopy(report); change(candidate)

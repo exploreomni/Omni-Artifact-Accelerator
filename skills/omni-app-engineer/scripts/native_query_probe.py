@@ -48,13 +48,13 @@ def pointer(document, path):
     need(type(path) is str and len(path) <= 4096 and path.count('/') <= 64 and (path == '' or path.startswith('/')), 'Invalid JSON pointer')
     need(not re.search(r'~(?![01])', path), 'Invalid JSON pointer escape')
     value = document
-    for token in path.split('/')[1:] if path else []:
-        need(not re.search(r'~(?![01])', token), 'Invalid JSON pointer escape')
-        token = token.replace('~1', '/').replace('~0', '~')
+    for segment in path.split('/')[1:] if path else []:
+        need(not re.search(r'~(?![01])', segment), 'Invalid JSON pointer escape')
+        segment = segment.replace('~1', '/').replace('~0', '~')
         if type(value) is dict:
-            value = value.get(token, MISSING)
-        elif type(value) is list and re.fullmatch(r'0|[1-9][0-9]*', token):
-            index = int(token)
+            value = value.get(segment, MISSING)
+        elif type(value) is list and re.fullmatch(r'0|[1-9][0-9]*', segment):
+            index = int(segment)
             value = value[index] if index < len(value) else MISSING
         else:
             return MISSING

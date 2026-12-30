@@ -138,6 +138,9 @@ def verify_copy(work, root, wf, host, bridge, package, route, test):
     bridge.call('sigma_package_handoff', {'spec': 'inputs/handoff.json', 'output': 'evidence/handoff.json'})
     result = wf.load(root, 'evidence/handoff.json')
     assert result['review'] == 'host_review_reverified' and result['target_write_authority'] is False
+    assert result['files']
+    for item in result['files']:
+        assert wf.pin(root, item['path'])['sha256'] == item['sha256']
     (copied / 'source.json').write_bytes(b'{}')
     with test.assertRaisesRegex(ValueError, 'package_file_changed_or_budget'):
         bridge.call('sigma_check_package', {'source': manifest})

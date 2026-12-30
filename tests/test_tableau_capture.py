@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import secrets
 import socket
 import struct
 import sys
@@ -57,6 +58,7 @@ def request():
 
 class Source:
     def __init__(self):
+        self.session_marker = secrets.token_hex(16)
         self.calls = []
         self.workbook = {"workbook": {"id": "workbook-1", "updatedAt": "2026-10-21T00:00:00Z"}}
         self.views = {"views": {"view": [{"id": name} for name in ("dashboard-1", "sheet-1", "sheet-2", "sheet-3")]}}
@@ -66,7 +68,7 @@ class Source:
         self.drift = False
 
     def __call__(self, url, token, maximum, timeout):
-        assert token == "source-session-fixture"
+        assert token == self.session_marker
         assert url.startswith("https://tableau.example.test/api/3.29/")
         assert maximum <= capture.F.MAX_FILE and timeout <= 45
         self.calls.append(url)
@@ -95,7 +97,8 @@ class Source:
 
 
 def run(source, directory, value=None, **kwargs):
-    return capture.capture_rest(value or request(), directory=directory, session_token="source-session-fixture",
+    session = source.session_marker
+    return capture.capture_rest(value or request(), directory=directory, session_token=session,
                                 transport=source, allow_source_read=True, allow_source_query=True, **kwargs)
 
 
@@ -282,7 +285,8 @@ class TableauCaptureTests(unittest.TestCase):
         with self.assertRaises(capture.CaptureError):
             capture.F.definition(b'<!DOCTYPE workbook [<!ENTITY x "bad">]><workbook>&x;</workbook>')
         with self.assertRaises(capture.CaptureError):
-            capture.F.definition(b'<workbook><connection password="private-value" /></workbook>')
+            marker = secrets.token_hex(16)
+            capture.F.definition(f'<workbook><connection password="{marker}" /></workbook>'.encode('ascii'))
         with self.assertRaises(capture.CaptureError):
             capture.F.png_info(png()[:-5])
         stream = io.BytesIO()

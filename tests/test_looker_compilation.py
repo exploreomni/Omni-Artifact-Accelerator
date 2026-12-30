@@ -7,7 +7,7 @@ import unittest
 from urllib.parse import urlsplit
 from unittest.mock import patch
 
-from test_looker_capture import C, F, NOW, TOKEN, Transport, query, reply, request
+from test_looker_capture import C, F, NOW, ACCESS, Transport, query, reply, request
 
 
 class CompileSource(Transport):
@@ -52,7 +52,7 @@ class LookerCompilation(unittest.TestCase):
         self.source = CompileSource()
 
     def capture(self, req, name="capture", **kwargs):
-        return C.capture(req, self.root / name, token=TOKEN, transport=self.source, now=NOW,
+        return C.capture(req, self.root / name, token=ACCESS, transport=self.source, now=NOW,
                          allow_source_read=True, allow_source_compile=True, **kwargs)
 
     def test_sql_only_bytes_and_effective_request_roundtrip(self):
@@ -138,7 +138,7 @@ class LookerCompilation(unittest.TestCase):
                 clock[0] += 22
             return result
         with patch.object(C.time, "monotonic", side_effect=lambda: clock[0]):
-            args = dict(token=TOKEN, transport=transport, now=NOW, allow_source_read=True,
+            args = dict(token=ACCESS, transport=transport, now=NOW, allow_source_read=True,
                         allow_source_compile=True, mcp_compile_checkpoint=True)
             root = self.root / "bounded"
             first = C.capture(req, root, **args)
@@ -162,7 +162,7 @@ class LookerCompilation(unittest.TestCase):
             return self.source(method, url, *args)
         with self.assertRaisesRegex(ValueError, "mcp_checkpoint_only_for_compile"):
             C.capture(request(), self.root / "legacy", allow_source_read=True, mcp_compile_checkpoint=True)
-        args = dict(token=TOKEN, transport=uncertain, now=NOW, allow_source_read=True,
+        args = dict(token=ACCESS, transport=uncertain, now=NOW, allow_source_read=True,
                     allow_source_compile=True, mcp_compile_checkpoint=True)
         first = C.capture(req, self.root / "uncertain", **args)
         self.assertEqual(first["status"], "blocked")
@@ -178,7 +178,7 @@ class LookerCompilation(unittest.TestCase):
                 clock[0] += delay[0]
             return result
         with patch.object(C.time, "monotonic", side_effect=lambda: clock[0]):
-            args = dict(token=TOKEN, transport=transport, now=NOW, allow_source_read=True,
+            args = dict(token=ACCESS, transport=transport, now=NOW, allow_source_read=True,
                         allow_source_compile=True, mcp_compile_checkpoint=True)
             req, root = compile_request(), self.root / "delayed"
             first = C.capture(req, root, **args)

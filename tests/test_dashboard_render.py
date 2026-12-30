@@ -92,7 +92,7 @@ class RenderReview(unittest.TestCase):
         req.update(dashboard_id="daily",views=[],queries=[],renders=[],
                    expected_manifest={"reference":"test","completeness":"partial","objects":[]})
         req["state"].update(filters={},parameters={})
-        captured = FIX.C.capture(req,self.root/"source",token=FIX.TOKEN,transport=CaptureTransport(),
+        captured = FIX.C.capture(req,self.root/"source",token=FIX.ACCESS,transport=CaptureTransport(),
                                  now=FIX.NOW,allow_source_read=True)
         self.assertEqual(captured["status"],"complete",captured["capture"]["gaps"])
         capfile = Path(captured["output"])

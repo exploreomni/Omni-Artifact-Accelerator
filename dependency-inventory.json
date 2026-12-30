@@ -3,8 +3,8 @@
   "manifests": {
     ".github/workflows/validation.yml": "2aab33d6b74e887317fa56a3ba502a13acab9aaed79e6508399085cb9e6a77b2",
     "package.json": "c0acdc7d3c18fe24faa7aa4c16d72b79334fb2df7b3ad1a3c48170c4bcf5b1c8",
-    "requirements.txt": "83de8609e5b5e745dd35e47f89054f0401bc44d9f035416a1750ead9dda6cf62",
-    "skills/omni-artifact-accelerator/scripts/requirements-migration-parsers.txt": "438c0b0d73ad1699677409b64c74c343618bdbb5ca7ae861406ccc449914fdf2"
+    "requirements.txt": "97d2b0c419852baf6c837a8c74151856096d0923a8bba2cd2912182046c29dbd",
+    "skills/omni-artifact-accelerator/scripts/requirements-migration-parsers.txt": "12102966feb47222af4b4049b87286f09a40eb217440f1d3eb3dfe0f058a8aff"
   },
   "imports": {
     "skills/omni-artifact-accelerator/scripts/visual_mcp.py": ["visual_workflow"],

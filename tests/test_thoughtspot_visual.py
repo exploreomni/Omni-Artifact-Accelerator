@@ -2,6 +2,7 @@
 import copy
 import importlib.util
 from pathlib import Path
+import secrets
 import tempfile
 import unittest
 
@@ -213,11 +214,12 @@ class ThoughtSpotVisualTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError): V.validate_snapshot(value)
 
     def test_scope_type_cycles_credentials_and_malformed_collections_rejected(self):
+        marker = secrets.token_hex(16)
         for change in (lambda x: x['identity'].update(org_id=3), lambda x: x['identity'].update(source_origin='http://invalid.example'),
             lambda x: x['inventory']['items'][3].update(parent_key='left'),
             lambda x: x['inventory'].update(items={}),
             lambda x: x['objects'].append(copy.deepcopy(x['objects'][0])),
-            lambda x: x['objects'][0]['payload'].update(password='synthetic-placeholder')):
+            lambda x: x['objects'][0]['payload'].update(password=marker)):
             value = snapshot_fixture(); change(value)
             with self.subTest(change=change), self.assertRaises(ValueError): V.validate_snapshot(value)
 

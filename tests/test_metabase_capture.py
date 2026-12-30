@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import secrets
 import stat
 import subprocess
 import struct
@@ -95,6 +96,8 @@ def evidence_spec(format='csv', complete=True):
 
 
 class FakeTransport:
+    metadata_marker = secrets.token_hex(12)
+
     def __init__(self, *, query_error=False, sensitive=False, redirect=False, changed=False):
         self.calls, self.grants = [], []
         self.query_error, self.sensitive, self.redirect, self.changed = query_error, sensitive, redirect, changed
@@ -118,7 +121,8 @@ class FakeTransport:
         if self.changed and path == 'card/10':
             value['name'] = 'Changed after reviewed definition'
         if self.sensitive and path == 'table/20':
-            value['details'] = {'password': 'synthetic-secret-never-retain'}
+            marker = self.metadata_marker
+            value['details'] = {'password': marker}
         return 200, {}, C.encoded(value)
 
 
@@ -177,7 +181,7 @@ class MetabaseCaptureTests(unittest.TestCase):
     def test_positive_image_document_evidence_remains_nonrendered(self):
         def chunk(kind, body):
             return struct.pack('>I', len(body)) + kind + body + struct.pack('>I', zlib.crc32(kind + body) & 0xffffffff)
-        png = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 1, 1, 8, 2, 0, 0, 0)) + \
+        png = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 1, 1, 8, 2, 0, 0, 0)) +\
             chunk(b'IDAT', zlib.compress(b'\x00\xff\xff\xff')) + chunk(b'IEND', b'')
         self.assertEqual(C.inspect_attachment(png, 'png')['width'], 1)
         self.assertEqual(C.inspect_attachment(b'%PDF-1.4\nsynthetic\n%%EOF\n', 'pdf')['validation'], 'signature_only_not_rendered')
@@ -212,7 +216,8 @@ class MetabaseCaptureTests(unittest.TestCase):
         (source / 'snapshot.json').symlink_to(source / 'original-0.json')
         with self.assertRaises(ValueError): C.import_local(request(), source, self.root / 'capture', allow_source_read=True)
         (source / 'snapshot.json').unlink(); supplied(source)
-        raw = json.loads((source / 'original-3.json').read_text()); raw['details'] = {'password': 'never-store'}
+        marker = secrets.token_hex(12)
+        raw = json.loads((source / 'original-3.json').read_text()); raw['details'] = {'password': marker}
         (source / 'original-3.json').write_bytes(C.encoded(raw))
         with self.assertRaisesRegex(ValueError, 'credential'):
             C.import_local(request(), source, self.root / 'capture2', allow_source_read=True)
@@ -312,7 +317,7 @@ class MetabaseCaptureTests(unittest.TestCase):
             self.assertNotEqual(out['status'], 'acquired_requested_operations')
             C.check(out['output'])
             for path in (self.root / name).iterdir():
-                if path.is_file(): self.assertNotIn(b'synthetic-secret-never-retain', path.read_bytes())
+                if path.is_file(): self.assertNotIn(transport.metadata_marker.encode(), path.read_bytes())
             if name == 'sensitive':
                 self.assertIn('response_sha256', out['capture']['operations'][-1])
         with self.assertRaisesRegex(ValueError, 'redirect'):

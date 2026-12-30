@@ -26,6 +26,8 @@ If the user opened a folder containing the clone, resolve their named checkout i
 
 ## Windows preview
 
+For an explicit App or dashboard draft request, use the [early draft check](start-omni.md#check-a-windows-draft-before-building) when the destination is known. If access is missing, keep the same candidate and project open. A successful check authorizes no changes.
+
 Use the [Windows setup guide](../../../docs/windows-setup.md). Inspect the workspace and connection separately. Run local helpers under the same interpreter used for the preflight. Resume the original project and checkout. For a no-install migration, use the user’s retained answers and captures. Check the selected DMA checkout with its own `guided_workflow.py workspace-check` before routing a model handoff. A failed first read with no committed revision can restart from the saved answers. Existing state resumes under the original decisions. If a required runtime is unavailable, continue the interview and evidence inventory and report the specific pending step. Preserve uncertain outcomes for review. A local gate failure stops dependent build and release actions.
 
 ## Inspect the host entry first

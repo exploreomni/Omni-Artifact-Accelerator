@@ -3,6 +3,7 @@ import base64
 import json
 import os
 from pathlib import Path
+import secrets
 import subprocess
 import sys
 import unittest
@@ -61,16 +62,24 @@ class PowerBIHostTests(unittest.TestCase):
 
     def test_source_session_uses_stdin_without_target_environment(self):
         command = self.command()
-        with patch.dict(os.environ, {'FABRIC_ACCESS_TOKEN': 'synthetic-fabric', 'POWERBI_ACCESS_TOKEN': 'synthetic-powerbi',
-                                    'OMNI_API_TOKEN': 'synthetic-target', 'TABLEAU_SESSION_TOKEN': 'synthetic-tableau'}):
+        fabric_marker, powerbi_marker = secrets.token_hex(16), secrets.token_hex(16)
+        target_marker, tableau_marker = secrets.token_hex(16), secrets.token_hex(16)
+        powerbi, fabric = self.schema['powerbi']
+        selected = {fabric: fabric_marker, powerbi: powerbi_marker,
+                    self.schema['omni'][0]: target_marker, self.schema['tableau'][0]: tableau_marker}
+        with patch.dict(os.environ, selected):
             result = command.capture(True)
         argv, options = self.calls[0]
         self.assertEqual(result['status'], 'partial')
-        self.assertEqual(json.loads(options['input']), {'fabric_token': 'synthetic-fabric', 'powerbi_token': 'synthetic-powerbi'})
+        payload = json.loads(options['input'])
+        self.assertEqual(set(payload), {'fabric_token', 'powerbi_token'})
+        self.assertEqual(payload['fabric_token'], fabric_marker)
+        self.assertEqual(payload['powerbi_token'], powerbi_marker)
         self.assertIn('--tokens-stdin', argv)
         self.assertIn('--resume', argv)
         self.assertNotIn('--allow-source-query', argv)
-        self.assertFalse(any('synthetic-' in str(arg) for arg in argv))
+        for marker in (fabric_marker, powerbi_marker, target_marker, tableau_marker):
+            self.assertNotIn(marker, str(argv))
         self.assertFalse(any(key in options['env'] for key in ('OMNI_API_TOKEN', 'TABLEAU_SESSION_TOKEN', 'FABRIC_ACCESS_TOKEN', 'POWERBI_ACCESS_TOKEN')))
         self.assertFalse(options['shell'])
         self.assertEqual(options['timeout'], 60)
@@ -80,7 +89,7 @@ class PowerBIHostTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'query_not_authorized'):
             self.command()
         command = self.command(allow_query=True)
-        with patch.dict(os.environ, {'POWERBI_ACCESS_TOKEN': 'synthetic-query'}):
+        with patch.dict(os.environ, {self.schema['powerbi'][0]: secrets.token_hex(16)}):
             command.capture(False)
         self.assertIn('--allow-source-query', self.calls[0][0])
 
@@ -105,7 +114,7 @@ class PowerBIHostTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'powerbi_token_variable'):
                 self.command(fabric_token_env=variable)
         command = self.command()
-        with patch.dict(os.environ, {'FABRIC_ACCESS_TOKEN': 'a\nsecond'}):
+        with patch.dict(os.environ, {self.schema['powerbi'][1]: 'a\nsecond'}):
             with self.assertRaisesRegex(ValueError, 'powerbi_token_invalid'):
                 command.capture(False)
         self.assertFalse(self.calls)
@@ -113,7 +122,7 @@ class PowerBIHostTests(unittest.TestCase):
     def test_unexpected_capture_output_directory_rejects(self):
         command = self.command()
         self.capture = self.write('evidence/unrelated.json', {'status': 'complete'})
-        with patch.dict(os.environ, {'FABRIC_ACCESS_TOKEN': 'synthetic-session'}):
+        with patch.dict(os.environ, {self.schema['powerbi'][1]: secrets.token_hex(16)}):
             with self.assertRaisesRegex(ValueError, 'capture_output_escaped'):
                 command.capture(False)
 
@@ -153,7 +162,7 @@ class PowerBIHostTests(unittest.TestCase):
     def test_timeout_is_returned_without_retry(self):
         command = self.command()
         with patch.object(command, 'runner', side_effect=subprocess.TimeoutExpired('fixed source', 60)) as runner:
-            with patch.dict(os.environ, {'FABRIC_ACCESS_TOKEN': 'synthetic-session'}):
+            with patch.dict(os.environ, {self.schema['powerbi'][1]: secrets.token_hex(16)}):
                 with self.assertRaisesRegex(ValueError, 'capture_timeout_resume_from_journal'):
                     command.capture(False)
         self.assertEqual(runner.call_count, 1)

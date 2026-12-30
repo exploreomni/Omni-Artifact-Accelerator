@@ -2,6 +2,7 @@
 import copy
 import importlib.util
 from pathlib import Path
+import secrets
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -158,7 +159,7 @@ class ReportNativeTests(unittest.TestCase):
         self.assertEqual(other['status'], 'readback_conflict'); self.assertFalse(other['replay_allowed'])
 
     def test_metadata_paths_and_credentials_remain_bounded(self):
-        request = qualification_spec(); request['reference'] = 'Bearer test-secret-token-value'
+        request = qualification_spec(); request['reference'] = 'Bearer ' + secrets.token_hex(16)
         with self.assertRaisesRegex(ValueError, 'credential_metadata_forbidden'):
             N.qualify(self.root, request, 'evidence/bad.json')
         request = qualification_spec(); request['schema_evidence_path'] = '../outside.json'

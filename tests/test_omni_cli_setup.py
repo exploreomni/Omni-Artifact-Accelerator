@@ -66,7 +66,11 @@ class SetupTests(unittest.TestCase):
                     self.assertEqual(result["mcp_status"], "observed")
                     self.assertEqual(result["tool"], "listTopics")
                     self.assertIn("Use Omni MCP", result["choices"])
-                    self.assertIn("existing Omni CLI" if existing else "Omni CLI installation", result["choices"][1])
+                    if system == "Windows" and not existing:
+                        self.assertEqual(result["cli_status"], "check_windows_cli_support")
+                        self.assertIn("Omni CLI support", result["choices"][1])
+                    else:
+                        self.assertIn("existing Omni CLI" if existing else "Omni CLI installation", result["choices"][1])
                     self.assertIn("Plan without connecting", result["choices"])
                     self.assertNotIn("path", result)
                     self.assertFalse(result["authorizes_install"] or result["authorizes_read"] or result["authorizes_write"])
@@ -217,6 +221,22 @@ class SetupTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "SHA-256"):
             setup.stage_archive(plan, plan["plan_sha256"], archive, self.home)
         self.assertFalse((self.home / "omni.payload").exists())
+
+    def test_windows_cli_choice_checks_capability_before_offering_install(self):
+        with patch.object(setup.platform, "system", return_value="Windows"):
+            for args in ((), ("--omni-mcp-tool", "listTopics"), ("--no-matching-omni-mcp-tool",)):
+                auto = self.cli(*args)
+                self.assertEqual(auto["cli_status"], "check_windows_cli_support")
+                self.assertIn("Omni CLI support", auto["choices"][1])
+                self.assertNotIn("release_metadata_url", auto)
+                self.assertIn("cannot confirm Omni access", auto["cli_guidance"])
+                self.assertFalse(auto["authorizes_install"] or auto["authorizes_read"] or auto["authorizes_write"])
+            selected = self.cli("--route", "cli", "--omni-mcp-tool", "listTopics")
+            self.assertEqual(selected["status"], "check_windows_cli_support")
+            self.assertEqual(selected["bounded_adapter"], "unavailable_native_windows")
+            self.assertNotIn("tool", selected)
+            self.assertEqual(self.cli("--route", "mcp", "--omni-mcp-tool", "listTopics")["route"], "mcp")
+            self.assertEqual(list(self.home.iterdir()), [])
 
     def test_windows_discovery_distinguishes_host_preview_from_packaged_adapter(self):
         with patch.object(setup.platform, "system", return_value="Windows"):

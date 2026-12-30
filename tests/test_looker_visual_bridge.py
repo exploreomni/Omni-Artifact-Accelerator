@@ -49,7 +49,7 @@ def request():
 
 def capture_fixture(directory, supplied_request=None):
     with patch.object(socket.socket, "connect", side_effect=AssertionError("network forbidden")):
-        result = c.capture(supplied_request or request(), directory, token=p.TOKEN, transport=p.Transport(),
+        result = c.capture(supplied_request or request(), directory, token=p.ACCESS, transport=p.Transport(),
             allow_source_read=True, allow_source_query=True, now=p.NOW)
     result["inventory"] = t.translate(Path(result["output"]).read_bytes(), "looker-capture")
     return result
@@ -212,7 +212,7 @@ class LookerVisualBridge(unittest.TestCase):
     def test_early_budget_preserves_frozen_missing_denominator(self):
         supplied = request()
         supplied["max_requests_per_invocation"] = 1
-        result = c.capture(supplied, self.root / "early", token=p.TOKEN, transport=p.Transport(),
+        result = c.capture(supplied, self.root / "early", token=p.ACCESS, transport=p.Transport(),
             allow_source_read=True, allow_source_query=True, now=p.NOW)
         self.assertEqual(result["status"], "partial")
         self.assertEqual(result["capture"]["budget"]["requests"], 1)

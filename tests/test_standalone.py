@@ -2,6 +2,7 @@
 import copy
 import json
 from pathlib import Path
+import secrets
 import subprocess
 import sys
 import unittest
@@ -40,7 +41,7 @@ class SemanticOmni(n.FakeOmni):
                 return subprocess.CompletedProcess(args, 0, b'Usage --modelid --pagesize --fullyresolved --includechecksums', b'')
             self.semantic_reads += 1
             assert args[args.index('--base-url') + 1] == 'https://tenant.omniapp.co'
-            assert kwargs['env']['OMNI_API_TOKEN'] == 'test-placeholder-only'
+            assert kwargs['env']['OMNI_API_TOKEN'] == self.credential_marker
             if args[2] == 'list':
                 identifier = args[args.index('--modelid') + 1]
                 assert args[args.index('--pagesize') + 1] == '2'
@@ -368,7 +369,8 @@ class StandaloneTests(unittest.TestCase):
     def test_target_cli_does_not_receive_tableau_session(self):
         from unittest.mock import patch
         self.configure()
-        with patch.dict('os.environ', {'TABLEAU_SESSION_TOKEN': 'synthetic-source-secret'}):
+        tableau, = native.WORKFLOW.ap.routing_helper('api_setup').KEYS['tableau']
+        with patch.dict('os.environ', {tableau: secrets.token_hex(16)}):
             self.capture()
         self.assertTrue(self.fake.calls)
         self.assertTrue(all('TABLEAU_SESSION_TOKEN' not in options['env'] for _, options in self.fake.calls))

@@ -310,6 +310,11 @@ APP_INITIAL_TOOLS = [
 ]
 
 
+def _evidence_pin(root, saved):
+    """Serialize a local capture or journal path for the canonical evidence contract."""
+    return workflow.pin(root, saved.relative_to(root).as_posix())
+
+
 def export_pin(root, path):
     return {**workflow.pin(root, path), "bytes": workflow.ap.relative_file(root, path).stat().st_size}
 
@@ -385,11 +390,15 @@ def _source_values(command, provider):
     # The profile schema stays fixed even if the approved host names a
     # different connector-specific environment variable at startup.
     if provider == 'powerbi':
-        names = {'POWERBI_ACCESS_TOKEN': command.powerbi_token_env,
-                 'FABRIC_ACCESS_TOKEN': command.fabric_token_env}
+        powerbi, fabric = helper.KEYS[provider]
+        workflow.need((powerbi, fabric) == ('POWERBI_ACCESS_TOKEN', 'FABRIC_ACCESS_TOKEN'),
+                      'host.capture_profile_schema_changed')
+        names = {powerbi: command.powerbi_token_env, fabric: command.fabric_token_env}
     elif provider == 'microstrategy':
-        names = {'MICROSTRATEGY_AUTH_TOKEN': command.token_env,
-                 'MICROSTRATEGY_COOKIES': command.cookie_env}
+        auth, cookies = helper.KEYS[provider]
+        workflow.need((auth, cookies) == ('MICROSTRATEGY_AUTH_TOKEN', 'MICROSTRATEGY_COOKIES'),
+                      'host.capture_profile_schema_changed')
+        names = {auth: command.token_env, cookies: command.cookie_env}
     else:
         names = {helper.KEYS[provider][0]: command.token_env}
     return {names[key]: value for key, value in values.items()}
@@ -451,7 +460,7 @@ class SigmaCommand:
         # The CLI owns its journal/status. Do not echo arbitrary subprocess output.
         saved = Path(result["output"])
         workflow.need(saved.is_absolute() and saved.is_relative_to(self.root), "host.capture_output_escaped")
-        return {"status": result["status"], "evidence": workflow.pin(self.root, str(saved.relative_to(self.root))),
+        return {"status": result["status"], "evidence": _evidence_pin(self.root, saved),
                 "native_validation": "not_run"}
 
 
@@ -476,8 +485,8 @@ class TableauCommand(SigmaCommand):
         for path, digest in self.runtime_pins.items():
             workflow.ap.no_links(path)
             workflow.need(workflow.ap.digest(path.read_bytes()) == digest, "host.capture_runtime_changed")
-        token = _source_values(self, "tableau").get(self.token_env)
-        workflow.need(type(token) is str and 0 < len(token) <= 8192 and not any(c.isspace() for c in token),
+        source_value = _source_values(self, "tableau").get(self.token_env)
+        workflow.need(type(source_value) is str and 0 < len(source_value) <= 8192 and not any(c.isspace() for c in source_value),
                       "host.tableau_session_required")
         args = [self.executable, str(self.script), "capture", "--request", str(request),
                 "--directory", str(self.directory), "--allow-source-read", "--allow-source-query",
@@ -489,7 +498,7 @@ class TableauCommand(SigmaCommand):
                if k in os.environ}
         env["PYTHONNOUSERSITE"] = "1"
         try:
-            result = self.runner(args, shell=False, input=(token + "\n").encode(), capture_output=True,
+            result = self.runner(args, shell=False, input=(source_value + "\n").encode(), capture_output=True,
                                  timeout=60, env=env)
         except subprocess.TimeoutExpired:
             raise ValueError("host.capture_timeout_resume_from_journal") from None
@@ -498,7 +507,7 @@ class TableauCommand(SigmaCommand):
         saved = Path(value["output"])
         workflow.need(saved.is_absolute() and saved.is_relative_to(self.directory), "host.capture_output_escaped")
         workflow.need(value.get("status") in ("complete", "partial", "blocked"), "host.capture_status_invalid")
-        return {"status": value["status"], "evidence": workflow.pin(self.root, str(saved.relative_to(self.root))),
+        return {"status": value["status"], "evidence": _evidence_pin(self.root, saved),
                 "native_validation": "not_run"}
 
 
@@ -554,7 +563,7 @@ class PowerBICommand(SigmaCommand):
         saved = Path(value["output"])
         workflow.need(saved.is_absolute() and saved.is_relative_to(self.directory), "host.capture_output_escaped")
         workflow.need(value.get("status") in ("complete", "partial", "blocked"), "host.capture_status_invalid")
-        return {"status": value["status"], "evidence": workflow.pin(self.root, str(saved.relative_to(self.root))),
+        return {"status": value["status"], "evidence": _evidence_pin(self.root, saved),
                 "native_validation": "not_run"}
 
 
@@ -610,10 +619,10 @@ class LookerCommand(SigmaCommand):
             private_input = json.dumps(_source_values(self, "looker")).encode('ascii')
             args.append('--client-login-stdin')
         else:
-            token = _source_values(self, "looker").get(self.token_env)
-            workflow.need(type(token) is str and 0 < len(token) <= 16384 and not any(c.isspace() for c in token),
+            source_value = _source_values(self, "looker").get(self.token_env)
+            workflow.need(type(source_value) is str and 0 < len(source_value) <= 16384 and not any(c.isspace() for c in source_value),
                           "host.looker_token_required")
-            private_input = token.encode()
+            private_input = source_value.encode()
             args.append('--token-stdin')
         if self.compile_only:
             args.extend(["--allow-source-compile", "--mcp-compile-checkpoint"])
@@ -634,7 +643,7 @@ class LookerCommand(SigmaCommand):
         saved = Path(value["output"])
         workflow.need(saved.is_absolute() and saved.is_relative_to(self.directory), "host.capture_output_escaped")
         workflow.need(value.get("status") in ("complete", "partial", "blocked"), "host.capture_status_invalid")
-        summary = {"status": value["status"], "evidence": workflow.pin(self.root, saved.relative_to(self.root).as_posix()),
+        summary = {"status": value["status"], "evidence": _evidence_pin(self.root, saved),
                    "native_validation": "not_run"}
         req = workflow.load(self.root, self.request['path'])
         if req.get('evidence_mode') == 'live_tenant' and not self.compile_only and value['status'] != 'blocked':
@@ -667,8 +676,8 @@ class HexCommand(SigmaCommand):
         for path, digest in self.runtime_pins.items():
             workflow.ap.no_links(path)
             workflow.need(workflow.ap.digest(path.read_bytes()) == digest, "host.capture_runtime_changed")
-        token = _source_values(self, "hex").get(self.token_env)
-        workflow.need(type(token) is str and 0 < len(token) <= 16384 and not any(c.isspace() for c in token),
+        source_value = _source_values(self, "hex").get(self.token_env)
+        workflow.need(type(source_value) is str and 0 < len(source_value) <= 16384 and not any(c.isspace() for c in source_value),
                       "host.hex_token_required")
         args = [self.executable, str(self.script), "capture", "--request", str(request),
                 "--directory", str(self.directory), "--allow-source-read", "--token-stdin"]
@@ -678,7 +687,7 @@ class HexCommand(SigmaCommand):
                if k in os.environ}
         env["PYTHONNOUSERSITE"] = "1"
         try:
-            result = self.runner(args, shell=False, input=token.encode(), capture_output=True,
+            result = self.runner(args, shell=False, input=source_value.encode(), capture_output=True,
                                  timeout=60, env=env)
         except subprocess.TimeoutExpired:
             raise ValueError("host.capture_timeout_resume_from_journal") from None
@@ -687,7 +696,7 @@ class HexCommand(SigmaCommand):
         saved = Path(value["output"])
         workflow.need(saved.is_absolute() and saved.is_relative_to(self.directory), "host.capture_output_escaped")
         workflow.need(value.get("status") in ("complete", "partial", "blocked"), "host.capture_status_invalid")
-        return {"status": value["status"], "evidence": workflow.pin(self.root, str(saved.relative_to(self.root))),
+        return {"status": value["status"], "evidence": _evidence_pin(self.root, saved),
                 "native_validation": "not_run"}
 
 
@@ -918,7 +927,7 @@ class MicrostrategyCommand:
             workflow.need(self.grants.get(scope) is True, 'host.microstrategy_' + scope + '_grant_required')
         source, latest = self.module.load_latest(self.directory, self.config)
         self.source_pin = self.module.sha(source['source'])
-        self.journal_pin = workflow.pin(self.root, str(latest.relative_to(self.root)))
+        self.journal_pin = _evidence_pin(self.root, latest)
 
     def check_scope(self):
         workflow.check_pin(self.root, self.request)
@@ -928,7 +937,7 @@ class MicrostrategyCommand:
         workflow.check_pin(self.root, self.journal_pin)
         source, latest = self.module.load_latest(self.directory, self.config)
         workflow.need(self.module.sha(source["source"]) == self.source_pin, "host.microstrategy_source_changed")
-        self.journal_pin = workflow.pin(self.root, str(latest.relative_to(self.root)))
+        self.journal_pin = _evidence_pin(self.root, latest)
 
     def authorize(self, operation, fingerprint):
         self.check_scope()
@@ -938,14 +947,14 @@ class MicrostrategyCommand:
         workflow.need(operation == spec['scope'] and self.grants.get(operation) is True and fingerprint == expected,
                       'host.microstrategy_operation_scope')
         source = _source_values(self, 'microstrategy')
-        token = source.get(self.token_env, '')
-        workflow.need(0 < len(token) <= 8192 and all(32 < ord(c) < 127 for c in token),
+        source_value = source.get(self.token_env, '')
+        workflow.need(0 < len(source_value) <= 8192 and all(32 < ord(c) < 127 for c in source_value),
                       "host.source_credential_unavailable")
         cookies = source.get(self.cookie_env, '')
         workflow.need(0 < len(cookies) <= 16384 and all(32 <= ord(c) < 127 for c in cookies)
                       and all(re.fullmatch(r'[A-Za-z0-9_.-]+=[^;\r\n]+', part.strip()) for part in cookies.split(';')),
                       'host.source_cookies_unavailable')
-        return {'X-MSTR-AuthToken': token, 'Cookie': cookies,
+        return {'X-MSTR-AuthToken': source_value, 'Cookie': cookies,
                 'X-MSTR-ProjectID': self.config['identity']['project_id']}
 
     def capture(self, resume):
@@ -956,7 +965,7 @@ class MicrostrategyCommand:
         self.check_scope()
         saved = Path(value['output'])
         workflow.need(saved.is_absolute() and saved.is_relative_to(self.directory), 'host.capture_output_escaped')
-        return {'status': value['status'], 'evidence': workflow.pin(self.root, str(saved.relative_to(self.root))),
+        return {'status': value['status'], 'evidence': _evidence_pin(self.root, saved),
                 'native_validation': 'not_run'}
 
 
@@ -991,7 +1000,7 @@ class QlikCommand:
             workflow.need(grants.get(spec['scope']) is True, "host.qlik_" + spec['scope'] + "_grant_required")
         source, latest = self.module.load_latest(self.directory, self.config)
         self.source_pin = self.module.sha(source['source'])
-        self.journal_pin = workflow.pin(self.root, str(latest.relative_to(self.root)))
+        self.journal_pin = _evidence_pin(self.root, latest)
 
     def check_scope(self):
         workflow.check_pin(self.root, self.request)
@@ -1001,7 +1010,7 @@ class QlikCommand:
         workflow.check_pin(self.root, self.journal_pin)
         source, latest = self.module.load_latest(self.directory, self.config)
         workflow.need(self.module.sha(source["source"]) == self.source_pin, "host.qlik_source_changed")
-        self.journal_pin = workflow.pin(self.root, str(latest.relative_to(self.root)))
+        self.journal_pin = _evidence_pin(self.root, latest)
 
     def authorize(self, operation, fingerprint):
         self.check_scope()
@@ -1012,10 +1021,10 @@ class QlikCommand:
                     'body_sha256': self.module.sha(spec['body'])}
         workflow.need(operation == spec['scope'] == 'render' and fingerprint == expected,
                       'host.qlik_operation_scope')
-        token = _source_values(self, 'qlik').get(self.token_env, '')
-        workflow.need(0 < len(token) <= 8192 and all(32 < ord(c) < 127 for c in token),
+        source_value = _source_values(self, 'qlik').get(self.token_env, '')
+        workflow.need(0 < len(source_value) <= 8192 and all(32 < ord(c) < 127 for c in source_value),
                       "host.source_credential_unavailable")
-        return {'Authorization': 'Bearer ' + token}
+        return {'Authorization': 'Bearer ' + source_value}
 
     def capture(self, resume):
         self.check_scope()
@@ -1025,7 +1034,7 @@ class QlikCommand:
         self.check_scope()
         saved = Path(value['output'])
         workflow.need(saved.is_absolute() and saved.is_relative_to(self.directory), 'host.capture_output_escaped')
-        return {'status': value['status'], 'evidence': workflow.pin(self.root, str(saved.relative_to(self.root))),
+        return {'status': value['status'], 'evidence': _evidence_pin(self.root, saved),
                 'native_validation': 'not_run'}
 
 
@@ -1062,7 +1071,7 @@ class ThoughtspotCommand:
             self.requests.add((spec['scope'], spec['method'], spec['url'], self.module.sha(spec['body'])))
         source, latest = self.module.load_latest(self.directory, self.config)
         self.source_pin = self.module.sha(source['source'])
-        self.journal_pin = workflow.pin(self.root, str(latest.relative_to(self.root)))
+        self.journal_pin = _evidence_pin(self.root, latest)
 
     def check_scope(self):
         workflow.check_pin(self.root, self.request)
@@ -1072,7 +1081,7 @@ class ThoughtspotCommand:
         workflow.check_pin(self.root, self.journal_pin)
         source, latest = self.module.load_latest(self.directory, self.config)
         workflow.need(self.module.sha(source["source"]) == self.source_pin, "host.thoughtspot_source_changed")
-        self.journal_pin = workflow.pin(self.root, str(latest.relative_to(self.root)))
+        self.journal_pin = _evidence_pin(self.root, latest)
 
     def authorize(self, operation, fingerprint):
         self.check_scope()
@@ -1081,10 +1090,10 @@ class ThoughtspotCommand:
                       fingerprint['request_sha256'] == self.request_hash, "host.thoughtspot_scope_changed")
         workflow.need((operation, fingerprint['method'], fingerprint['url'], fingerprint['body_sha256'])
                       in self.requests, "host.thoughtspot_operation_scope")
-        token = _source_values(self, 'thoughtspot').get(self.token_env, '')
-        workflow.need(0 < len(token) <= 8192 and all(32 < ord(c) < 127 for c in token),
+        source_value = _source_values(self, 'thoughtspot').get(self.token_env, '')
+        workflow.need(0 < len(source_value) <= 8192 and all(32 < ord(c) < 127 for c in source_value),
                       "host.source_credential_unavailable")
-        return {'Authorization': 'Bearer ' + token}
+        return {'Authorization': 'Bearer ' + source_value}
 
     def capture(self, resume):
         self.check_scope()
@@ -1094,7 +1103,7 @@ class ThoughtspotCommand:
         self.check_scope()
         saved = Path(value['output'])
         workflow.need(saved.is_absolute() and saved.is_relative_to(self.directory), 'host.capture_output_escaped')
-        return {'status': value['status'], 'evidence': workflow.pin(self.root, str(saved.relative_to(self.root))),
+        return {'status': value['status'], 'evidence': _evidence_pin(self.root, saved),
                 'native_validation': 'not_run'}
 
 
@@ -1138,10 +1147,10 @@ class WebfocusCommand:
         workflow.need(operation in {'get', 'getContent', 'properties'} and
                       fingerprint['method'] == 'GET' and fingerprint['body_sha256'] is None and
                       (operation, fingerprint['url']) in self.read_requests, "host.webfocus_read_scope")
-        token = _source_values(self, 'webfocus').get(self.token_env, '')
-        workflow.need(0 < len(token) <= 4096 and all(32 <= ord(c) < 127 for c in token),
+        source_value = _source_values(self, 'webfocus').get(self.token_env, '')
+        workflow.need(0 < len(source_value) <= 4096 and all(32 <= ord(c) < 127 for c in source_value),
                       "host.source_credential_unavailable")
-        return {self.config['api_contract']['auth_header']: token}
+        return {self.config['api_contract']['auth_header']: source_value}
 
     def capture(self, resume):
         self.check_scope()
@@ -1150,7 +1159,7 @@ class WebfocusCommand:
                                     transport=self.transport, resume=resume)
         saved = Path(value['output'])
         workflow.need(saved.is_absolute() and saved.is_relative_to(self.directory), 'host.capture_output_escaped')
-        return {'status': value['status'], 'evidence': workflow.pin(self.root, str(saved.relative_to(self.root))),
+        return {'status': value['status'], 'evidence': _evidence_pin(self.root, saved),
                 'native_validation': 'not_run'}
 
 
@@ -1198,9 +1207,9 @@ class MetabaseCommand:
                           "host.metabase_query_scope")
         else:
             raise ValueError('host.metabase_operation_rejected')
-        token = _source_values(self, 'metabase').get(self.token_env, '')
-        workflow.need(0 < len(token) <= 4096 and not any(ord(c) < 32 for c in token), "host.source_credential_unavailable")
-        return token
+        source_value = _source_values(self, 'metabase').get(self.token_env, '')
+        workflow.need(0 < len(source_value) <= 4096 and not any(ord(c) < 32 for c in source_value), "host.source_credential_unavailable")
+        return source_value
 
     def capture(self, resume):
         self.check_scope()
@@ -1208,7 +1217,7 @@ class MetabaseCommand:
                                     transport=self.transport, resume=resume)
         saved = Path(value['output'])
         workflow.need(saved.is_absolute() and saved.is_relative_to(self.directory), 'host.capture_output_escaped')
-        return {'status': value['status'], 'evidence': workflow.pin(self.root, str(saved.relative_to(self.root))),
+        return {'status': value['status'], 'evidence': _evidence_pin(self.root, saved),
                 'native_validation': 'not_run'}
 
 
@@ -1285,9 +1294,9 @@ class PeriscopeCommand:
             return True
         else:
             raise ValueError("host.periscope_operation_rejected")
-        token = _source_values(self, "periscope").get(self.token_env, "")
-        workflow.need(0 < len(token) <= 4096 and not any(c in token for c in "\r\n:"), "host.source_credential_unavailable")
-        return token
+        source_value = _source_values(self, "periscope").get(self.token_env, "")
+        workflow.need(0 < len(source_value) <= 4096 and not any(c in source_value for c in "\r\n:"), "host.source_credential_unavailable")
+        return source_value
 
     def capture(self, resume):
         self.check_scope()
@@ -1299,7 +1308,7 @@ class PeriscopeCommand:
                                     transport=self.transport, resume=True)
         saved = Path(value["output"])
         workflow.need(saved.is_absolute() and saved.is_relative_to(self.directory), "host.capture_output_escaped")
-        return {"status": value["status"], "evidence": workflow.pin(self.root, str(saved.relative_to(self.root))),
+        return {"status": value["status"], "evidence": _evidence_pin(self.root, saved),
                 "native_validation": "not_run"}
 
 
@@ -1348,7 +1357,7 @@ class BusinessObjectsCommand:
         self.check_scope()
         saved = Path(value['path'])
         workflow.need(saved.is_absolute() and saved.is_relative_to(self.directory), 'host.capture_output_escaped')
-        return {'status': value['status'], 'evidence': workflow.pin(self.root, str(saved.relative_to(self.root))), 'native_validation': 'not_run'}
+        return {'status': value['status'], 'evidence': _evidence_pin(self.root, saved), 'native_validation': 'not_run'}
 
 
 class Bridge:
@@ -1626,7 +1635,7 @@ class Bridge:
                     value = capture.import_evidence(directory, workflow.load(self.root, args["spec"]), source_root)
                 saved = Path(value["output"])
                 workflow.need(saved.is_absolute() and saved.is_relative_to(self.root), "host.capture_output_escaped")
-                return {"status": value["status"], "evidence": workflow.pin(self.root, str(saved.relative_to(self.root))), "native_validation": "not_run"}
+                return {"status": value["status"], "evidence": _evidence_pin(self.root, saved), "native_validation": "not_run"}
             source = workflow.ap.relative_file(self.root, args["source"])
             if name == "report_source_normalize_results":
                 return workflow.output(self.root, args["output"], capture.normalize_results(capture.F.read_file(source, capture.MAX_BYTES),
@@ -1673,7 +1682,7 @@ class Bridge:
                         workflow.load(self.root, args["spec"]), source_root)
                 saved = Path(value["path"])
                 workflow.need(saved.is_absolute() and saved.is_relative_to(self.root), "host.capture_output_escaped")
-                return {"status": value["status"], "evidence": workflow.pin(self.root, str(saved.relative_to(self.root))),
+                return {"status": value["status"], "evidence": _evidence_pin(self.root, saved),
                         "native_validation": "not_run"}
             source = workflow.ap.relative_file(self.root, args["source"])
             if name == "businessobjects_normalize_results":
@@ -1725,7 +1734,7 @@ class Bridge:
                         workflow.load(self.root, args["spec"]), source_root)
                 saved = Path(value["output"])
                 workflow.need(saved.is_absolute() and saved.is_relative_to(self.root), "host.capture_output_escaped")
-                return {"status": value["status"], "evidence": workflow.pin(self.root, str(saved.relative_to(self.root))),
+                return {"status": value["status"], "evidence": _evidence_pin(self.root, saved),
                         "native_validation": "not_run"}
             source = workflow.ap.relative_file(self.root, args["source"])
             if name == "microstrategy_normalize_results":
@@ -1756,7 +1765,7 @@ class Bridge:
                         workflow.load(self.root, args["spec"]), source_root)
                 saved = Path(value["output"])
                 workflow.need(saved.is_absolute() and saved.is_relative_to(self.root), "host.capture_output_escaped")
-                return {"status": value["status"], "evidence": workflow.pin(self.root, str(saved.relative_to(self.root))),
+                return {"status": value["status"], "evidence": _evidence_pin(self.root, saved),
                         "native_validation": "not_run"}
             source = workflow.ap.relative_file(self.root, args["source"])
             if name == "qlik_normalize_results":
@@ -1789,7 +1798,7 @@ class Bridge:
                         workflow.load(self.root, args["spec"]), source_root)
                 saved = Path(value["output"])
                 workflow.need(saved.is_absolute() and saved.is_relative_to(self.root), "host.capture_output_escaped")
-                return {"status": value["status"], "evidence": workflow.pin(self.root, str(saved.relative_to(self.root))),
+                return {"status": value["status"], "evidence": _evidence_pin(self.root, saved),
                         "native_validation": "not_run"}
             source = workflow.ap.relative_file(self.root, args["source"])
             if name == "thoughtspot_normalize_results":
@@ -1821,7 +1830,7 @@ class Bridge:
                         workflow.load(self.root, args["spec"]), source_root)
                 saved = Path(value["output"])
                 workflow.need(saved.is_absolute() and saved.is_relative_to(self.root), "host.capture_output_escaped")
-                return {"status": value["status"], "evidence": workflow.pin(self.root, str(saved.relative_to(self.root))),
+                return {"status": value["status"], "evidence": _evidence_pin(self.root, saved),
                         "native_validation": "not_run"}
             source = workflow.ap.relative_file(self.root, args["source"])
             if name == "metabase_normalize_results":
@@ -1851,7 +1860,7 @@ class Bridge:
                         workflow.load(self.root, args["spec"]), source_root)
                 saved = Path(value["output"])
                 workflow.need(saved.is_absolute() and saved.is_relative_to(self.root), "host.capture_output_escaped")
-                return {"status": value["status"], "evidence": workflow.pin(self.root, str(saved.relative_to(self.root))),
+                return {"status": value["status"], "evidence": _evidence_pin(self.root, saved),
                         "native_validation": "not_run"}
             source = workflow.ap.relative_file(self.root, args["source"])
             if name == "webfocus_normalize_results":
@@ -1879,7 +1888,7 @@ class Bridge:
                         workflow.load(self.root, args["spec"]), source_root)
                 saved = Path(value["output"])
                 workflow.need(saved.is_absolute() and saved.is_relative_to(self.root), "host.capture_output_escaped")
-                return {"status": value["status"], "evidence": workflow.pin(self.root, str(saved.relative_to(self.root))),
+                return {"status": value["status"], "evidence": _evidence_pin(self.root, saved),
                         "native_validation": "not_run"}
             source = workflow.ap.relative_file(self.root, args["source"])
             if name == "periscope_normalize_results":
@@ -1914,7 +1923,7 @@ class Bridge:
                                                     workflow.load(self.root, args["spec"]), source_root)
                 saved = Path(value["output"])
                 workflow.need(saved.is_absolute() and saved.is_relative_to(self.root), "host.capture_output_escaped")
-                return {"status": value["status"], "evidence": workflow.pin(self.root, str(saved.relative_to(self.root))),
+                return {"status": value["status"], "evidence": _evidence_pin(self.root, saved),
                         "native_validation": "not_run"}
             source = workflow.ap.relative_file(self.root, args["source"])
             value, raw = workflow.ap.read_json(source)
@@ -1960,7 +1969,7 @@ class Bridge:
                 value = capture.import_api(request, raw, directory, allow_source_read=True)
             saved = Path(value["output"])
             workflow.need(saved.is_absolute() and saved.is_relative_to(directory), "host.capture_output_escaped")
-            evidence = workflow.pin(self.root, saved.relative_to(self.root).as_posix())
+            evidence = _evidence_pin(self.root, saved)
             workbook = (workflow.ap.routing_helper('migration_workbook').connected_listing(self.root, evidence, request)
                         if request.get('evidence_mode') == 'manual_transfer' else {})
             return {"status": value["status"], "evidence": evidence, **workbook, "native_validation": "not_run"}
@@ -2012,7 +2021,7 @@ class Bridge:
                                                         directory, allow_source_read=True)
             saved = Path(value["output"])
             workflow.need(saved.is_absolute() and saved.is_relative_to(directory), "host.capture_output_escaped")
-            return {"status": value["status"], "evidence": workflow.pin(self.root, str(saved.relative_to(self.root))),
+            return {"status": value["status"], "evidence": _evidence_pin(self.root, saved),
                     "native_validation": "not_run"}
         if name in ("powerbi_import_capture", "powerbi_check_capture"):
             folder = Path(__file__).resolve().parents[2] / "omni-artifact-translator/scripts"
@@ -2040,7 +2049,7 @@ class Bridge:
                                        directory=directory, transfer_directory=transfer, allow_source_read=True)
             saved = Path(value["output"])
             workflow.need(saved.is_absolute() and saved.is_relative_to(directory), "host.capture_output_escaped")
-            return {"status": value["status"], "evidence": workflow.pin(self.root, str(saved.relative_to(self.root))),
+            return {"status": value["status"], "evidence": _evidence_pin(self.root, saved),
                     "native_validation": "not_run"}
         if name in ("tableau_import_capture", "tableau_check_capture"):
             folder = Path(__file__).resolve().parents[2] / "omni-artifact-translator/scripts"

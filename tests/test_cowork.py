@@ -77,7 +77,7 @@ class CoworkTests(unittest.TestCase):
         return output
 
     def receive(self, request, response):
-        return cowork.receive(self.root, str(request.relative_to(self.root)), response)
+        return cowork.receive(self.root, request.relative_to(self.root).as_posix(), response)
 
     def test_roundtrip_retains_old_evidence_without_acceptance(self):
         fixture.bootstrap(self.root, ap)

@@ -25,7 +25,7 @@ import sys
 import tempfile
 import zlib
 from urllib.error import HTTPError
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 CONTRACT = "oaa-omni-native-v1"
@@ -790,6 +790,8 @@ class DashboardEvidence:
 
 
 class NativeAdapter(DashboardEvidence):
+    _draft_api = False
+
     def __init__(self, workdir, target: TargetConfig, runner=None, http=None, *, managed_host=None, api_profile=None):
         self._api_profile = api_profile
         self._managed = None
@@ -805,6 +807,7 @@ class NativeAdapter(DashboardEvidence):
                     scope["api_profile"] = WORKFLOW.ap.routing_helper("api_setup").profile_reference(
                         "omni", api_profile, target.base_url)
                 self._managed = self._transport.ManagedExecutor(managed_host, "omni", scope)
+                self._draft_api = getattr(managed_host, "use_draft_api", False) is True
             except self._transport.ProcessError as exc:
                 raise NativeError(str(exc)) from None
         if os.name == "nt":
@@ -840,6 +843,8 @@ class NativeAdapter(DashboardEvidence):
         elif self.surface == "app":
             method = "PUT" if action == "app_initial_put" else "PATCH"
             path = self.target.base_url + "/api" + self._app_route()
+        elif self._draft_api:
+            method, path = "PATCH", self.target.base_url + "/api" + self._named_route()
         else:
             method = "CLI"
             path = self._argv(["documents", "v2-patch-draft-by-identifier", self.target.document_id,
@@ -882,7 +887,10 @@ class NativeAdapter(DashboardEvidence):
         # again before its write. Workflow release readiness is not write authority.
         if action == "release" and (gate.get("selection_policy") == "conversation-evidence-v1" or
                                     gate.get("choice_assurance") == "conversation_evidence"):
-            raise NativeError("Conversation evidence cannot authorize native mutation")
+            if not (self._draft_api and self._managed is not None and
+                    WORKFLOW.ap.routing_helper("windows_draft_local").verified_choice(
+                        self.root, gate, self._managed._host)):
+                raise NativeError("Conversation evidence cannot authorize native mutation")
         if not gate["required"]:
             if expected is not None:
                 raise NativeError("Prepared candidate stage policy changed")
@@ -959,6 +967,8 @@ class NativeAdapter(DashboardEvidence):
         return argv
 
     def _cli(self, args, body=None, auth=True, text=False, *, approval=None):
+        if self._draft_api:
+            raise NativeError("The selected draft API connection cannot invoke a CLI")
         transport = self._transport
         try:
             # Test doubles do not discover or execute a local CLI. Real calls
@@ -1012,7 +1022,42 @@ class NativeAdapter(DashboardEvidence):
             raise NativeError("Only the configured user-scoped principal is supported")
         return identity
 
+    def _named_route(self):
+        return f"/v2/documents/{self.target.document_id}/draft/{self.target.draft_id}"
+
+    def _draft_request(self, method, route, body=None, *, approval=None):
+        if not self._draft_api or self._managed is None:
+            raise NativeError("Select the draft API connection first")
+        status, _, raw = self._rest(method, route, body, approval=approval)
+        if status != 200:
+            raise NativeError("Draft API request could not be confirmed")
+        return decode(raw)
+
+    def _document_drafts(self):
+        if self._draft_api:
+            return self._draft_request("GET", f"/v1/documents/{self.target.document_id}/drafts")
+        return self._cli(["documents", "list-drafts", self.target.document_id])
+
+    def _named_state(self):
+        if self._draft_api:
+            return self._draft_request("GET", self._named_route())
+        return self._cli(["documents", "v2-get-draft", self.target.document_id, self.target.draft_id])
+
+    def _draft_api_capability(self):
+        try:
+            pin = self._managed.qualify()
+        except self._transport.ProcessError:
+            raise NativeError("Draft API adapter verification required") from None
+        return {"transport": "omni-draft-api-v1", "adapter_sha256": pin,
+                "document_api": "v2", "model_api": "v1", "named_draft_only": True}
+
     def capabilities(self):
+        if self._draft_api:
+            result = dict(self._draft_api_capability(), contract=CONTRACT, surface=self.surface,
+                          schema_sources=SCHEMA_SOURCES, tenant_exercised=False, publication_supported=False)
+            result["capability_sha256"] = digest(result)
+            self._write(".omni-native/capabilities.json", result)
+            return result
         commands = [("documents", "v2-get-draft"), ("documents", "list-drafts"),
                     ("documents", "v2-patch-draft-by-identifier")]
         help_text = {" ".join(cmd): self._cli([*cmd, "--help"], auth=False, text=True) for cmd in commands}
@@ -1027,11 +1072,13 @@ class NativeAdapter(DashboardEvidence):
 
     def inspect(self):
         identity = self._identity()
-        drafts = self._cli(["documents", "list-drafts", self.target.document_id])
+        drafts = self._document_drafts()
         if not isinstance(drafts, list):
             raise NativeError("Unsupported draft-list envelope")
         selected = [d for d in drafts if isinstance(d, dict) and d.get("identifier") == self.target.draft_id]
         if not selected:
+            if self._draft_api:
+                raise NativeError("Review the selected draft and branch in Start Omni before continuing.")
             raise NativeError("Configured draft ID was not returned for this document. Check this parent's active "
                               "drafts and requested branch. If the intended workspace has no draft, a qualified "
                               "operator can create one with documents v2-patch-draft, then supply its returned draft ID.")
@@ -1044,7 +1091,7 @@ class NativeAdapter(DashboardEvidence):
                 or (branch is not None and not isinstance(branch, dict))
                 or (branch.get("id") if isinstance(branch, dict) else None) != self.target.branch_id):
             raise NativeError("Draft identity, branch, active status, or freshness mismatch")
-        state = self._cli(["documents", "v2-get-draft", self.target.document_id, self.target.draft_id])
+        state = self._named_state()
         if (not isinstance(state, dict) or state.get("modelId") != self.target.model_id
                 or not state.get("workbookModelId") or state["workbookModelId"] != meta.get("workbookModelId")
                 or not isinstance(state.get("queryPresentations"), dict)
@@ -1066,11 +1113,14 @@ class NativeAdapter(DashboardEvidence):
         topics = sorted({b["topic"] for b in bindings} | {f["topic"] for c in control_bindings for f in c["field_bindings"]})
         if not topics or len(topics) > 16:
             raise NativeError("Existing-Omni baseline supports one to sixteen regular Topics")
-        commands = [("models", "list"), ("models", "yaml-get"), ("models", "get-topic")]
-        help_text = {" ".join(c): self._cli([*c, "--help"], auth=False, text=True) for c in commands}
-        for command, flag in (("models list", "--modelid"), ("models yaml-get", "--fullyresolved")):
-            if flag not in help_text[command]:
-                raise NativeError("Installed CLI lacks reviewed semantic inspection support")
+        if self._draft_api:
+            capability = self._draft_api_capability()
+        else:
+            commands = [("models", "list"), ("models", "yaml-get"), ("models", "get-topic")]
+            help_text = {" ".join(c): self._cli([*c, "--help"], auth=False, text=True) for c in commands}
+            for command, flag in (("models list", "--modelid"), ("models yaml-get", "--fullyresolved")):
+                if flag not in help_text[command]:
+                    raise NativeError("Installed CLI lacks reviewed semantic inspection support")
         workbook = require_id(inspection["state"]["workbookModelId"], "workbook model")
         ids = [self.target.model_id, workbook]
         if self.target.branch_id:
@@ -1079,7 +1129,8 @@ class NativeAdapter(DashboardEvidence):
             raise NativeError("Shared, workbook and branch model identities must differ")
         models = {}
         for model_id in ids:
-            response = self._cli(["models", "list", "--modelid", model_id, "--pagesize", "2"])
+            response = (self._draft_request("GET", f"/v1/models?modelId={model_id}&pageSize=2")
+                        if self._draft_api else self._cli(["models", "list", "--modelid", model_id, "--pagesize", "2"]))
             if (not isinstance(response, dict) or response.get("pageInfo", {}).get("hasNextPage") is not False
                     or not isinstance(response.get("records"), list) or len(response["records"]) != 1):
                 raise NativeError("Exact native model lookup is missing, ambiguous or incomplete")
@@ -1103,19 +1154,25 @@ class NativeAdapter(DashboardEvidence):
             raise NativeError("Native model connection ancestry differs")
         # The named draft's workbook model is the effective query model. A branch
         # flag is only documented for shared-model YAML reads, so do not add one.
-        yaml = self._cli(["models", "yaml-get", workbook, "--mode", "combined",
-                          "--fullyresolved", "true", "--includechecksums", "true"])
+        model_route = "/v1/models/" + workbook
+        yaml = (self._draft_request("GET", model_route + "/yaml?mode=combined&fullyResolved=true&includeChecksums=true")
+                if self._draft_api else self._cli(["models", "yaml-get", workbook, "--mode", "combined",
+                                                  "--fullyresolved", "true", "--includechecksums", "true"]))
         if (not isinstance(yaml, dict) or not isinstance(yaml.get("files"), dict) or not yaml["files"]
                 or any(not isinstance(k, str) or not isinstance(v, str) for k, v in yaml["files"].items())
                 or type(yaml.get("version")) is not int):
             raise NativeError("Complete resolved native model YAML is unavailable")
+        if self._draft_api:
+            definitions = {topic: self._draft_request("GET", model_route + "/topic/" + quote(topic, safe=""))
+                           for topic in topics}
+        else:
+            definitions = {topic: self._cli(["models", "get-topic", workbook, topic]) for topic in topics}
+            capability = {"help": help_text, "cli_version": self._cli(["--version"], auth=False, text=True).strip()}
         result = {"target": asdict(self.target), "identity": inspection["identity"],
                   "draft_context": {k: inspection["draft_context"].get(k) for k in
                     ("identifier", "publishedIdentifier", "workbookModelId", "branch", "status", "draftOutOfDate")},
                   "models": models, "resolved_model": yaml,
-                  "topics": {topic: self._cli(["models", "get-topic", workbook, topic]) for topic in topics},
-                  "capability_sha256": digest({"help": help_text,
-                      "cli_version": self._cli(["--version"], auth=False, text=True).strip()})}
+                  "topics": definitions, "capability_sha256": digest(capability)}
         if control_bindings:
             result["retained_controls"] = standalone.retained_controls(inspection, control_bindings)
         standalone.semantic_definitions(result, bindings, control_bindings)
@@ -1229,7 +1286,8 @@ class NativeAdapter(DashboardEvidence):
                         or record.get("deleted") is not False or record.get("hasDashboard") is not True
                         or record.get("updatedAt") != bindings["revision"]):
                     raise NativeError("Published dashboard moved, ownership changed, or its revision drifted")
-                published = self._cli(["documents","v2-get",self.target.document_id])
+                published = (self._draft_request("GET", "/v2/documents/" + self.target.document_id)
+                             if self._draft_api else self._cli(["documents","v2-get",self.target.document_id]))
                 if digest(published) != bindings["document_sha256"]:
                     raise NativeError("Published dashboard content drifted")
                 return
@@ -1374,6 +1432,8 @@ class NativeAdapter(DashboardEvidence):
             if approval:
                 candidate = self._candidate(candidate_sha256)
             if self.capabilities()["capability_sha256"] != candidate["capability_sha256"]:
+                if self._draft_api:
+                    raise NativeError("Draft API capability or schema fingerprint changed. Prepare again.")
                 raise NativeError("CLI capability/schema fingerprint changed; prepare again")
             current = self.inspect()
             if current["snapshot_sha256"] != candidate["before"]["snapshot_sha256"]:
@@ -1410,8 +1470,11 @@ class NativeAdapter(DashboardEvidence):
                                                         candidate['payload'], verify_tile_overwrite)
             self._write(intent_path, receipt, exclusive=True)
             try:
-                response = self._cli(["documents", "v2-patch-draft-by-identifier", self.target.document_id,
-                                      self.target.draft_id], body=candidate["payload"], **approval)
+                if self._draft_api:
+                    response = self._draft_request("PATCH", self._named_route(), candidate["payload"], **approval)
+                else:
+                    response = self._cli(["documents", "v2-patch-draft-by-identifier", self.target.document_id,
+                                          self.target.draft_id], body=candidate["payload"], **approval)
                 receipt["response"] = response
                 if not isinstance(response, dict) or response.get("identifier") != self.target.document_id or response.get("draftIdentifier") != self.target.draft_id:
                     raise NativeError("PATCH response target mismatch")

@@ -101,7 +101,7 @@ class BusinessObjectsHostTests(unittest.TestCase):
         for name in ('profile', 'binding'):
             (self.root / ('inputs/' + name + '.json')).write_text(json.dumps(f[name]))
         self.bridge.call('businessobjects_normalize_results', {
-            'source': str(f['raw_path'].relative_to(self.root)), 'profile': 'inputs/profile.json',
+            'source': f['raw_path'].relative_to(self.root).as_posix(), 'profile': 'inputs/profile.json',
             'binding': 'inputs/binding.json', 'output': 'inputs/normalized.json'})
         normalized = workflow.load(self.root, 'inputs/normalized.json')
         self.assertEqual(normalized, f['normalized'])

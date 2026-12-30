@@ -3,6 +3,7 @@ import copy
 import importlib.util
 import io
 from pathlib import Path
+import secrets
 import stat
 import tempfile
 import unittest
@@ -113,16 +114,17 @@ def compact_profile():
 
 
 class FakeTransport:
-    def __init__(self, raw=b'[]', status=200):
+    def __init__(self, raw=b'[]', status=200, *, marker=None):
+        self.source_marker = marker or secrets.token_hex(16)
         self.raw, self.status, self.calls, self.grants = raw, status, [], []
 
     def authority(self, scope, fingerprint):
         self.grants.append((scope, copy.deepcopy(fingerprint)))
-        return {'Authorization': 'Bearer fixture-never-retained-token'}
+        return {'Authorization': 'Bearer ' + self.source_marker}
 
     def __call__(self, method, url, headers, body, maximum, timeout):
         self.calls.append((method, url, C.F.decode(body)))
-        assert headers['Authorization'] == 'Bearer fixture-never-retained-token'
+        assert headers['Authorization'] == 'Bearer ' + self.source_marker
         return self.status, {'Content-Type': 'application/json'}, self.raw
 
 
@@ -199,7 +201,7 @@ class ThoughtspotCaptureTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'business_error'):
             C.inspect_response(C.encoded([{'info': {'status': {'status_code': 'ERROR', 'error_message': 'Synthetic denied'}}}]), op)
         with self.assertRaisesRegex(ValueError, 'credential'):
-            C.screen_opaque(b'api_key=synthetic-secret-value')
+            C.screen_opaque(b'api_key=' + secrets.token_hex(16).encode('ascii'))
         self.assertEqual(C.screen_opaque(b'\x00\xff\x00'), 'opaque_bytes_not_assessed')
 
     def test_opaque_yaml_stays_inert_and_member_json_is_pinned(self):
@@ -219,7 +221,7 @@ class ThoughtspotCaptureTests(unittest.TestCase):
 
     def test_archive_path_symlink_alias_and_credential_payload_rejected(self):
         bad = [archive([('../escape', b'x')]), archive([('A.json', b'{}'), ('a.json', b'{}')]),
-               archive([('folder', b'x'), ('folder/file', b'x')]), archive([('secret.txt', b'password=fixture-secret')])]
+               archive([('folder', b'x'), ('folder/file', b'x')]), archive([('secret.txt', b'password=' + secrets.token_hex(16).encode('ascii'))])]
         info = zipfile.ZipInfo('link'); info.create_system = 3; info.external_attr = (stat.S_IFLNK | 0o777) << 16
         bad.append(archive([(info, b'elsewhere')]))
         for raw in bad:
@@ -396,10 +398,12 @@ class ThoughtspotCaptureTests(unittest.TestCase):
         C.check_capture(second['output'])
 
     def test_redirect_and_credential_echo_never_persist(self):
-        for label, raw, status in [('redirect', b'{}', 302), ('echo', b'{"echo":"fixture-never-retained-token"}', 200),
-                                  ('secret', b'{"password":"fixture-sensitive"}', 200)]:
+        marker = secrets.token_hex(16)
+        sample = secrets.token_hex(16)
+        for label, raw, status in [('redirect', b'{}', 302), ('echo', C.encoded({'echo': marker}), 200),
+                                  ('secret', C.encoded({'password': sample}), 200)]:
             req, out = prepare(self.root / label, connected=True)
-            transport = FakeTransport(raw, status)
+            transport = FakeTransport(raw, status, marker=marker)
             result = C.capture(req, Path(out['output']).parent, authority=transport.authority, transport=transport)
             self.assertEqual(result['status'], 'blocked')
             self.assertEqual(result['capture']['responses'], [])

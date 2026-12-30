@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from urllib.parse import urlsplit
 
-from test_looker_capture import C, DID, F, NOW, ROOT, TOKEN, Transport, dashboard, query, reply
+from test_looker_capture import C, DID, F, NOW, ROOT, ACCESS, Transport, dashboard, query, reply
 
 SCRIPT = ROOT / "skills/omni-artifact-translator/scripts/looker_compile_plan.py"
 spec = importlib.util.spec_from_file_location("test_looker_planner_module", SCRIPT)
@@ -52,7 +52,7 @@ class CompilePlanning(unittest.TestCase):
 
     def execute(self, req):
         self.number += 1
-        res = C.capture(req, self.root / str(self.number), token=TOKEN, transport=self.source, now=NOW,
+        res = C.capture(req, self.root / str(self.number), token=ACCESS, transport=self.source, now=NOW,
                         allow_source_read=True, allow_source_compile=bool(req.get("compilations")))
         self.assertEqual(res["status"], "complete", res["capture"]["gaps"])
         return res["output"]
@@ -168,7 +168,7 @@ class CompilePlanning(unittest.TestCase):
             if urlsplit(url).path.endswith("/run/sql"):
                 return 429, {"retry-after": "60"}, b""
             return self.source(method, url, *args)
-        cap = C.capture(req, self.root / "throttled", token=TOKEN, transport=transport, now=NOW,
+        cap = C.capture(req, self.root / "throttled", token=ACCESS, transport=transport, now=NOW,
                         allow_source_read=True, allow_source_compile=True)
         self.assertEqual(cap["status"], "partial")
         after = P.build_plan(self.spec, capture_paths=[inventory, cap["output"]])

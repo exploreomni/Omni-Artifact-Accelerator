@@ -19,9 +19,10 @@ def inspect(workspace, route, mcp_tool, mcp_checked, loader):
         except (OSError, ValueError) as exc:
             return {**result, 'reason': str(exc),
                     'next_action': 'Use a supported local workspace or continue read-only discovery.'}
-        return {**result, 'workflow': 'windows_preview',
-                'next_action': 'Follow the Windows setup guide; local project checks and Omni access are separate.'}
-    if system in ('macos', 'linux'):
-        return {**result, 'workflow': 'existing_posix_route',
-                'next_action': 'Continue with the existing project or the normal intake.'}
-    return {**result, 'reason': 'The local workflow targets macOS, Linux, and the Windows preview.'}
+        workflow = 'windows_preview'
+    elif system in ('macos', 'linux'):
+        workflow = 'existing_posix_route'
+    else:
+        return {**result, 'reason': 'The local workflow targets macOS, Linux, and the Windows preview.'}
+    return {**result, 'workflow': workflow,
+            'next_action': 'Continue with the existing project or the normal intake.'}

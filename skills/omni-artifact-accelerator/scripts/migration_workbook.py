@@ -98,7 +98,12 @@ def listing(root, request):
     access = request['access']
     P.need(access in ('read_only_listing', 'approved_export'), 'migration_workbook_source_access_required')
     ignored, missing = 0, 0
-    if value.get('schema') == 'lightdash-snapshot.v1':
+    if value.get('schema') == 'databricks-aibi-inventory.v1' or value.get('platform') == 'databricks_aibi':
+        source = module('aibi_source', HERE / 'databricks_aibi_source.py')
+        inventory = source.validate_inventory(value)
+        P.need(access == 'approved_export' and not any(a['provisional'] for a in inventory['assets']),
+               'migration_workbook_confirm_dashboard_identity_and_revision')
+    elif value.get('schema') == 'lightdash-snapshot.v1':
         inventory = source_module('lightdash_capture').capture(value)
         P.need(inventory['access'] == access, 'migration_workbook_source_mode_mismatch')
     elif value.get('schema_version') == 'sigma-source-operation.v1':

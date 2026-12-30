@@ -37,6 +37,7 @@ ticket=c.begin('complete-filter');c.receive(ticket,{ids:['b'],access:'allowed',c
 assert.equal(c.snapshot().availability,'excluded');assert.equal(c.snapshot().selectedId,'a');
 ticket=c.begin('restricted');assert.throws(()=>c.receive(ticket,{ids:['a'],access:'denied',completeness:'complete'}));
 c.receive(ticket,{ids:[],access:'denied',completeness:'unknown'});assert.equal(c.snapshot().availability,'denied');
+assert.equal(c.snapshot().selectedId,null);assert.equal(c.returnToContext(),false);
 assert.throws(()=>c.select('a',{}),/not in current/);
 const n=states.length;c.dispose();assert.equal(c.receive(ticket,{ids:[],access:'allowed',completeness:'complete'}),false);
 assert.equal(states.length,n);assert.throws(()=>c.returnToContext(),/disposed/);
@@ -133,7 +134,15 @@ nodes['reading-return'].emit('click');assert.equal(nodes['reading-index'].hidden
 readingButton(1).emit('click');assert.match(nodes['reading-detail'].children[0].textContent,/archive-28/);
 nodes['reading-return'].emit('click');assert.equal(document.activeElement,readingButton(1));
 nodes['play'].emit('click');assert.equal(pending.size,1);nodes['reduced'].checked=true;nodes['reduced'].emit('change');assert.equal(pending.size,0);
-nodes['denied'].emit('click');assert.match(nodes['table-detail'].children[0].textContent,/Access is denied/);
+nodes['denied'].emit('click');
+for(const view of ['table','reading']){
+ assert.equal(nodes[view+'-records'].children.length,0);
+ assert.equal(nodes[view+'-detail-title'].textContent,'Record detail');
+ assert.equal(nodes[view+'-detail'].children.length,1);
+ assert.match(nodes[view+'-detail'].children[0].textContent,/Access is denied/);
+}
+nodes['all'].emit('click');
+for(const view of ['table','reading'])assert.match(nodes[view+'-detail'].children[0].textContent,/Choose a record/);
 context.OAABehaviorStudio.destroy();assert.equal([...nodes.all.events.values()][0].size,0);assert.equal(pending.size,0);
 """)
 

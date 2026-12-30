@@ -14,9 +14,9 @@ api = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(api)
 ORIGIN = 'https://looker.example.invalid:19999'
 # Unique markers let each run check that profile values stay out of chat.
-TOKEN = secrets.token_hex(12)
+ACCESS = secrets.token_hex(12)
 CLIENT = secrets.token_hex(12)
-SECRET = secrets.token_hex(12)
+PROOF = secrets.token_hex(12)
 
 
 def profile(**fields):
@@ -36,11 +36,11 @@ class LookerProfileTests(unittest.TestCase):
             self.assertNotIn('private_env', result['methods'])
             self.assertFalse(any(result[k] for k in ('credentials_checked','access_verified','query_authorized','write_authorized')))
         with self.assertRaisesRegex(api.SetupError, 'invalid_profile'):
-            api.profile_field_guide(SECRET)
+            api.profile_field_guide(PROOF)
 
     def test_existing_token_profile_or_new_pair_never_both(self):
-        pair = dict(LOOKER_CLIENT_ID=CLIENT, LOOKER_CLIENT_SECRET=SECRET)
-        token = dict(LOOKER_ACCESS_TOKEN=TOKEN)
+        pair = dict(LOOKER_CLIENT_ID=CLIENT, LOOKER_CLIENT_SECRET=PROOF)
+        token = dict(LOOKER_ACCESS_TOKEN=ACCESS)
         self.assertEqual(api._parse('looker', ORIGIN, profile(**token)), token)
         template = api._template('looker', ORIGIN)
         for key in (*token, *pair):
@@ -57,20 +57,20 @@ class LookerProfileTests(unittest.TestCase):
                 self.assertFalse(result['access_verified'])
                 self.assertFalse(result['query_authorized'] or result['write_authorized'])
                 self.assertEqual(result['api_profile'], dict(provider='looker', profile='sales', origin=ORIGIN))
-                for value in (CLIENT, SECRET, TOKEN):
+                for value in (CLIENT, PROOF, ACCESS):
                     self.assertNotIn(value, json.dumps(result))
         for fields in ({}, {**token, **pair}, dict(LOOKER_CLIENT_ID=CLIENT),
-                       dict(LOOKER_CLIENT_SECRET=SECRET), dict(**token, LOOKER_CLIENT_ID=CLIENT)):
+                       dict(LOOKER_CLIENT_SECRET=PROOF), dict(**token, LOOKER_CLIENT_ID=CLIENT)):
             with self.assertRaisesRegex(api.SetupError, 'credentials_incomplete'):
                 api._parse('looker', ORIGIN, profile(**fields))
 
     def test_wrong_origin_generic_names_and_ambient_input_do_not_rebind(self):
         with self.assertRaisesRegex(api.SetupError, 'profile_origin_mismatch'):
-            api._parse('looker', 'https://another.example.invalid', profile(LOOKER_ACCESS_TOKEN=TOKEN))
-        with patch.dict(os.environ, {'LOOKER_CLIENT_ID': CLIENT, 'LOOKER_CLIENT_SECRET': SECRET}):
+            api._parse('looker', 'https://another.example.invalid', profile(LOOKER_ACCESS_TOKEN=ACCESS))
+        with patch.dict(os.environ, {'LOOKER_CLIENT_ID': CLIENT, 'LOOKER_CLIENT_SECRET': PROOF}):
             with self.assertRaisesRegex(api.SetupError, 'credentials_incomplete'):
                 api._parse('looker', ORIGIN, profile())
-        for raw in [profile(SOURCE_ACCESS=SECRET), profile(OMNI_API_TOKEN=TOKEN),
+        for raw in [profile(SOURCE_ACCESS=PROOF), profile(OMNI_API_TOKEN=ACCESS),
                     profile(LOOKER_CLIENT_ID=CLIENT) + b'LOOKER_CLIENT_ID=x']:
             with patch.object(api, '_read', return_value=raw), patch.object(api, '_local'):
                 result = api.setup_action('check', 'looker', 'sales', ORIGIN)
@@ -78,5 +78,5 @@ class LookerProfileTests(unittest.TestCase):
             self.assertIn('LOOKER_CLIENT_ID', result['message'])
             self.assertNotIn('SOURCE_ACCESS', result['message'])
             self.assertFalse(result['credentials_checked'])
-            for value in (CLIENT, SECRET, TOKEN):
+            for value in (CLIENT, PROOF, ACCESS):
                 self.assertNotIn(value, json.dumps(result))

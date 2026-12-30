@@ -35,6 +35,10 @@ def inspect_cli():
     if system == "windows":
         details["version_check"] = "host_preview_only" if arch == "amd64" else "unavailable_for_architecture"
         details["bounded_adapter"] = "unavailable_native_windows"
+        details["cli_guidance"] = (
+            "I’ll check whether this task is supported here before offering CLI setup. "
+            "A version check alone cannot confirm Omni access."
+            if arch == "amd64" else "The Windows CLI check requires an x64 computer.")
     configured = os.environ.get("OAA_OMNI_CLI_PATH")
     if configured:
         return dict(details, status="inspect_configured_cli", path=configured)
@@ -49,7 +53,8 @@ def inspect_cli():
     if any(parent.is_symlink() or (parent.exists() and not parent.is_dir())
            for parent in destination.parents):
         return dict(details, status="inspect_destination")
-    return dict(details, status="prepare_install_offer", release_metadata_url=RELEASE_API)
+    status = "check_windows_cli_support" if system == "windows" else "prepare_install_offer"
+    return dict(details, status=status, release_metadata_url=RELEASE_API)
 
 
 def local_setup(route="auto", *, mcp_tool=None, mcp_checked=False, project=None, purpose=None,
@@ -88,6 +93,7 @@ def local_setup(route="auto", *, mcp_tool=None, mcp_checked=False, project=None,
         "inspect_existing_cli": "Check existing Omni CLI",
         "inspect_configured_cli": "Check configured Omni CLI",
         "inspect_incomplete_pin": "Review Omni CLI configuration",
+        "check_windows_cli_support": "Check Omni CLI support for this task",
         "prepare_install_offer": "Review Omni CLI installation and setup",
     }.get(cli["status"], "Check Omni CLI setup with an operator")
     mcp = "observed" if mcp_tool else "unavailable" if mcp_checked else "unknown"
@@ -98,7 +104,8 @@ def local_setup(route="auto", *, mcp_tool=None, mcp_checked=False, project=None,
     if mcp_tool:
         result["tool"] = mcp_tool
     if cli.get("os") == "windows":
-        result.update(version_check=cli["version_check"], bounded_adapter=cli["bounded_adapter"])
+        result.update(version_check=cli["version_check"], bounded_adapter=cli["bounded_adapter"],
+                      cli_guidance=cli["cli_guidance"])
     return result
 
 
@@ -213,7 +220,9 @@ def check_windows_image(image, expected):
 
 
 def release_plan(setup, release):
-    if setup["status"] != "prepare_install_offer":
+    # An explicit, offline release plan still requires separate host review and approval.
+    expected = "check_windows_cli_support" if setup["os"] == "windows" else "prepare_install_offer"
+    if setup["status"] != expected:
         raise ValueError("Resolve the current setup status before offering installation")
     tag = release.get("tag_name")
     if (not isinstance(tag, str) or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag)

@@ -56,7 +56,7 @@ class LookerVisualWorkflow(unittest.TestCase):
         v.ap.init(self.root, "Synthetic Looker workflow", "migration", surface, migration_treatment=treatment)
         transport = SimpleTransport()
         transport.result = b'{"metadata":{"fields":{}},"rows":[{"stock.site":{"value":"West"},"stock.available":{"value":12345678901234567890.123456789}},{"stock.site":{"value":"East"},"stock.available":{"value":null}},{"stock.site":{"value":"North"},"stock.available":{"value":0}}]}'
-        result = f.c.capture(f.request(), self.root / "inputs/capture", token=f.p.TOKEN, transport=transport,
+        result = f.c.capture(f.request(), self.root / "inputs/capture", token=f.p.ACCESS, transport=transport,
             allow_source_read=True, allow_source_query=True, now=f.p.NOW)
         self.capture = result["capture"]
         self.attachment = next(a for a in self.capture["attachments"] if a.get("binding_id"))

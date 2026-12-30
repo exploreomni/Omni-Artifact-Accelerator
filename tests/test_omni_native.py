@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -22,6 +23,9 @@ fixture_spec.loader.exec_module(fixtures)
 
 class FakeOmni:
     """Independent oracle for our reviewed single-tile fixture, not a universal server."""
+    environment_name = "OAA_TEST_TOKEN"
+    credential_marker = secrets.token_hex(12)
+
     def __init__(self, root):
         self.root = root
         self.state = {
@@ -61,7 +65,7 @@ class FakeOmni:
             return subprocess.CompletedProcess(args, 0, self.version.encode(), b"")
         assert args[args.index("--base-url") + 1] == "https://tenant.omniapp.co"
         assert args[args.index("--profile") + 1] == "migration"
-        assert kwargs["env"]["OMNI_API_TOKEN"] == "test-placeholder-only"
+        assert kwargs["env"]["OMNI_API_TOKEN"] == self.credential_marker
         if args[2] == "list-drafts":
             result = [self.meta]
         elif args[2] == "v2-get-draft":
@@ -92,7 +96,7 @@ class FakeOmni:
 
     def http(self, method, url, token, body, max_bytes):
         self.http_calls.append((method, url, body))
-        assert token == "test-placeholder-only"
+        assert token == self.credential_marker
         if "/whoami?" in url:
             return 200, {}, json.dumps(self.identity).encode()
         assert "/dashboards/sales-draft/download" in url  # Never export published content.
@@ -117,7 +121,7 @@ class NativeTests(unittest.TestCase):
         project.pop('stage_gate_policy')
         project.pop('workflow_quality_policy', None)
         native.WORKFLOW.ap.write_json(self.root / 'project.json', project, replace=True)
-        self.env = patch.dict(os.environ, {"OAA_TEST_TOKEN": "test-placeholder-only"})
+        self.env = patch.dict(os.environ, {FakeOmni.environment_name: FakeOmni.credential_marker})
         self.env.start()
         self.addCleanup(self.env.stop)
         self.target = native.TargetConfig("https://tenant.omniapp.co", "migration", "sales", "sales-draft",
@@ -174,10 +178,11 @@ class NativeTests(unittest.TestCase):
             with self.assertRaises(native.NativeError):
                 selected._token()
             template = path.read_bytes()
-            path.write_bytes(template.replace(b'TOKEN=', b'TOKEN=test-fixture'))
-            self.assertEqual(selected._token(), 'test-fixture')
-            self.assertEqual(self.adapter._token(), 'test-placeholder-only')
-            path.write_bytes(template.replace(b'tenant.', b'other.').replace(b'TOKEN=', b'TOKEN=test-fixture'))
+            marker = secrets.token_hex(12)
+            path.write_bytes(template.replace(b'TOKEN=', b'TOKEN=' + marker.encode()))
+            self.assertEqual(selected._token(), marker)
+            self.assertEqual(self.adapter._token(), self.fake.credential_marker)
+            path.write_bytes(template.replace(b'tenant.', b'other.').replace(b'TOKEN=', b'TOKEN=' + marker.encode()))
             with self.assertRaises(native.NativeError):
                 selected._token()
 
@@ -315,7 +320,7 @@ class NativeTests(unittest.TestCase):
         all_args = [arg for args, _ in self.fake.calls for arg in args]
         self.assertNotIn("v2-create", all_args)
         self.assertNotIn("v2-publish-draft", all_args)
-        self.assertNotIn("test-placeholder-only", all_args)
+        self.assertNotIn(self.fake.credential_marker, all_args)
 
     def test_authorization_and_wrong_target_reject_before_write(self):
         candidate = self.prepare()

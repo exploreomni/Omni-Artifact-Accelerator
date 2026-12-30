@@ -3,6 +3,7 @@ import copy
 import importlib.util
 import json
 import os
+import secrets
 from pathlib import Path
 import sys
 import tempfile
@@ -28,6 +29,12 @@ f = load('metabase_host_fixture', 'tests/test_metabase_capture.py')
 
 class MetabaseHost(unittest.TestCase):
     def setUp(self):
+        schema = h.workflow.ap.routing_helper('api_setup').KEYS
+        self.source_key, = schema['metabase']
+        self.omni_key, = schema['omni']
+        self.source_marker = secrets.token_hex(16)
+        self.other_marker = secrets.token_hex(16)
+        self.capture_marker = f.FakeTransport().authority('read', {})
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve() / 'project'
@@ -45,7 +52,7 @@ class MetabaseHost(unittest.TestCase):
         self.assertTrue({'metabase_import_local', 'metabase_import_evidence', 'metabase_translate',
             'metabase_import_capture', 'metabase_check_capture', 'metabase_normalize_results'} <= names)
         self.assertFalse({'metabase_capture', 'native_execute', 'app_execute'} & names)
-        source = str(Path(result['output']).relative_to(self.root))
+        source = Path(result['output']).relative_to(self.root).as_posix()
         bridge.call('metabase_check_capture', {'source': source})
         bridge.call('metabase_import_capture', {'source': source, 'output': 'inputs/inventory.json'})
         self.assertEqual(v.load(self.root, 'inputs/inventory.json')['source']['platform'], 'metabase')
@@ -65,8 +72,8 @@ class MetabaseHost(unittest.TestCase):
         command = h.MetabaseCommand(self.root, 'inputs/request.json', 'inputs/live', allow_query=True)
         fingerprint = {'request_sha256': command.request_hash, 'method': 'GET',
             'url': req['source_origin'] + '/api/dashboard/1', 'body_sha256': None}
-        with patch.dict(os.environ, {'METABASE_API_KEY': 'synthetic-source', 'OMNI_API_TOKEN': 'synthetic-target'}):
-            self.assertEqual(command.authorize('read', fingerprint), 'synthetic-source')
+        with patch.dict(os.environ, {self.source_key: self.source_marker, self.omni_key: self.other_marker}):
+            self.assertEqual(command.authorize('read', fingerprint), self.source_marker)
             for change in ({'url': req['source_origin'] + '.evil.example/api/dashboard/1'},
                            {'url': req['source_origin'] + '/api/dashboard/1?other=1'},
                            {'url': req['source_origin'] + '/api/dashboard/2'},
@@ -75,7 +82,7 @@ class MetabaseHost(unittest.TestCase):
                     command.authorize('read', {**fingerprint, **change})
             query = {**fingerprint, 'method': 'POST', 'url': req['source_origin'] + '/api/card/10/query',
                      'body_sha256': f.C.sha(req['queries'][0]['body'])}
-            self.assertEqual(command.authorize('query', query), 'synthetic-source')
+            self.assertEqual(command.authorize('query', query), self.source_marker)
             for change in ({'body_sha256': '0' * 64}, {'url': req['source_origin'] + '/api/dataset'}, {'method': 'GET'}):
                 with self.assertRaises(ValueError):
                     command.authorize('query', {**query, **change})
@@ -84,15 +91,15 @@ class MetabaseHost(unittest.TestCase):
         self.prepare()
         fake = f.FakeTransport()
         def transport(method, url, headers, body, maximum, timeout):
-            self.assertNotIn('synthetic-target', repr(headers))
+            self.assertNotIn(self.other_marker, repr(headers))
             return fake(method, url, headers, body, maximum, timeout)
         command = h.MetabaseCommand(self.root, 'inputs/request.json', 'inputs/live', transport=transport)
         bridge = h.Bridge(self.root, metabase=command)
-        with patch.dict(os.environ, {'METABASE_API_KEY': 'synthetic-host-credential', 'OMNI_API_TOKEN': 'synthetic-target'}):
+        with patch.dict(os.environ, {self.source_key: self.capture_marker, self.omni_key: self.other_marker}):
             result = bridge.call('metabase_capture', {'resume': False})
         self.assertEqual(result['status'], 'acquired_requested_operations')
         self.assertEqual(len(fake.calls), 4)
-        self.assertNotIn('synthetic-host-credential', json.dumps(result))
+        self.assertNotIn(self.capture_marker, json.dumps(result))
         self.assertEqual(result['native_validation'], 'not_run')
         envelope = v.load(self.root, result['evidence']['path'])
         self.assertFalse(envelope['target_write_authority'])

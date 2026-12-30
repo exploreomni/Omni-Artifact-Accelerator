@@ -2,6 +2,7 @@
 import copy
 import importlib.util
 from pathlib import Path
+import secrets
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -74,8 +75,9 @@ class ThoughtspotMcp(unittest.TestCase):
         for kind in ['secret', 'bearer', 'org', 'source', 'failed', 'error', 'session', 'nested-session']:
             value = fixture(True)
             call = value['calls'][-1]
-            if kind == 'secret': call['response']['nested'] = {'access_token': 'synthetic-sensitive-value'}
-            elif kind == 'bearer': call['response']['text'] = 'Bearer synthetic-sensitive-value'
+            marker = secrets.token_hex(16)
+            if kind == 'secret': call['response']['nested'] = {'access_token': marker}
+            elif kind == 'bearer': call['response']['text'] = 'Bearer ' + secrets.token_hex(16)
             elif kind == 'org': call['arguments']['org_id'] = 'different'
             elif kind == 'source': call['arguments']['data_source_id'] = 'different'
             elif kind == 'failed': call['response']['isError'] = True

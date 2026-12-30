@@ -107,14 +107,14 @@
 
   function createMediaState({onState, stop = () => {}}) {
     need(typeof onState === "function" && typeof stop === "function", "invalid media contract");
-    let token = null, disposed = false;
+    let activeLoad = null, disposed = false;
     let state = {phase: "idle", qualification: "unobserved"};
     const emit = () => { onState(clone(state)); return clone(state); };
-    const current = ticket => !disposed && token === ticket;
+    const current = ticket => !disposed && activeLoad === ticket;
     function begin(sourceKey) {
       need(!disposed && text(sourceKey), "disposed or invalid media source");
-      stop(); token = Object.freeze({sourceKey});
-      state = {phase: "loading", sourceKey, qualification: "unobserved"}; emit(); return token;
+      stop(); activeLoad = Object.freeze({sourceKey});
+      state = {phase: "loading", sourceKey, qualification: "unobserved"}; emit(); return activeLoad;
     }
     function frameLoaded(ticket) {
       if (!current(ticket)) return false;
@@ -130,10 +130,10 @@
     function unavailable(ticket, phase, reason) {
       if (!current(ticket)) return false;
       need(["blocked", "fallback"].includes(phase) && text(reason), "invalid media failure");
-      stop(); token = null;
+      stop(); activeLoad = null;
       state = {...state, phase, reason}; emit(); return true;
     }
-    function dispose() { if (!disposed) { disposed = true; token = null; stop(); } }
+    function dispose() { if (!disposed) { disposed = true; activeLoad = null; stop(); } }
     return Object.freeze({begin, frameLoaded, ready, unavailable, dispose, snapshot: () => clone(state)});
   }
 

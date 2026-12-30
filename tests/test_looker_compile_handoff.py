@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from urllib.parse import urlsplit
 
-from test_looker_capture import C, DID, F, NOW, SCRIPT, TOKEN, reply, request
+from test_looker_capture import C, DID, F, NOW, SCRIPT, ACCESS, reply, request
 from test_looker_compilation import CompileSource
 
 
@@ -49,7 +49,7 @@ def compile_fixture(root):
         if not batch:
             raise AssertionError("Missing " + phase + " request")
         for req in batch.values():
-            result = C.capture(req, root / req["capture_id"], token=TOKEN, transport=source, now=NOW,
+            result = C.capture(req, root / req["capture_id"], token=ACCESS, transport=source, now=NOW,
                                allow_source_read=True, allow_source_compile=(phase == "compile"))
             if result["status"] != "complete":
                 raise AssertionError(result["capture"]["gaps"])

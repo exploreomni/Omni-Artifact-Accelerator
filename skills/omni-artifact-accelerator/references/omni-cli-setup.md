@@ -5,7 +5,7 @@ For migration work follow [migration routing](migration-routing.md). With a save
 Honor a user-selected connection, including on resume. Otherwise [offer both methods](start-omni.md#choose-an-omni-connection) and offline planning in chat, even when one method is already present.
 
 1. Check the host’s Omni MCP registry for the next operation and inspect local CLI availability without executing a candidate. A Topic listing cannot establish App creation access. Documentation search and the local workflow MCP server do not establish an Omni data connection. Report inaccessible inventories as unknown.
-2. If the user chooses MCP, match the operation to the configured Omni tool. If they choose CLI, check the approved existing installation or [review a separate installation offer](#check-before-offering-cli-installation). Retain declined offers. A chat without local execution can arrange operator help or plan offline.
+2. If the user chooses MCP, match the operation to the configured Omni tool. For CLI, check support for the task and any existing installation before [offering installation](#check-before-offering-cli-installation). Retain declined offers. A chat without local execution can arrange operator help or plan offline.
 3. For migrations, [confirm the intended source and Omni accounts](start-omni.md) and read scope. Carry the chosen tool into the host inventory. If it cannot do the task, explain what is missing and let the user choose an alternative.
 
 Discovery identifies a candidate connection. Verify the intended identity, instance, Topic access and any DMA handoff through the existing Stage A workflow. Use the existing publication and access approvals for writes. If the operation or target changes, check coverage again.
@@ -26,7 +26,7 @@ python3 -I -S -B "$OAA_SETUP" --no-matching-omni-mcp-tool
 | --- | --- |
 | `use_mcp` | Continue through the named tool and the normal access checks. Skip CLI setup. |
 | `inspect_host_mcp` | Inspect the host’s available Omni tools. If discovery is unavailable, explain the limitation and available alternatives. |
-| `choose_connection` | Automatic setup reports MCP and CLI availability. Present the choices without selecting one. Explain any host limitations. |
+| `choose_connection` | Show both options and any `cli_guidance` without selecting one. Keep an existing choice unless the user changes it. |
 | `mcp_operation_unavailable` | The explicitly selected MCP route lacks this operation. Surface that gap and available alternatives. |
 | `inspect_configured_cli`, `inspect_existing_cli` | Verify the CLI candidate as described below before use. |
 
@@ -42,7 +42,9 @@ py -3 -I -S -B skills/omni-artifact-accelerator/scripts/omni_cli_setup.py --rout
 
 The preview reads the file, checks the pin and x64 PE header, and returns `executed: false` with an argument list for the host. A separately authorized host can run that exact `--version` check after protecting the pinned path through launch. Use an empty private profile and temporary directory, omit credentials, disable the update notifier, cap each output stream at 4 KiB, and terminate the process tree if the ten-second deadline or a byte limit is reached. Only the host's observed output establishes the installed version.
 
-Windows preview keeps the direct tenant adapter disabled. For managed delivery use the qualified operator host and its operation-specific permission checks. For an existing approved binary, the host can call `check_windows_version(setup, private_parent, host)` after reviewing the preview. Its `authorize_version_check` callback must approve the exact invocation. The local executor checks the image again, uses a bounded job and empty private profile, and returns only the parsed version and digest.
+The packaged POSIX CLI runner remains disabled on Windows. For CLI delivery use the qualified operator host and its operation-specific permission checks. For an existing approved binary, the host can call `check_windows_version(setup, private_parent, host)` after reviewing the preview. Its `authorize_version_check` callback must approve the exact invocation. The local executor checks the image again, uses a bounded job and empty private profile, and returns only the parsed version and digest.
+
+For an App or dashboard draft on an existing document, the user can instead choose [local API draft verification](start-omni.md#check-a-windows-draft-before-building). This Windows 11 option uses an approved private Omni user profile and Windows Hello without a CLI or separate service. Ask before changing the selected connection. It cannot authorize other operations.
 
 When installation is separately approved, provide the original plan digest, verified x64 ZIP and private NTFS directory to `stage_archive`. This only stages `omni.payload` and verifies its bytes. The host handles activation and any subsequent check separately. Inspect unexpected files left in the private directory before retrying.
 
@@ -59,6 +61,7 @@ python3 -I -S -B "$OAA_SETUP" --route cli
 | --- | --- |
 | `inspect_configured_cli`, `inspect_incomplete_pin` | Check the existing host configuration. A missing file, mismatched digest or incomplete pin needs reconciliation with its owner. |
 | `inspect_existing_cli` | Confirm this is the official, approved executable. Resolve any package-manager link to its canonical binary. Reuse it if covered. Finding a name on PATH neither establishes provenance nor authorizes execution. |
+| `check_windows_cli_support` | Check for a qualified Windows runner for this exact operation before offering installation. If supported, continue with the same release review below. Otherwise keep the selected method pending, explain the limitation and offer supported alternatives or local planning. |
 | `prepare_install_offer` | Read public metadata from the returned official release API with the host's approved read tool. Save that JSON in a private temporary location. Prepare the offer below. No binary is needed yet. |
 | `unsupported_platform`, `inspect_destination` | Explain the specific gap and offer an available connector or operator-managed installation. |
 
@@ -109,7 +112,7 @@ if hashlib.sha256(destination.read_bytes()).hexdigest() != binary_sha256:
     raise ValueError("Installed bytes need investigation")
 ```
 5. Run the **absolute, verified executable** with `--version` using the host's clean environment without credentials, with `OMNI_NO_UPDATE_NOTIFIER=1`. Compare the reported version with the selected tag. Report the installed path and version, or the precise verification failure. Using the absolute path also works when the user's bin directory is off PATH.
-6. For the accelerator's bounded POSIX transport, supply the canonical executable path as `OAA_OMNI_CLI_PATH` and its **installed binary** SHA-256 as `OAA_OMNI_CLI_SHA256` through the approved host configuration. This native binary runs directly. Use a clean host configuration with `OAA_OMNI_RUNTIME_PATH` and `OAA_OMNI_RUNTIME_SHA256` absent. An existing interpreter configuration needs owner review before switching. The official Windows binary supports direct CLI use. Use the managed path above on Windows.
+6. For the accelerator's bounded POSIX transport, supply the canonical executable path as `OAA_OMNI_CLI_PATH` and its **installed binary** SHA-256 as `OAA_OMNI_CLI_SHA256` through the approved host configuration. This native binary runs directly. Use a clean host configuration with `OAA_OMNI_RUNTIME_PATH` and `OAA_OMNI_RUNTIME_SHA256` absent. An existing interpreter configuration needs owner review before switching. The official Windows binary supports direct CLI use. For accelerator operations through the Windows CLI, use the managed path above. The local API draft path does not run this binary.
 
 **Connecting Omni comes next.** Verify the intended instance and identity separately at Stage A. For bounded adapters, use the host's approved secret mechanism or a supported private profile after opt-in. A successful version check establishes local execution only. Leave shell profiles, saved credentials and tenant resources under their own permissions. [Official CLI quick start](https://github.com/exploreomni/cli#quick-start)
 

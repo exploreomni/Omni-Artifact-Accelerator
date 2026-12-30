@@ -36,6 +36,22 @@ class WorkspaceSetupTests(unittest.TestCase):
         self.assertFalse(result['native_write_authorized'])
         self.assertEqual(loader.call_args_list, [mock.call('omni_cli_setup')])
 
+    def test_valid_windows_workspace_continues_locally_like_macos(self):
+        windows = mock.Mock()
+        modules = {'windows_files': windows, 'omni_cli_setup': self.ap.routing_helper('omni_cli_setup')}
+        with mock.patch.object(sys, 'platform', 'darwin'):
+            mac = self.setup.inspect(self.folder, 'offline', None, False, modules.__getitem__)
+        with mock.patch.object(sys, 'platform', 'win32'):
+            result = self.setup.inspect(self.folder, 'offline', None, False, modules.__getitem__)
+        windows.check_workspace.assert_called_once_with(self.folder)
+        self.assertEqual(result['workflow'], 'windows_preview')
+        self.assertEqual(result['next_action'], mac['next_action'])
+        self.assertIn('existing project', result['next_action'])
+        self.assertEqual(result['qualification'], 'local_setup_only')
+        self.assertEqual(result['connection']['route'], 'offline')
+        self.assertFalse(result['native_write_authorized'])
+        self.assertEqual(list(self.folder.iterdir()), [])
+
     def test_blocked_local_workspace_preserves_choices_without_selecting_mcp(self):
         nt_files = mock.Mock()
         nt_files.check_workspace.side_effect = ValueError('fixed_local_ntfs_volume_required')

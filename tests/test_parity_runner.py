@@ -44,7 +44,7 @@ class RunnerTests(unittest.TestCase):
         for repo in ('dma', 'oaa'):
             for native in (False, True):
                 suites = runner.cases(native)
-                self.assertEqual(suites.count((repo, 'test_accelerator_start', 30)), 1)
+                self.assertEqual(suites.count((repo, 'test_accelerator_start', 33)), 1)
                 self.assertEqual(suites.count((repo, 'test_accelerator_setup', 16)), 1)
                 self.assertEqual(suites.count((repo, 'test_dependency_review', 12)), 1)
                 self.assertEqual(suites.count((repo, 'test_accelerator_workspace', 6)), 1)
@@ -54,7 +54,7 @@ class RunnerTests(unittest.TestCase):
                 self.assertEqual(suites.count((repo, 'test_interview_recovery', 9)), 1)
                 self.assertEqual(suites.count((repo, 'test_interview_decisions', 4)), 1)
                 self.assertEqual(suites.count((repo, 'test_api_setup', 21)), 1)
-                self.assertEqual(suites.count((repo, 'test_chat_setup', 14)), 1)
+                self.assertEqual(suites.count((repo, 'test_chat_setup', 15)), 1)
                 self.assertEqual(suites.count((repo, 'test_migration_environment', 9)), 1)
                 self.assertEqual(suites.count((repo, 'test_sigma_interview', 12)), 1)
                 reviews = 20 if repo == 'oaa' else 15
@@ -70,7 +70,24 @@ class RunnerTests(unittest.TestCase):
                 self.assertEqual(suites.count(('oaa', 'lightdash_validation_journey', 16)), 1)
                 self.assertEqual(suites.count(('oaa', 'lightdash_desktop_journey', 20)), 1)
                 self.assertEqual(suites.count(('oaa', 'lightdash_journey', 8)), 1)
-                self.assertEqual(suites.count(('oaa', 'test_sigma_pilot', 10)), 1)
+                self.assertEqual(suites.count(('oaa', 'test_sigma_pilot', 11)), 1)
+                self.assertEqual(suites.count((repo, 'test_databricks_aibi_interview', 8)), 1)
+                self.assertEqual(suites.count(('oaa', 'test_databricks_aibi_capture', 11)), 1)
+                self.assertEqual(suites.count(('dma', 'test_databricks_aibi_model', 15)), 1)
+                self.assertEqual(suites.count(('oaa', 'databricks_aibi_journey', 7)), 1)
+                self.assertEqual(suites.count(('oaa', 'test_databricks_aibi_content', 4)), 1)
+                self.assertEqual(suites.count(('oaa', 'test_databricks_aibi_drift', 12)), 1)
+                self.assertEqual(suites.count(('oaa', 'databricks_aibi_review_journey', 16)), 1)
+                self.assertEqual(suites.count(('oaa', 'test_databricks_aibi_reader', 11)), 1)
+                self.assertEqual(suites.count(('oaa', 'test_databricks_aibi_access', 13)), 1)
+                self.assertEqual(suites.count(('dma', 'test_databricks_aibi_results', 11)), 1)
+                self.assertEqual(suites.count(('dma', 'test_databricks_aibi_parameters', 6)), 1)
+                self.assertEqual(suites.count(('oaa', 'test_databricks_aibi_visual', 11)), 1)
+                self.assertEqual(suites.count(('oaa', 'databricks_aibi_validation_journey', 16)), 1)
+                self.assertEqual(suites.count(('oaa', 'test_databricks_aibi_readback', 7)), 1)
+                self.assertEqual(suites.count(('dma', 'test_databricks_aibi_branch', 10)), 1)
+                self.assertEqual(suites.count(('oaa', 'test_databricks_aibi_candidate', 4)), 1)
+                self.assertEqual(suites.count(('oaa', 'databricks_aibi_build_journey', 15)), 1)
                 private = [count for package, name, count in suites
                            if package == repo and name == 'test_windows_private_credentials']
                 self.assertEqual(private, [11] if native else [])
@@ -157,7 +174,10 @@ class RunnerTests(unittest.TestCase):
         # Independent discovery without importing or executing any test module.
         # These shared suites use explicit methods and the same counts in DMA.
         local_only = ('test_parity_runner', 'test_dashboard_timings', 'test_desktop_matrix',
-                      'test_windows_release', 'test_windows_files')
+                      'test_windows_release', 'test_windows_files', 'test_omni_draft_open',
+                      'test_windows_draft_transport', 'test_windows_draft_host', 'test_windows_draft_updates',
+                      'test_windows_draft_consent', 'test_windows_draft_api', 'test_windows_draft_local',
+                      'test_windows_local_update')
         for name in ('test_accelerator_start', 'test_accelerator_setup', 'test_accelerator_interview', 'test_windows_paths',
                      'test_chat_setup', 'test_api_setup', 'test_windows_private_credentials', 'test_dependency_review',
                      *local_only):

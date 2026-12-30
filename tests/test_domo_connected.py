@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -12,6 +13,7 @@ import unittest
 from unittest.mock import patch
 from types import SimpleNamespace
 
+PRODUCT_ENV = 'DOMO_PRODUCT_TOKEN'
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -80,7 +82,7 @@ class ConnectedDomo(unittest.TestCase):
             'capabilities': self.put('inputs/capabilities.json', caps),
             'operations': [{'id': request['request_id'], 'request': self.put('inputs/request.json', request),
                             'directory': 'inputs/domo-source/operation-1'}],
-            'credential_environment': {'product_token': 'DOMO_PRODUCT_TOKEN'},
+            'credential_environment': {'product_token': PRODUCT_ENV},
             'max_invocations': 1, 'max_total_requests': 5, 'timeout_seconds': 120}
         self.put('inputs/host.json', config)
         calls = []
@@ -178,7 +180,8 @@ class ConnectedDomo(unittest.TestCase):
         self.put('inputs/intake.json', self.intake)
         with self.assertRaisesRegex(ValueError, 'unsafe_path'):
             W.plan_value(self.root, 'inputs/intake.json')
-        self.put('inputs/manifest.json', {'password': 'synthetic-value'})
+        marker = secrets.token_hex(12)
+        self.put('inputs/manifest.json', {'password': marker})
         self.intake['pro_code_assets'][0]['path'] = 'inputs/manifest.json'
         self.put('inputs/intake.json', self.intake)
         with self.assertRaisesRegex(ValueError, 'credential_bearing'):
@@ -272,12 +275,13 @@ class ConnectedDomo(unittest.TestCase):
 
     def test_source_credentials_never_reach_offline_commands_or_disk(self):
         host, _, req, calls = self.host()
-        with patch.dict(os.environ, {'DOMO_PRODUCT_TOKEN': 'synthetic-secret', 'OMNI_API_TOKEN': 'not-forwarded', 'PYTHONPATH': '/untrusted'}):
+        source, omni = secrets.token_hex(12), secrets.token_hex(12)
+        with patch.dict(os.environ, {PRODUCT_ENV: source, 'OMNI_API_TOKEN': omni, 'PYTHONPATH': '/untrusted'}):
             result = host.run(req['request_id'])
         self.assertFalse(result['target_write_authority'])
-        self.assertNotIn('DOMO_PRODUCT_TOKEN', calls[0][1]['env'])
-        self.assertEqual(calls[1][1]['env']['DOMO_PRODUCT_TOKEN'], 'synthetic-secret')
-        self.assertNotIn('DOMO_PRODUCT_TOKEN', calls[2][1]['env'])
+        self.assertNotIn(PRODUCT_ENV, calls[0][1]['env'])
+        self.assertEqual(calls[1][1]['env'][PRODUCT_ENV], source)
+        self.assertNotIn(PRODUCT_ENV, calls[2][1]['env'])
         self.assertTrue(all('OMNI_API_TOKEN' not in k['env'] and 'PYTHONPATH' not in k['env'] for _, k in calls))
         self.assertNotIn('synthetic-secret', json.dumps(result))
         self.assertFalse(Path(calls[0][1]['env']['HOME']).exists())
@@ -286,7 +290,7 @@ class ConnectedDomo(unittest.TestCase):
 
     def test_receipt_or_evidence_tamper_rejects_resume(self):
         host, _, req, _ = self.host()
-        with patch.dict(os.environ, {'DOMO_PRODUCT_TOKEN': 'fixture'}):
+        with patch.dict(os.environ, {PRODUCT_ENV: secrets.token_hex(12)}):
             receipt = host.run(req['request_id'])
         self.put('inputs/domo-source/operation-1/operation.json', {**receipt, 'state': 'accepted'})
         with self.assertRaisesRegex(ValueError, 'resume_receipt_changed'):
@@ -297,10 +301,10 @@ class ConnectedDomo(unittest.TestCase):
         def fail(*args, **kwargs):
             raise TimeoutError('fixture')
         host.runner = fail
-        with patch.dict(os.environ, {'DOMO_PRODUCT_TOKEN': ''}), self.assertRaisesRegex(ValueError, 'source_credentials_missing'):
+        with patch.dict(os.environ, {PRODUCT_ENV: ''}), self.assertRaisesRegex(ValueError, 'source_credentials_missing'):
             host.run(req['request_id'])
         self.assertFalse(list((self.root / 'evidence/domo-host').glob('*.json')))
-        with patch.dict(os.environ, {'DOMO_PRODUCT_TOKEN': 'fixture'}), self.assertRaises(TimeoutError):
+        with patch.dict(os.environ, {PRODUCT_ENV: secrets.token_hex(12)}), self.assertRaises(TimeoutError):
             host.run(req['request_id'])
         again = H.DomoOperations(self.root, 'inputs/host.json', allow_read=True, runner=fail)
         with self.assertRaisesRegex(ValueError, 'existing_operation_requires_reconcile'):
@@ -334,7 +338,7 @@ class ConnectedDomo(unittest.TestCase):
             with self.assertRaises(ValueError):
                 H.contract.request(wrong)
         wrong = copy.deepcopy(req)
-        wrong['source']['client_secret'] = 'do-not-retain'
+        wrong['source']['client_secret'] = secrets.token_hex(12)
         with self.assertRaises(ValueError):
             H.contract.request(wrong)
         req['completeness'] = {'expected_counts': {'cards': {'count': 4, 'source_ref': 'own-guess', 'channel': 'api'}}}

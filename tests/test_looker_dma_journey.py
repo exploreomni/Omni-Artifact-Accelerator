@@ -100,7 +100,9 @@ class LookerDmaJourney(e.MigrationJourney):
             if isinstance(value, str):
                 if value == "orders":
                     return "activity"
-                return value.replace("orders.revenue", "events.total").replace("orders.region", "events.tenant_id")
+                return (value.replace("orders.revenue", "events.total")
+                        .replace("orders.region", "events.recorded_at")
+                        .replace("West", "2025-01-01").replace("East", "2025-01-02"))
             if isinstance(value, list):
                 return [remap(x) for x in value]
             if isinstance(value, dict):
@@ -114,9 +116,11 @@ class LookerDmaJourney(e.MigrationJourney):
         if surface == "app":
             fake.app = remap(fake.app)
         fake.topic = {"success": True, "topic": {"name": "activity", "base_view_name": "events",
-            "always_where_filters": {}, "relationships": [], "views": [{"name": "events", "table_name": "EVENTS",
-                "dimensions": [{"field_name": "tenant_id", "view_name": "events", "fully_qualified_name": "events.tenant_id",
-                    "data_type": "STRING", "sql": '"TENANT_ID"'}],
+            "always_where_filters": {}, "relationships": [],
+            "access_filters": [{"field": "events.tenant_id", "user_attribute": "tenant_id"}],
+            "views": [{"name": "events", "table_name": "EVENTS",
+                "dimensions": [{"field_name": "recorded_at", "view_name": "events",
+                    "fully_qualified_name": "events.recorded_at", "data_type": "DATE", "sql": '"RECORDED_AT"'}],
                 "measures": [{"field_name": "total", "view_name": "events", "fully_qualified_name": "events.total",
                     "data_type": "NUMBER", "type": "aggregation", "aggregate_type": "SUM", "sql": '${value}'}]}]}}
         fake.yaml = {"files": {"events.view": 'measures:\n  total:\n    sql: ${value}\n    aggregate_type: sum\n',
@@ -130,7 +134,9 @@ class LookerDmaJourney(e.MigrationJourney):
                 args[4] = "orders"
             return original_runner(args, **options)
         adapter.runner = runner
-        with patch.dict(os.environ, {"OAA_TEST_TOKEN": "test-placeholder-only"}):
+        from dma_surface_release import review_surface
+        review_surface(self, config, apps.app, prefix)
+        with patch.dict(os.environ, {fake.environment_name: fake.credential_marker}):
             adapter.capture_baseline(config["baseline_spec"], config["baseline_path"])
             if surface == "app":
                 candidate = adapter.prepare(config["candidate_spec"])

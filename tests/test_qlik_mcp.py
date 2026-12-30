@@ -2,6 +2,7 @@
 import copy
 import importlib.util
 from pathlib import Path
+import secrets
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -76,8 +77,9 @@ class QlikMcp(unittest.TestCase):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'unsupported_tool'): M.validate_evidence(v)
 
     def test_errors_secrets_duplicates_and_wrong_response_binding_rejected(self):
+        marker = secrets.token_hex(16)
         changes = [lambda v: v['calls'][-1]['response'].update(isError=True),
-                   lambda v: v['calls'][-1]['response'].update(access_token='synthetic-sensitive-value'),
+                   lambda v: v['calls'][-1]['response'].update(access_token=marker),
                    lambda v: v['calls'].append(copy.deepcopy(v['calls'][0])),
                    lambda v: v['calls'][3]['response'].update(state=[])]
         for change in changes:

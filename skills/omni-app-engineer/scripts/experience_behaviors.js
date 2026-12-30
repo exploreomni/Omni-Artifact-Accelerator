@@ -127,10 +127,10 @@
       if(index === recording.length-1) { phase="ended";emit();return false; }
       if(nextSegment() !== null) { phase="gap";emit();return false; }
       const started=clock.now(); need(finite(started),"invalid playback clock");
-      const at=recording[index].atMs, token=generation;
+      const at=recording[index].atMs, playbackGeneration=generation;
       phase="playing";emit();
       function tick() {
-        if(disposed||token!==generation)return;
+        if(disposed||playbackGeneration!==generation)return;
         handle=null;const instant=clock.now();
         if(!finite(instant)||instant<started) { cancel();phase="error";reason="invalid_clock";emit();return; }
         const target=at+(instant-started)*speed;let changed=false;
@@ -138,9 +138,9 @@
         if(index===recording.length-1) { phase="ended";emit();return; }
         if(nextSegment()!==null) { phase="gap";emit();return; }
         if(changed)emit();
-        if(!disposed&&token===generation)handle=clock.request(tick);
+        if(!disposed&&playbackGeneration===generation)handle=clock.request(tick);
       }
-      if(!disposed&&token===generation)handle=clock.request(tick);
+      if(!disposed&&playbackGeneration===generation)handle=clock.request(tick);
       return true;
     }
     function setReducedMotion(value) { live();need(typeof value==="boolean","invalid motion preference");reduced=value;if(value)cancel();if(value&&phase==="playing")phase="paused";return emit(); }

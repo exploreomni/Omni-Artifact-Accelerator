@@ -286,7 +286,7 @@ class VisualTest(unittest.TestCase):
                     q['vis_config']=cfg
                 return q
             with self.subTest(kind=kind), patch.object(f,'dashboard',return_value=dash), patch.object(f,'query',side_effect=query):
-                result=f.C.capture(req,self.root/kind,token=f.TOKEN,transport=f.Transport(),now=f.NOW,allow_source_read=True)
+                result=f.C.capture(req,self.root/kind,token=f.ACCESS,transport=f.Transport(),now=f.NOW,allow_source_read=True)
                 cap=result['capture']
                 self.assertEqual(result['status'],'complete')
                 case=fixture.A.plan(cap,['tile-trend'])['cases'][0]['binding_id']

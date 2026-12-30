@@ -57,7 +57,7 @@ class AppOmni(prior.SemanticOmni):
             return super().http(method, url, token, body, max_bytes)
         self.http_calls.append((method, url, body))
         assert url == "https://tenant.omniapp.co" + self.state["app"]["url"]
-        assert token == "test-placeholder-only"
+        assert token == self.credential_marker
         if method == "GET":
             return 200, {}, json.dumps(self.app).encode()
         assert method == "PATCH"

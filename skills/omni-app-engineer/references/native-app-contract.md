@@ -1,6 +1,6 @@
 # Native App draft contract
 
-On Windows, use the [managed execution integration](../../omni-bi-engineer/references/omni-build-export.md#managed-execution-on-windows) for named-draft App reads, initial construction and bounded edits. Retained App delivery receipts can be checked offline through `validate_delivery` without a live host. Creation and publication require the [separate operator write boundary](authoring-preflight.md#operator-integrated-write-boundary).
+On Windows 11, offer the [local API draft check](../../omni-bi-engineer/references/omni-build-export.md#local-api-drafts-on-windows-11) for an existing document. With an approved private Omni user profile and Windows Hello, this option can open an unchanged draft or apply a separately approved named-draft change without a separate managed service. For the Windows CLI, keep the [managed execution integration](../../omni-bi-engineer/references/omni-build-export.md#managed-execution-on-windows). Honor the selected connection. Check retained App delivery receipts offline through `validate_delivery`. Creating a published document and publishing a draft require the [separate operator write boundary](authoring-preflight.md#operator-integrated-write-boundary).
 
 Use `scripts/omni_app_native.py` for bounded changes to an **existing query-backed native Omni App**, or a separately authorized **first App on an existing workbook-only named development draft**. It does not create a document, convert a dashboard, create workbook queries, publish, or render supplied code. Governed workbook queries are prerequisites for both operations. The App design lane does not require an intermediate dashboard.
 
@@ -8,7 +8,7 @@ Use `scripts/omni_app_native.py` for bounded changes to an **existing query-back
 
 Reviewed 2026-10-22 against [Omni document CLI documentation](https://docs.omni.co/developers/cli/commands/documents), [Omni Apps](https://docs.omni.co/visualize-present/apps), and the [public OpenAPI](https://docs.omni.co/api/openapi.yaml). The downloaded OpenAPI SHA-256 was `c5f4f13c96901e8a749bb5520e229f2583467841c262f9ede4e18bb55115e26f`. The App endpoints carry `x-experimental: true`; the CLI documentation calls App commands **alpha**. These labels apply to the automation contract, not a claim that all Omni Apps have that release status.
 
-The installed CLI inspected during implementation was 1.0.6 and had no App commands. The helper uses fixed, reviewed REST App routes plus the already qualified CLI document/model reads. It never accepts a free-form command or URL from model tool arguments.
+The installed CLI inspected during implementation was 1.0.6 and had no App commands. The CLI path uses fixed, reviewed REST App routes plus the already qualified CLI document/model reads. The Windows local API option has its own bounded reads. Neither accepts a free-form command or URL from model tool arguments.
 
 | Method and fixed route | Supported shape and use |
 | --- | --- |

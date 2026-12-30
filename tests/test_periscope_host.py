@@ -3,6 +3,7 @@ import copy
 import importlib.util
 import json
 import os
+import secrets
 from pathlib import Path
 import subprocess
 import sys
@@ -29,6 +30,11 @@ f = load('periscope_host_source', 'tests/test_periscope_capture.py')
 
 class PeriscopeHost(unittest.TestCase):
     def setUp(self):
+        schema = h.workflow.ap.routing_helper('api_setup').KEYS
+        self.source_key, = schema['periscope']
+        self.omni_key, = schema['omni']
+        self.source_marker = secrets.token_hex(16)
+        self.other_marker = secrets.token_hex(16)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve() / 'project'
@@ -46,7 +52,7 @@ class PeriscopeHost(unittest.TestCase):
         self.assertTrue({'periscope_import_local', 'periscope_import_evidence', 'periscope_translate',
                          'periscope_check_capture', 'periscope_import_capture', 'periscope_normalize_results'} <= names)
         self.assertFalse({'periscope_capture', 'native_execute', 'app_execute'} & names)
-        source = str(Path(result['output']).relative_to(self.root))
+        source = Path(result['output']).relative_to(self.root).as_posix()
         bridge.call('periscope_check_capture', {'source': source})
         bridge.call('periscope_import_capture', {'source': source, 'output': 'inputs/inventory.json'})
         self.assertEqual(v.load(self.root, 'inputs/inventory.json')['source']['platform'], 'periscope')
@@ -66,8 +72,8 @@ class PeriscopeHost(unittest.TestCase):
         command = h.PeriscopeCommand(self.root, 'inputs/request.json', 'inputs/capture', allow_render=True)
         request = {'request_sha256': command.request_hash, 'method': 'GET',
                    'url': 'https://app.periscopedata.com/api/v1/dashboards', 'body_sha256': None}
-        with patch.dict(os.environ, {'PERISCOPE_API_KEY': 'synthetic-source-only'}):
-            self.assertEqual(command.authorize('inventory', request), 'synthetic-source-only')
+        with patch.dict(os.environ, {self.source_key: self.source_marker}):
+            self.assertEqual(command.authorize('inventory', request), self.source_marker)
             for change in ({'url': 'https://app.periscopedata.com.evil.example/api/v1/dashboards'},
                            {'url': 'https://app.periscopedata.com/api/v1/dashboards?other=1'},
                            {'request_sha256': '0' * 64}, {'method': 'POST'}, {'body_sha256': '0' * 64}):
@@ -95,13 +101,13 @@ class PeriscopeHost(unittest.TestCase):
                                         'dashboards': [{'id': 'api-board-uuid', 'name': 'Synthetic'}]})
         command = h.PeriscopeCommand(self.root, 'inputs/request.json', 'inputs/capture', allow_render=True, transport=transport)
         bridge = h.Bridge(self.root, periscope=command)
-        with patch.dict(os.environ, {'PERISCOPE_API_KEY': 'synthetic-source-only', 'OMNI_API_TOKEN': 'synthetic-target-only'}):
+        with patch.dict(os.environ, {self.source_key: self.source_marker, self.omni_key: self.other_marker}):
             result = bridge.call('periscope_capture', {'resume': True})
         self.assertEqual(result['status'], 'acquired_requested_operations')
         self.assertEqual(len(calls), 3)
-        self.assertEqual(calls[0][2]['HTTP-X-PARTNER-AUTH'], 'synthetic-site:synthetic-source-only')
-        self.assertNotIn('synthetic-target-only', repr(calls))
-        self.assertNotIn('synthetic-source-only', json.dumps(result))
+        self.assertEqual(calls[0][2]['HTTP-X-PARTNER-AUTH'], 'synthetic-site:' + self.source_marker)
+        self.assertNotIn(self.other_marker, repr(calls))
+        self.assertNotIn(self.source_marker, json.dumps(result))
         self.assertNotIn('signature=', json.dumps(result))
         envelope = v.load(self.root, result['evidence']['path'])
         self.assertNotIn('signature=', json.dumps(envelope))

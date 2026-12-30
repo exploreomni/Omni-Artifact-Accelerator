@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import os
 from pathlib import Path
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -67,28 +68,30 @@ class SourceBoundaryTests(unittest.TestCase):
 
     def test_looker_preserves_source_query_lineage_and_journal(self):
         fixture = load("test_looker_capture", TESTS)
+        access = fixture.ACCESS
         results = []
         for name in ("direct", "bounded"):
             source = fixture.Transport()
             with self.bounded_reader("looker", source) as send:
-                output = fixture.C.capture(fixture.request(), self.root / name, token=fixture.TOKEN,
+                output = fixture.C.capture(fixture.request(), self.root / name, token=access,
                     allow_source_read=True, allow_source_query=True, now=fixture.NOW,
                     transport=send if name == "bounded" else source)
             self.assertEqual(output["status"], "complete")
             evidence = fixture.C.check_capture(output["output"])
-            self.assertNotIn(fixture.TOKEN.encode(), Path(output["output"]).read_bytes())
+            self.assertNotIn(fixture.ACCESS.encode(), Path(output["output"]).read_bytes())
             results.append((source.calls, evidence["source"], evidence["gaps"], evidence["captures"]))
         self.assertEqual(*results)
 
     def test_looker_interrupted_submission_never_resubmits(self):
         fixture = load("test_looker_capture", TESTS)
+        access = fixture.ACCESS
         source = fixture.Transport()
         def stop(method, *rest):
             if method == "POST":
                 raise SystemExit("interrupt after intent")
             return source(method, *rest)
         def capture(send, resume=False):
-            return fixture.C.capture(fixture.request(), self.root / "evidence", token=fixture.TOKEN,
+            return fixture.C.capture(fixture.request(), self.root / "evidence", token=access,
                      allow_source_read=True, allow_source_query=True, now=fixture.NOW,
                      transport=send, resume=resume)
         with self.bounded_reader("looker", stop) as send, self.assertRaises(SystemExit):
@@ -165,14 +168,17 @@ class SourceBoundaryTests(unittest.TestCase):
                      patch.object(fixture.H, "process", process), \
                      patch.object(process.executor, "run", side_effect=obj.runner) as run:
                     obj.runner = process.runner(config["runtime"])
-                    with patch.dict(os.environ, {"SIGMA_CLIENT_ID": "fixture", "SIGMA_CLIENT_SECRET": "secret",
-                                           "DOMO_PRODUCT_TOKEN": "fixture", "OMNI_API_TOKEN": "never-forward"}):
+                    schema = fixture.H.ap.routing_helper('api_setup').KEYS
+                    fields = (*schema['sigma'], schema['domo'][3], schema['omni'][0])
+                    inputs = {key: secrets.token_hex(16) for key in fields}
+                    with patch.dict(os.environ, inputs):
                         result = obj.run(request["request_id"])
                     self.assertFalse(result["target_write_authority"])
                     self.assertGreaterEqual(run.call_count, 2)
                     for argv, kwargs in calls:
                         self.assertNotIn("OMNI_API_TOKEN", kwargs["env"])
-                        self.assertNotIn("secret", argv)
+                        for value in inputs.values():
+                            self.assertNotIn(value, str(argv))
                         self.assertEqual(kwargs["expected_sha256"], config["runtime"]["executable"]["sha256"])
                     self.assertFalse(any(k.startswith(("DOMO_", "SIGMA_")) for k in calls[0][1]["env"]))
                     Path(config["runtime"]["executable"]["path"]).write_bytes(b"changed")

@@ -1,6 +1,7 @@
 """Tableau host boundaries using a fixed fake source process; never a tenant."""
 import json
 import os
+import secrets
 from pathlib import Path
 import sys
 import tempfile
@@ -15,6 +16,9 @@ import visual_mcp as m  # noqa: E402
 
 class TableauHostTests(unittest.TestCase):
     def setUp(self):
+        self.schema = m.workflow.ap.routing_helper('api_setup').KEYS
+        self.source_marker = secrets.token_hex(16)
+        self.other_marker = secrets.token_hex(16)
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name).resolve() / 'run'
@@ -62,7 +66,7 @@ class TableauHostTests(unittest.TestCase):
     def test_capture_import_verifies_real_attachments_and_reprojects(self):
         import test_tableau_visual_bridge as fixtures
         result = fixtures.capture_fixture(self.root / 'inputs/complete')
-        source = str(Path(result['output']).relative_to(self.root))
+        source = Path(result['output']).relative_to(self.root).as_posix()
         bridge = m.Bridge(self.root)
         self.assertEqual(bridge.call('tableau_check_capture', {'source': source})['status'], 'consistent')
         projected = bridge.call('tableau_import_capture', {'source': source, 'output': 'inputs/real-inventory.json'})
@@ -75,14 +79,14 @@ class TableauHostTests(unittest.TestCase):
 
     def test_source_session_uses_stdin_without_target_environment(self):
         command = self.command()
-        with patch.dict(os.environ, {'TABLEAU_SESSION_TOKEN': 'synthetic-tableau-session', 'OMNI_API_TOKEN': 'synthetic-target-secret'}):
+        with patch.dict(os.environ, {self.schema['tableau'][0]: self.source_marker, self.schema['omni'][0]: self.other_marker}):
             result = command.capture(True)
         argv, options = self.calls[0]
         self.assertEqual(result['status'], 'partial')
-        self.assertNotIn('synthetic-tableau-session', ' '.join(argv))
+        self.assertNotIn(self.source_marker, ' '.join(argv))
         self.assertIn('--session-token-stdin', argv)
         self.assertIn('--resume', argv)
-        self.assertEqual(options['input'], b'synthetic-tableau-session\n')
+        self.assertEqual(options['input'], (self.source_marker + '\n').encode())
         self.assertNotIn('OMNI_API_TOKEN', options['env'])
         self.assertNotIn('TABLEAU_SESSION_TOKEN', options['env'])
         self.assertFalse(options['shell'])
@@ -91,7 +95,7 @@ class TableauHostTests(unittest.TestCase):
     def test_changed_request_rejects_before_source_process(self):
         command = self.command()
         (self.root / 'inputs/request.json').write_text('{}')
-        with patch.dict(os.environ, {'TABLEAU_SESSION_TOKEN': 'synthetic-session'}):
+        with patch.dict(os.environ, {self.schema['tableau'][0]: self.source_marker}):
             with self.assertRaisesRegex(ValueError, 'changed_file'):
                 command.capture(False)
         self.assertFalse(self.calls)
@@ -111,7 +115,7 @@ class TableauHostTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'tableau_token_variable'):
             self.command(token_env='OMNI_API_TOKEN')
         command = self.command()
-        with patch.dict(os.environ, {'TABLEAU_SESSION_TOKEN': 'a\nsecond'}):
+        with patch.dict(os.environ, {self.schema['tableau'][0]: self.source_marker + ' '}):
             with self.assertRaisesRegex(ValueError, 'tableau_session_required'):
                 command.capture(False)
         self.assertFalse(self.calls)
@@ -119,7 +123,7 @@ class TableauHostTests(unittest.TestCase):
     def test_unexpected_capture_output_directory_rejects(self):
         command = self.command()
         self.capture = self.write('evidence/unrelated.json', {'status': 'complete'})
-        with patch.dict(os.environ, {'TABLEAU_SESSION_TOKEN': 'synthetic-session'}):
+        with patch.dict(os.environ, {self.schema['tableau'][0]: self.source_marker}):
             with self.assertRaisesRegex(ValueError, 'capture_output_escaped'):
                 command.capture(False)
 

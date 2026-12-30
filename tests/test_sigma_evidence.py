@@ -3,6 +3,7 @@ import copy
 import importlib.util
 import json
 from pathlib import Path
+import secrets
 import struct
 import tempfile
 import unittest
@@ -360,8 +361,9 @@ class SigmaEvidenceTests(unittest.TestCase):
             S.normalize_results(raw, p, {**S._binding(value, a), 'attachment_sha256': S.sha(raw)})
 
     def test_original_secret_aliases_and_nested_config_rejected(self):
-        for secret in ({'api_token': 'synthetic-sensitive-value'}, {'raw': '{"credentials":"sensitive-value"}'},
-                       {'raw': 'authorization=Bearer synthetic-sensitive-value'}):
+        marker = secrets.token_hex(16)
+        for secret in ({'api_token': marker}, {'raw': json.dumps({'credentials': marker})},
+                       {'raw': 'Authorization=Bearer ' + marker}):
             with self.assertRaisesRegex(ValueError, 'credential'):
                 S._screen(secret)
 

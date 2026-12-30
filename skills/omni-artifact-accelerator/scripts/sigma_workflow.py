@@ -264,7 +264,7 @@ def package_handoff(root, specification, destination, *, review_host=None):
     sha = wf.sigma_module().sha
     ap.need(sha(source_value) == value['source_sha256'] and sha(target_value) == value['target_sha256'],
             'sigma.package_source_target_changed')
-    files = [{**record, 'path': str((package_path.parent / record['path']).relative_to(root))}
+    files = [{**record, 'path': (package_path.parent / record['path']).relative_to(root).as_posix()}
              for record in verification['verified_files']]
     return wf.output(root, destination, {'schema_version': 'oaa-sigma-converter-handoff.v1',
         'manifest': spec['manifest'], 'requirements': wf.pin(root, spec['requirements']),

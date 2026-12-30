@@ -210,7 +210,7 @@ class ExperiencePacketScopeTests(unittest.TestCase):
         expected, observed = {}, set()
         def read_then_change(path):
             value, raw = original_read(path)
-            name = str(Path(path).relative_to(self.root))
+            name = Path(path).relative_to(self.root).as_posix()
             if name == 'contracts/spec.json' and name not in observed:
                 observed.add(name)
                 expected[name] = P.digest(raw)

@@ -2,6 +2,7 @@
 import copy
 import importlib.util
 from pathlib import Path
+import secrets
 import unittest
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -78,7 +79,8 @@ class RdlTests(unittest.TestCase):
             with self.subTest(size=len(raw)),self.assertRaises(ValueError): R.inspect_xml(raw)
 
     def test_credentials_reject_but_code_remains_inert_obligation(self):
-        with self.assertRaises(ValueError): R.inspect_xml(XML.replace('Initial Catalog=Fixture','Password=not-a-real-secret').encode())
+        with self.assertRaises(ValueError):
+            R.inspect_xml(XML.replace('Initial Catalog=Fixture','Password=' + secrets.token_hex(16)).encode())
         s=snapshot_fixture(); set_xml(s,XML.replace('</Report>','<Code>def dangerous(): pass</Code><Subreport Name="Child"><ReportName>/private/child</ReportName></Subreport><Textbox Name="Caption"><Value>=Sum(Fields!Amount.Value)</Value></Textbox></Report>'))
         p=project(s)
         self.assertTrue(any(g['code']=='rdl.code_preserved_not_executed' for g in p['gaps']))

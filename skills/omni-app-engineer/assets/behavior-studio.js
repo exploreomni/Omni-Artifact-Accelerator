@@ -36,9 +36,11 @@
       const detail=$(view+"-detail");detail.replaceChildren();
       $(view+"-detail-title").textContent=state.availability==="available"?record.title:"Record detail";
       if(state.availability!=="available") {
-        detail.append(node("p",state.selectedId===null?"Choose a record. No default selection is imposed.":
+        // Denial clears the selection, so show the access state first.
+        detail.append(node("p",state.availability==="denied"?"Access is denied. Detail is withheld.":
+          state.selectedId===null?"Choose a record. No default selection is imposed.":
           state.availability==="excluded"?"The complete current result excludes the selected identity. Choose another record or change the scope.":
-          state.availability==="denied"?"Access is denied. Detail is withheld.":"Selection is retained, but current availability is unknown. An omitted page row does not prove exclusion."));
+          "Selection is retained, but current availability is unknown. An omitted page row does not prove exclusion."));
         continue;
       }
       const choice=choices.get(record.id),value=choice.present?choice.value:"summary";
@@ -67,8 +69,8 @@
     renderDetails();syncViews();
   }
   function applyScope(kind) {
-    const selected=selection.snapshot().selectedId,token=selection.begin("fixture:"+kind);
-    selection.receive(token,{ids:kind==="denied"?[]:records.filter(r=>kind==="all"||r.id!==selected).map(r=>r.id),
+    const selected=selection.snapshot().selectedId,scopeRequest=selection.begin("fixture:"+kind);
+    selection.receive(scopeRequest,{ids:kind==="denied"?[]:records.filter(r=>kind==="all"||r.id!==selected).map(r=>r.id),
       completeness:kind==="partial"?"partial":kind==="denied"?"unknown":"complete",access:kind==="denied"?"denied":"allowed"});
   }
   for(const view of ["table","reading"]) {listen($("show-"+view),"click",()=>setPresentation(view));listen($(view+"-return"),"click",()=>selection.returnToContext());}

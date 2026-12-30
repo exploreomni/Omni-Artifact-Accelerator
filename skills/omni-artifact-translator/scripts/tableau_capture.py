@@ -755,11 +755,14 @@ def main(argv=None):
         request = F.decode(F.passive_files().read_file(request_path, F.MAX_XML))
         if args.command == "capture":
             need(args.session_token_stdin, "session_token_stdin_required")
-            token = sys.stdin.buffer.readline(8194)
-            need(len(token) <= 8193, "source_token_size_limit")
-            token = token.rstrip(b"\n").decode("ascii")
-            result = capture_rest(request, directory=args.directory, session_token=token, resume=args.resume,
-                                  allow_source_read=args.allow_source_read, allow_source_query=args.allow_source_query)
+            session_line = sys.stdin.buffer.readline(8194)
+            need(len(session_line) <= 8193, "source_token_size_limit")
+            session = session_line.rstrip(b"\n").decode("ascii")
+            result = capture_rest(
+                request, directory=args.directory, session_token=session,
+                resume=args.resume, allow_source_read=args.allow_source_read,
+                allow_source_query=args.allow_source_query,
+            )
         else:
             response_path = F.no_links(args.response)
             need(response_path.stat().st_size <= F.MAX_JSON, "mcp_intake_size")

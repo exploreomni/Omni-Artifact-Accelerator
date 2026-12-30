@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import secrets
 import unittest
 
 
@@ -195,13 +196,14 @@ class LightdashCaptureTests(unittest.TestCase):
         self.assertEqual(capture(dict(snapshot(), spaces=[]))['coverage'], 'partial')
 
     def test_refuse_malformed_or_sensitive_records_with_fixed_errors(self):
-        for edit in (dict(schema='other'), dict(access='publish'), dict(charts=['private-value']),
+        marker = secrets.token_hex(12)
+        for edit in (dict(schema='other'), dict(access='publish'), dict(charts=[marker]),
                      dict(identities={'charts': {'orders': 9}}), dict(revision=None),
-                     dict(clientSecret='private-value'), dict(coverage='unknown'),
-                     dict(metadata={'LIGHTDASH_API_KEY': 'private-value'})):
+                     dict(clientSecret=marker), dict(coverage='unknown'),
+                     dict(metadata={'LIGHTDASH_API_KEY': marker})):
             with self.assertRaises(ValueError) as err:
                 capture(dict(snapshot(), **edit))
-            self.assertNotIn('private-value', str(err.exception))
+            self.assertNotIn(marker, str(err.exception))
 
 
 if __name__ == '__main__':

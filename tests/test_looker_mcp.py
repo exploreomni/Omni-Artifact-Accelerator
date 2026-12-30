@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import secrets
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -11,10 +12,14 @@ from unittest.mock import Mock, patch
 import test_tableau_mcp as prior
 
 m = prior.m
+SOURCE_FIELD = 'LOOKER_ACCESS_TOKEN'
 
 
 class LookerHostTests(unittest.TestCase):
-    setUp = prior.TableauHostTests.setUp
+    def setUp(self):
+        prior.TableauHostTests.setUp(self)
+        self.source_env = {SOURCE_FIELD: secrets.token_hex(12)}
+
     write = prior.TableauHostTests.write
     runner = prior.TableauHostTests.runner
 
@@ -33,18 +38,20 @@ class LookerHostTests(unittest.TestCase):
             m.LookerCommand(self.root, sys.executable, 'inputs/queries.json', 'inputs/capture', self.runner)
         command = m.LookerCommand(self.root, sys.executable, 'inputs/queries.json', 'inputs/capture', self.runner,
                                   allow_query=True)
-        with patch.dict(os.environ, {'LOOKER_ACCESS_TOKEN': 'synthetic-source', 'OMNI_API_TOKEN': 'synthetic-target',
-                                    'FABRIC_ACCESS_TOKEN': 'synthetic-other'}):
+        source_value = self.source_env[SOURCE_FIELD]
+        omni, fabric = secrets.token_hex(12), secrets.token_hex(12)
+        with patch.dict(os.environ, {**self.source_env, 'OMNI_API_TOKEN': omni,
+                                    'FABRIC_ACCESS_TOKEN': fabric}):
             command.capture(True)
         argv, options = self.calls[0]
         self.assertIn('--allow-source-query', argv)
         self.assertIn('--resume', argv)
-        self.assertNotIn('synthetic-source', ' '.join(argv))
-        self.assertEqual(options['input'], b'synthetic-source')
+        self.assertNotIn(source_value, ' '.join(argv))
+        self.assertEqual(options['input'], source_value.encode())
         self.assertFalse({'LOOKER_ACCESS_TOKEN', 'OMNI_API_TOKEN', 'FABRIC_ACCESS_TOKEN'} & set(options['env']))
         self.assertFalse(options['shell'])
         self.calls.clear()
-        with patch.dict(os.environ, {'LOOKER_ACCESS_TOKEN': 'synthetic-source'}):
+        with patch.dict(os.environ, self.source_env):
             self.command().capture(False)
         self.assertNotIn('--allow-source-query', self.calls[0][0])
 
@@ -62,7 +69,7 @@ class LookerHostTests(unittest.TestCase):
         args = (self.root, sys.executable, 'inputs/compile.json', 'inputs/capture', self.runner)
         with self.assertRaisesRegex(ValueError, 'compile_not_authorized'):
             m.LookerCommand(*args, allow_query=True)
-        with patch.dict(os.environ, {'LOOKER_ACCESS_TOKEN': 'synthetic-source'}):
+        with patch.dict(os.environ, self.source_env):
             m.LookerCommand(*args, allow_query=True, allow_compile=True).capture(False)
         flags = self.calls[0][0]
         self.assertIn('--allow-source-compile', flags)
@@ -84,19 +91,25 @@ class LookerHostTests(unittest.TestCase):
     def test_actual_source_cli_consumes_exact_stdin_token_and_writes_verified_capture(self):
         import test_looker_visual_bridge as source
         self.write('inputs/actual-request.json', source.request())
-        code = '''import functools,socket,sys
+        code = '''import functools,io,socket,sys
 sys.path.insert(0,sys.argv[1])
 import test_looker_capture as p
 def denied(*a,**k): raise AssertionError('network forbidden')
 socket.socket.connect=denied
+# The parent verifies the exact bytes. Bind the fresh process's mock to the same input.
+sent = sys.stdin.buffer.read()
+p.ACCESS = sent.decode()
+sys.stdin = io.TextIOWrapper(io.BytesIO(sent))
 p.C.capture=functools.partial(p.C.capture,transport=p.Transport(),now=p.NOW)
 raise SystemExit(p.C.main(sys.argv[2:]))
 '''
         def runner(args, **options):
+            self.assertEqual(options['input'], source.p.ACCESS.encode())
+            self.assertNotIn(source.p.ACCESS, repr((args, options['env'])))
             return subprocess.run([args[0], '-I', '-S', '-B', '-c', code, str(Path(__file__).resolve().parent), *args[2:]], **options)
         command = m.LookerCommand(self.root, sys.executable, 'inputs/actual-request.json',
                                   'inputs/actual-capture', runner, allow_query=True)
-        with patch.dict(os.environ, {'LOOKER_ACCESS_TOKEN': source.p.TOKEN}):
+        with patch.dict(os.environ, {SOURCE_FIELD: source.p.ACCESS}):
             result = command.capture(False)
         self.assertEqual(result['status'], 'complete')
         checked = m.Bridge(self.root).call('looker_check_capture', {'source': result['evidence']['path']})
@@ -135,7 +148,8 @@ raise SystemExit(p.C.main(sys.argv[2:]))
             with patch.object(helper, '_local'):
                 helper.prepare('looker', 'retail', origin)
             path = helper._directory() / 'looker-retail.env'
-            saved = path.read_bytes().replace(b'TOKEN=', b'TOKEN=private-fixture')
+            marker = secrets.token_hex(12)
+            saved = path.read_bytes().replace(b'TOKEN=', b'TOKEN=' + marker.encode())
             path.write_bytes(saved.replace(b'retail.', b'wrong.'))
             with self.assertRaisesRegex(ValueError, 'origin_mismatch'):
                 batch.capture(False, 'one')
@@ -143,8 +157,8 @@ raise SystemExit(p.C.main(sys.argv[2:]))
             self.assertFalse(list((self.root / 'evidence').glob('looker-batch-*.json')))
             path.write_bytes(saved)
             batch.capture(False, 'one')
-            self.assertEqual(self.calls[0][1]['input'], b'private-fixture')
-            self.assertNotIn('private-fixture', repr(self.calls[0][1]['env']))
+            self.assertEqual(self.calls[0][1]['input'], marker.encode())
+            self.assertNotIn(marker, repr(self.calls[0][1]['env']))
             self.assertEqual(os.environ['LOOKER_RETAIL'], 'ambient')
             self.assertFalse(hasattr(self.command(), 'api_profile'))
 
@@ -178,7 +192,7 @@ raise SystemExit(p.C.main(sys.argv[2:]))
     def test_unknown_process_outcome_has_no_automatic_retry(self):
         command = self.command()
         with patch.object(command, 'runner', side_effect=subprocess.TimeoutExpired('source', 60)) as runner:
-            with patch.dict(os.environ, {'LOOKER_ACCESS_TOKEN': 'synthetic-source'}):
+            with patch.dict(os.environ, self.source_env):
                 with self.assertRaisesRegex(ValueError, 'timeout_resume'):
                     command.capture(False)
         self.assertEqual(runner.call_count, 1)
@@ -186,7 +200,7 @@ raise SystemExit(p.C.main(sys.argv[2:]))
     def test_process_cannot_redirect_capture_output(self):
         command = self.command()
         self.capture = self.write('evidence/unrelated.json', {'status': 'partial'})
-        with patch.dict(os.environ, {'LOOKER_ACCESS_TOKEN': 'synthetic-source'}):
+        with patch.dict(os.environ, self.source_env):
             with self.assertRaisesRegex(ValueError, 'output_escaped'):
                 command.capture(False)
 
