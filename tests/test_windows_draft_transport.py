@@ -1,4 +1,4 @@
-"""Exercise the private Windows draft transport with isolated synthetic doubles only."""
+"""Exercise the private Windows draft and publish transports with synthetic doubles only."""
 from contextlib import ExitStack, nullcontext
 import hashlib
 import importlib.util
@@ -258,6 +258,161 @@ class DraftTransportTest(unittest.TestCase):
         self.run.return_value.stderr = value.encode()
         result = self.host.dispatch(*request(["documents", "list-drafts", "sample", *FLAGS]))
         self.assertTrue(value not in str(result))
+
+
+class PublishTransportTest(unittest.TestCase):
+    def setUp(self):
+        directory = transport.win.files.pinned_directory
+        self.wire = DraftTransportTest()
+        self.addCleanup(self.wire.doCleanups)
+        self.wire.setUp()
+        # Package pins still use the real source reader on native Windows.
+        self.enterContext(patch.object(transport.win.files, "pinned_directory", directory))
+        self.options = dict(private_parent=HERE, origin=ORIGIN, credential=self.wire.getter)
+        self.check = dict(base_url=ORIGIN, document_id="sample", model_id="model", membership_id="member")
+        self.full = dict(self.check, key_scope="user", user_id="person", draft_id="copy",
+                         workbook_model_id="workbook")
+        self.publish = DOC + "/draft/publish"
+        self.early = (DOC, "/api/v1/whoami?modelId=model", "/api/v1/documents/sample/drafts",
+                      "/api/v1/documents/sample/permissions?userId=member")
+        self.later = (DOC + "/app", DRAFT, DRAFT + "/app", "/api/v1/models?modelId=model&pageSize=2",
+                      "/api/v1/models/workbook/topic/Weekly%20orders")
+        self.source_pin = transport.publish_pin
+        self.pin = self.enterContext(patch.object(transport, "publish_pin", return_value=PIN))
+
+    def binding(self, route, *, check=False, write=False):
+        req, _ = request(route, "POST" if write else "GET")
+        req["scope"] = dict(operation="app_publish_check" if check else "app_publish_read",
+                            target=dict(self.check if check else self.full))
+        if write:
+            req["scope"].update(operation="native_app_publish_request", prepared_sha256=PIN)
+            req["approval"] = dict(reference=PIN, binding_sha256=PIN, method="POST", path=req["url"],
+                                   input_sha256=None, executable_sha256=PIN)
+        return req
+
+    def no_dispatch(self):
+        self.wire.getter.assert_not_called()
+        self.wire.connection.assert_not_called()
+        self.wire.run.assert_not_called()
+
+    def test_publish_target_and_source_rechecked_before_sign_in(self):
+        pin = self.source_pin()
+        self.assertRegex(pin, r"^[0-9a-f]{64}$")
+        self.assertNotEqual(pin, transport.api_pin())
+        with patch.object(transport, "api_pin", return_value=PIN):
+            self.assertNotEqual(self.source_pin(), pin)
+        for target in (dict(self.check, draft_id="copy"), dict(self.full, key_scope="organization"),
+                       dict(self.full, document_id="copy"), dict(self.full, workbook_model_id="model"),
+                       dict(self.full, branch_id=None), dict(self.full, base_url="https://other.omniapp.co"),
+                       dict(self.check, membership_id=""), dict(self.full, user_id="../person")):
+            with self.assertRaises(ValueError):
+                transport.WindowsPublishTransport(target=target, **self.options)
+        selected = dict(self.full)
+        host = transport.WindowsPublishTransport(target=selected, **self.options)
+        selected["draft_id"] = "other"
+        req = self.binding(self.publish, write=True)
+        req["scope"]["target"] = selected
+        with self.assertRaises(ValueError):
+            host.dispatch(req, None)
+        self.pin.return_value = "0" * 64
+        with self.assertRaises(ValueError):
+            host.dispatch(self.binding(DOC), None)
+        self.pin.return_value = PIN
+        self.wire.private.side_effect = ValueError()
+        with self.assertRaises(ValueError):
+            host.dispatch(self.binding(DOC), None)
+        self.no_dispatch()
+
+    def test_preflight_reads_only_four_metadata_routes(self):
+        host = transport.WindowsPublishTransport(target=self.check, **self.options)
+        for route in (*self.later, self.publish, "/api/v1/documents/sample/permissions?userId=person"):
+            with self.assertRaises(ValueError):
+                host.dispatch(self.binding(route, check=True), None)
+        for req in (self.binding(DOC), self.binding(self.publish, check=True, write=True)):
+            with self.assertRaises(ValueError):
+                host.dispatch(req, None)
+        self.no_dispatch()
+        for route in self.early:
+            host.dispatch(self.binding(route, check=True), None)
+            self.assertEqual(self.wire.conn.request.call_args.args, ("GET", route))
+
+    def test_publication_reads_stay_on_the_named_target(self):
+        host = transport.WindowsPublishTransport(target=self.full, **self.options)
+        for route in (self.publish, DRAFT + "?extra=1", DOC + "/draft/other/app", DOC + "/app/settings",
+                      "/api/v1/models", "/api/v1/models/other/topic/orders", "/api/v1/whoami?modelId=other"):
+            with self.assertRaises(ValueError):
+                host.dispatch(self.binding(route), None)
+        with self.assertRaises(ValueError):
+            host.dispatch(self.binding(DOC, check=True), None)
+        self.no_dispatch()
+        for route in (*self.early, *self.later):
+            req = self.binding(route)
+            receipt = host.dispatch(req, None)
+            self.assertEqual(receipt["binding_sha256"], transport._digest(req))
+            self.assertEqual(self.wire.conn.request.call_args.args, ("GET", route))
+        self.wire.run.assert_not_called()
+
+    def test_only_a_matching_bodyless_publish_can_run_once(self):
+        host = transport.WindowsPublishTransport(target=self.full, **self.options)
+        req = self.binding(self.publish, write=True)
+        for key, value in (("reference", ""), ("binding_sha256", ""), ("method", "GET"), ("path", DOC),
+                           ("input_sha256", PIN), ("executable_sha256", ""), ("additional", True)):
+            with self.assertRaises(ValueError):
+                host.dispatch(dict(req, approval=dict(req["approval"], **{key: value})), None)
+        for key, value in (("operation", "app_publish_read"), ("prepared_sha256", ""), ("extra", True)):
+            with self.assertRaises(ValueError):
+                host.dispatch(dict(req, scope=dict(req["scope"], **{key: value})), None)
+        for changes in (dict(approval=None), dict(credential=False), dict(transport="cli"),
+                        dict(argv=COMMAND), dict(url="https://other.omniapp.co" + self.publish),
+                        dict(method="PUT"), dict(input_sha256=PIN), dict(timeout=301),
+                        dict(max_stdout=2 ** 30), dict(executable_sha256="0" * 64)):
+            with self.assertRaises(ValueError):
+                host.dispatch(dict(req, **changes), None)
+        for body in (b"", b"{}"):
+            with self.assertRaises(ValueError):
+                host.dispatch(req, body)
+        for route in (DOC, DRAFT, self.publish + "?force=true", "/api/v2/documents/other/draft/publish"):
+            with self.assertRaises(ValueError):
+                host.dispatch(self.binding(route, write=True), None)
+        self.no_dispatch()
+        spec = importlib.util.spec_from_file_location("publish_process", SCRIPT.with_name("cli_process.py"))
+        process = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(process)
+        session = SimpleNamespace(
+            qualify_execution=lambda policy: dict(qualified=True, binding_sha256=process.digest(policy),
+                                                  executable_sha256=host.qualify()),
+            authorize=lambda bound: dict(authorized=True, reference=PIN, binding_sha256=process.digest(bound)),
+            execute_bounded=host.dispatch)
+        executor = process.ManagedExecutor(session, "omni", req["scope"])
+        grant = executor.authorize(dict(method="POST", path=req["url"], input_sha256=None))
+        result = executor.request("POST", self.publish, None, max_bytes=512, approval=grant)
+        self.assertEqual(result, (200, {}, b"{}"))
+        self.assertEqual(self.wire.conn.request.call_args.args, ("POST", self.publish))
+        self.assertIsNone(self.wire.conn.request.call_args.kwargs["body"])
+        with self.assertRaises(ValueError):
+            host.dispatch(req, None)
+        self.wire.conn.request.assert_called_once()
+        host.dispatch(self.binding(DOC), None)
+
+    def test_publication_interruption_never_retries_or_redirects(self):
+        host = transport.WindowsPublishTransport(target=self.full, **self.options)
+        self.wire.conn.getresponse.side_effect = [self.wire.response(307)]
+        for _ in range(2):
+            with self.assertRaisesRegex(ValueError, "^publish_transport.interrupted$"):
+                host.dispatch(self.binding(self.publish, write=True), None)
+        self.wire.conn.request.assert_called_once()
+        self.wire.conn.close.assert_called_once()
+        self.wire.run.assert_not_called()
+
+    def test_draft_transports_cannot_publish(self):
+        with patch.object(transport, "api_pin", return_value=PIN):
+            for host in (self.wire.host, transport.WindowsApiTransport(**self.options)):
+                with self.assertRaises(ValueError):
+                    host.dispatch(self.binding(self.publish, write=True), None)
+                for opening in (True, False):
+                    with self.assertRaises(ValueError):
+                        host.dispatch(*request(self.publish, "POST", OPEN, app=True, opening=opening))
+        self.no_dispatch()
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 S = ROOT / 'skills/omni-artifact-accelerator/scripts'
@@ -106,6 +107,10 @@ class DeliveryTests(unittest.TestCase):
         plan = N.plan(self.root, P, draft, {'action': 'publish', 'surface': 'app'})
         self.assertEqual(plan['operation'], 'app-publish')
         self.assertFalse(plan['publication_authorized'])
+        with patch.object(N.os, 'name', 'nt'):
+            windows = N.plan(self.root, P, draft, {'action': 'publish', 'surface': 'app'})
+        self.assertIn('Windows Hello', windows['message'])
+        self.assertFalse(windows['publication_authorized'])
         self.assertFalse(N.plan(self.root, P, dict(base, surfaces=['report']), {'action': 'publish'})['supported_native_write'])
 
     def test_attempt_survives_interruption_and_blocks_second_submission(self):

@@ -44,7 +44,7 @@ class RunnerTests(unittest.TestCase):
         for repo in ('dma', 'oaa'):
             for native in (False, True):
                 suites = runner.cases(native)
-                self.assertEqual(suites.count((repo, 'test_accelerator_start', 33)), 1)
+                self.assertEqual(suites.count((repo, 'test_accelerator_start', 39)), 1)
                 self.assertEqual(suites.count((repo, 'test_accelerator_setup', 16)), 1)
                 self.assertEqual(suites.count((repo, 'test_dependency_review', 12)), 1)
                 self.assertEqual(suites.count((repo, 'test_accelerator_workspace', 6)), 1)
@@ -177,7 +177,7 @@ class RunnerTests(unittest.TestCase):
                       'test_windows_release', 'test_windows_files', 'test_omni_draft_open',
                       'test_windows_draft_transport', 'test_windows_draft_host', 'test_windows_draft_updates',
                       'test_windows_draft_consent', 'test_windows_draft_api', 'test_windows_draft_local',
-                      'test_windows_local_update')
+                      'test_windows_local_update', 'test_windows_app_publish')
         for name in ('test_accelerator_start', 'test_accelerator_setup', 'test_accelerator_interview', 'test_windows_paths',
                      'test_chat_setup', 'test_api_setup', 'test_windows_private_credentials', 'test_dependency_review',
                      *local_only):

@@ -124,13 +124,72 @@ fields remain mismatches. Reconcile unknown responses before another action.
 An optional `semantic_snapshot` capture supports the existing DMA Topic policy.
 This operation never changes source Topics or falls back to new query views.
 
+### Local App publishing on Windows 11
+
+Before building, show **Save draft** and **Publish App** separately. If the
+user chose API, Start Omni can publish an existing App's exact reviewed main
+draft with a private Omni user profile and a fresh Windows Hello confirmation
+for that publication. The built-in integration enforces the write gate locally.
+No separate managed service is needed. Draft approval never authorizes publish.
+
+Recheck the current draft against the frozen candidate before submission.
+If the draft changed or the outcome is uncertain, keep the project and
+reconcile before continuing. If publishing is unavailable, offer the
+[draft route](../../omni-bi-engineer/references/omni-build-export.md#local-api-drafts-on-windows-11)
+when available or let an authorized editor publish the reviewed draft in Omni.
+Keep other write routes and new document creation under their existing controls.
+
+#### Assistant integration
+
+Run the [Start Omni publication check](../../omni-artifact-accelerator/references/start-omni.md)
+from the verified Artifact Accelerator. With `check_app_publish_access`, use
+`--publish-request-stdin` for a single private JSON object. Keep every request
+and response out of shared transcripts. Show the destination, account, change
+and next decision in chat. Never take a credential, approval or URL path as
+part of the request.
+
+Every request includes `operation` and a `target` with the selected `base_url`
+(Omni HTTPS origin), `profile` (alias), `document_id`, `model_id`,
+`principal_id` (membership ID) and `branch_id` set to null. For a named draft also
+include `draft_id`. Use the following steps.
+
+1. **Check.** Send `check` before building. This metadata check can precede the
+   draft and project. A verified editor still needs a reviewed version and a
+   separate publish decision. A branch draft follows the model workflow.
+2. **Capture.** After saving a draft, use `capture` with the confirmed draft ID,
+   `project` (one private folder name under the checked work parent) and
+   `snapshot` (a fresh project-relative `contracts/draft-snapshot-<version>.json`).
+   Freeze and review the complete snapshot with the exact selected App HTML.
+   Existing snapshots stay unchanged. Repeat for any new version.
+3. **Prepare.** Use `prepare` with the same fields and the project-relative
+   `html` path. Compare the returned candidate and draft digests with the
+   version reviewed. Explain that publication includes all queries and settings.
+4. **Publish.** Only when requested, use `publish` with the same fields and
+   the returned `prepared_sha256`. It identifies the proposal and conveys no
+   permission. Confirm the exact destination and version in Windows Hello.
+   A draft save or previous approval cannot authorize this operation.
+5. **Reconcile.** For uncertain results, use `reconcile` with the same fields as
+   publish. This operation only checks existing evidence and reads Omni.
+   Report success only on `exact_publication_readback`. If a response is
+   missing, a draft remains or the live content differs, keep the attempt
+   on hold and check with the owner. Never resubmit automatically. Keep visual,
+   audience and interaction checks separate.
+
+For one interactive task with a reviewed draft, `--publish-session-stdin` can
+carry `check`, `prepare` and `publish` as separate UTF-8 JSON lines. Include the
+same project and named target from the first turn. Wait for each response and
+echo its `next_step_sha256` only on the next turn. End the session if the user
+stops. Only the read check can be reused within the task for up to ten minutes.
+The final Windows confirmation is always required.
+
 ### Operator-integrated write boundary
 
 `scripts/native_write_gate.py` exposes `execute(project, prepared, host=driver)`
 only as a programmatic API. There is no default network transport or CLI mutation
-command. The operator supplies trusted code with `authorize(binding)` and
+command in this module. For external integrations the operator supplies trusted code with `authorize(binding)` and
 either the [managed execution contract](../../omni-bi-engineer/references/omni-build-export.md#managed-execution-on-windows)
-or the existing POSIX `send(request)` method. Windows requires the managed contract.
+or the existing POSIX `send(request)` method. Windows requires the managed contract,
+which the built-in API integration provides locally for supported operations.
 On POSIX, defining `qualify_execution` on the host class selects the same managed route.
 Authorization must return exactly
 `{authorized: true, binding_sha256: <canonical binding hash>, reference: <host reference>}`

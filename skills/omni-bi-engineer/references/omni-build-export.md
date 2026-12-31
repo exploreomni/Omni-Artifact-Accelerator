@@ -60,6 +60,8 @@ For an existing project, keep one foreground task open with `--draft-session-std
 
 Windows Hello verifies the local user for the access check and separately for the exact change. Verify the Omni identity, edit permission, document, draft and current workbook. Keep all project, candidate and review checks. Opening a main draft leaves the parent unchanged. A named update, including first App content on a workbook draft, needs its own approval and readback. If verification fails, keep the project and pending work intact. Never silently switch methods, retry a write, discard a draft or publish.
 
+For an existing App, check [local API publication](../../omni-app-engineer/references/authoring-preflight.md#local-app-publishing-on-windows-11) separately. Draft authorization does not carry over.
+
 ### Managed execution on Windows
 
 For an explicitly selected managed CLI connection, use the independently verified desktop process and call `windows_draft_host.begin(entry, authority=..., executable=..., executable_sha256=..., private_parent=..., target=..., project=..., resume_sha256=...)` after consent. The entry is from the current Start Omni check. Use a reviewed Windows executable, private NTFS directory and selected account on the exact approved HTTPS Omni origin. The CLI integration also uses fixed Omni API requests. Disclose both components before the user chooses it.
