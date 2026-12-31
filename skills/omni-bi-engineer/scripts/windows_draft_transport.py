@@ -1,8 +1,8 @@
-"""Private CLI and HTTPS transports for the built-in Windows draft session.
+"""Private transports for the built-in Windows draft and App publish sessions.
 
 Use only inside that trusted boundary, after the session independently verifies
 the tenant, principal, effective access, single-use decision and request.
-There is no public runner, secret discovery, installation or publication path.
+Draft transports cannot publish. Publication has its own HTTPS-only scope and pin.
 """
 from copy import deepcopy
 import hashlib
@@ -285,16 +285,28 @@ class WindowsDraftTransport:
         finally:
             conn.close()
 
+    def _bounded(self, binding):
+        req = deepcopy(binding)
+        _require(req["protocol"] == "oaa-managed-v1" and req["tool"] == "omni"
+                 and req["executable_sha256"] == self._pin
+                 and type(req["timeout"]) is int and 1 <= req["timeout"] <= 300
+                 and type(req["max_stdout"]) is int and 0 < req["max_stdout"] <= 32 * 1024**2
+                 and type(req["max_stderr"]) is int and 0 <= req["max_stderr"] <= 65536)
+        return req, time.monotonic() + req["timeout"]
+
+    def _send(self, req, path, payload, deadline):
+        binding_sha256 = _digest(req)
+        self.qualify()
+        result = (self._execute(req, payload, deadline) if req["transport"] == "cli" else
+                  self._request(req, path, payload, deadline))
+        _remaining(deadline)
+        _require(len(result["stdout"]) <= req["max_stdout"] and result["stderr_bytes"] <= req["max_stderr"])
+        return dict(result, executable_sha256=self._pin, cleanup_verified=True, binding_sha256=binding_sha256)
+
     def dispatch(self, binding, payload):
         """Send once after the exact grant. Keep errors, headers and stderr private."""
         try:
-            req = deepcopy(binding)
-            _require(req["protocol"] == "oaa-managed-v1" and req["tool"] == "omni"
-                     and req["executable_sha256"] == self._pin
-                     and type(req["timeout"]) is int and 1 <= req["timeout"] <= 300
-                     and type(req["max_stdout"]) is int and 0 < req["max_stdout"] <= 32 * 1024**2
-                     and type(req["max_stderr"]) is int and 0 <= req["max_stderr"] <= 65536)
-            deadline = time.monotonic() + req["timeout"]
+            req, deadline = self._bounded(binding)
             scope = req["scope"]
             target = scope["target"]
             _require(scope["operation"] in ("named_draft", "open_draft") and scope["surface"] in ("dashboard", "app")
@@ -318,16 +330,11 @@ class WindowsDraftTransport:
             if req["transport"] == "cli":
                 _require(not self.api_only and scope["operation"] == "named_draft")
                 _cli(req, target, payload, self._workbook)
+                path = None
             else:
                 _require(req["transport"] == "http")
                 path = _route(req, target, payload, api=self.api_only, workbook=self._workbook)
-            binding_sha256 = _digest(req)
-            self.qualify()
-            result = (self._execute(req, payload, deadline) if req["transport"] == "cli" else
-                      self._request(req, path, payload, deadline))
-            _remaining(deadline)
-            _require(len(result["stdout"]) <= req["max_stdout"] and result["stderr_bytes"] <= req["max_stderr"])
-            return dict(result, executable_sha256=self._pin, cleanup_verified=True, binding_sha256=binding_sha256)
+            return self._send(req, path, payload, deadline)
         except Exception:
             raise ValueError("draft_transport.interrupted") from None
 
@@ -340,6 +347,17 @@ def api_pin():
     paths.extend(here.parents[1] / "omni-artifact-accelerator/scripts" / name for name in
                  ("windows_draft_local.py", "accelerator_start.py", "api_setup.py"))
     paths.append(here.parents[1] / "omni-app-engineer/scripts/omni_app_native.py")
+    return _source_pin(paths)
+
+
+def publish_pin():
+    """Keep publication approval distinct from any approval to edit a draft."""
+    app = Path(__file__).resolve().parents[2] / "omni-app-engineer" / "scripts"
+    paths = [app / name for name in ("windows_app_publish.py", "native_authoring.py", "native_write_gate.py")]
+    return _digest({"draft": api_pin(), "publish": _source_pin(paths)})
+
+
+def _source_pin(paths):
     pins = {}
     for source in paths:
         if os.name == "nt":
@@ -357,22 +375,101 @@ class WindowsApiTransport(WindowsDraftTransport):
 
     api_only = True
 
+    @staticmethod
+    def _current_pin():
+        return api_pin()
+
     def __init__(self, *, private_parent, origin, credential):
         _require(type(origin) is str and _ORIGIN.fullmatch(origin) and callable(credential))
         self._parent, self._origin, self._credential = Path(private_parent), origin, credential
         _require(self._parent.is_absolute() and ".." not in self._parent.parts)
         self._workbook = None
-        self._pin = api_pin()
+        self._pin = self._current_pin()
 
     def qualify(self):
         try:
             _require(_ORIGIN.fullmatch(self._origin))
             win.files.check_workspace(self._parent)
             win.files.check_private_project(self._parent)
-            _require(self._pin == api_pin())
+            _require(self._pin == self._current_pin())
             return self._pin
         except Exception:
             raise ValueError("draft_transport.qualification_required") from None
 
     def _execute(self, req, payload, deadline):
         raise ValueError("draft_transport.api_only")
+
+
+class WindowsPublishTransport(WindowsApiTransport):
+    """Bind one user, document and draft, or only the four preflight metadata reads."""
+
+    @staticmethod
+    def _current_pin():
+        return publish_pin()
+
+    def __init__(self, *, private_parent, origin, credential, target):
+        initial = {"base_url", "document_id", "model_id", "membership_id"}
+        complete = initial | {"draft_id", "workbook_model_id", "user_id", "key_scope"}
+        _require(type(target) is dict)
+        target = dict(target)
+        _require(set(target) in (initial, complete) and type(target["base_url"]) is str
+                 and target["base_url"] == origin)
+        for key in set(target) - {"base_url", "key_scope"}:
+            _identifier(target[key])
+        self._checking = set(target) == initial
+        if not self._checking:
+            _require(target["key_scope"] == "user" and target["draft_id"] != target["document_id"]
+                     and target["workbook_model_id"] != target["model_id"])
+        self._target = target
+        self._attempted = threading.Lock()
+        super().__init__(private_parent=private_parent, origin=origin, credential=credential)
+
+    def _read_path(self, path, document):
+        target = self._target
+        v1 = "/api/v1/documents/" + target["document_id"]
+        if path in {document, v1 + "/drafts", "/api/v1/whoami?modelId=" + target["model_id"],
+                    v1 + "/permissions?userId=" + target["membership_id"]}:
+            return
+        _require(not self._checking)
+        if path.startswith("/api/v1/models"):
+            _model_read(path, dict(target, branch_id=None), target["workbook_model_id"])
+            return
+        draft = document + "/draft/" + target["draft_id"]
+        _require(path in {document + "/app", draft, draft + "/app"})
+
+    def dispatch(self, binding, payload):
+        """The session consumes consent. Recheck the exact bodyless request before sign-in."""
+        try:
+            req, deadline = self._bounded(binding)
+            _require(set(req) <= {"protocol", "tool", "scope", "require", "transport", "method", "url",
+                                  "credential", "approval", "executable_sha256", "timeout",
+                                  "max_stdout", "max_stderr", "input_sha256"}
+                     and req["transport"] == "http" and req["credential"] is True
+                     and payload is None and req["input_sha256"] is None
+                     and type(req["url"]) is str and req["url"].startswith(self._origin + "/api/"))
+            path = req["url"][len(self._origin):]
+            document = "/api/v2/documents/" + self._target["document_id"]
+            scope = req["scope"]
+            _require(type(scope) is dict and scope["target"] == self._target)
+            if req["method"] == "GET":
+                _read_only(req, payload)
+                expected = "app_publish_check" if self._checking else "app_publish_read"
+                _require(set(scope) == {"operation", "target"} and scope["operation"] == expected)
+                self._read_path(path, document)
+            else:
+                _require(not self._checking and req["method"] == "POST"
+                         and path == document + "/draft/publish"
+                         and set(scope) == {"operation", "target", "prepared_sha256"}
+                         and scope["operation"] == "native_app_publish_request"
+                         and _PIN.fullmatch(scope["prepared_sha256"]))
+                grant = req["approval"]
+                _require(type(grant) is dict and set(grant) == {"reference", "binding_sha256",
+                         "executable_sha256", "method", "path", "input_sha256"}
+                         and _PIN.fullmatch(grant["reference"]) and _PIN.fullmatch(grant["binding_sha256"])
+                         and grant["method"] == "POST" and grant["path"] == req["url"]
+                         and grant["executable_sha256"] == self._pin and grant["input_sha256"] is None)
+                # Consume even if the response is interrupted. Only readback can reconcile it.
+                _require(self._attempted.acquire(blocking=False))
+            return self._send(req, path, None, deadline)
+        except Exception:
+            raise ValueError("publish_transport.interrupted") from None

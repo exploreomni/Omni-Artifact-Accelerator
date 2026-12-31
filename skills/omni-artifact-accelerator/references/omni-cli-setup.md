@@ -44,7 +44,7 @@ The preview reads the file, checks the pin and x64 PE header, and returns `execu
 
 The packaged POSIX CLI runner remains disabled on Windows. For CLI delivery use the qualified operator host and its operation-specific permission checks. For an existing approved binary, the host can call `check_windows_version(setup, private_parent, host)` after reviewing the preview. Its `authorize_version_check` callback must approve the exact invocation. The local executor checks the image again, uses a bounded job and empty private profile, and returns only the parsed version and digest.
 
-For an App or dashboard draft on an existing document, the user can instead choose [local API draft verification](start-omni.md#check-a-windows-draft-before-building). This Windows 11 option uses an approved private Omni user profile and Windows Hello without a CLI or separate service. Ask before changing the selected connection. It cannot authorize other operations.
+On Windows 11, the user can choose [local API draft verification](start-omni.md#check-a-windows-draft-before-building) for an existing document or [separate publication](start-omni.md#check-windows-app-publication) for an existing App's reviewed main draft. Each requires an approved private Omni user profile and its own Windows Hello confirmation without a CLI or separate service. Ask before changing the selected connection.
 
 When installation is separately approved, provide the original plan digest, verified x64 ZIP and private NTFS directory to `stage_archive`. This only stages `omni.payload` and verifies its bytes. The host handles activation and any subsequent check separately. Inspect unexpected files left in the private directory before retrying.
 

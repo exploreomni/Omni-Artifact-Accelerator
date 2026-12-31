@@ -58,7 +58,36 @@ def _selection(gate):
     return digest([binding, gate['candidate_sha256'], gate['tail_sha256']])
 
 
-class Authority:
+class DesktopConfirmation:
+    """Current-user, profile and design checks shared by two independent write scopes."""
+
+    def _confirm(self, text):
+        self.reason = 'verification'
+        require(_subject() == self.user and desktop.confirm(text) is True and _subject() == self.user)
+        self.reason = None
+
+    def verify_choice(self, binding, receipt_ref):
+        # A previously verified choice remains tied to its original subject.
+        require(self.root is not None and binding['engagement'] == str(self.root))
+        pin = digest([binding, receipt_ref])
+        if self.proof != pin:
+            require(re.fullmatch(r'[a-zA-Z0-9_.-]{1,80}', binding['option_id']))
+            self._confirm('Verify design ' + binding['option_id'] + ' for ' + self.destination +
+                          '\nSelection ' + pin + '\nThis does not save a draft.')
+            self.proof = pin
+        return self.user
+
+    def _check_profile(self):
+        self.reason = 'verification'
+        require(time.monotonic() < self._deadline and time.time() < self._expires and _subject() == self.user)
+        self.reason = 'profile'
+        profile = api.credentials(*self.connection)
+        require(digest(profile) == self.profile_pin)
+        self.reason = None
+        return profile['OMNI_API_TOKEN']
+
+
+class Authority(DesktopConfirmation):
     """Created by the built-in entry only. No saved or caller-provided approval."""
 
     def __init__(self, entry, target, root, operation, candidate):
@@ -81,11 +110,6 @@ class Authority:
                             + (' / ' + target['draft_id'] if 'draft_id' in target else '')
                             + '\nAccount ' + target['profile'] + ' (' + target['principal_id'] + ')')
 
-    def _confirm(self, text):
-        self.reason = 'verification'
-        require(_subject() == self.user and desktop.confirm(text) is True and _subject() == self.user)
-        self.reason = None
-
     def advance(self, entry, target, root, operation, candidate):
         """Retain only the short, exact read decision for this foreground task."""
         expected = deepcopy(target)
@@ -99,17 +123,6 @@ class Authority:
         self.credential()
         self.operation, self.candidate = operation, candidate
         self.authorized = self.choice = None
-
-    def verify_choice(self, binding, receipt_ref):
-        # A previously verified choice remains tied to its original subject.
-        require(self.root is not None and binding['engagement'] == str(self.root))
-        pin = digest([binding, receipt_ref])
-        if self.proof != pin:
-            require(re.fullmatch(r'[a-zA-Z0-9_.-]{1,80}', binding['option_id']))
-            self._confirm('Verify design ' + binding['option_id'] + ' for ' + self.destination +
-                          '\nSelection ' + pin + '\nThis does not save a draft.')
-            self.proof = pin
-        return self.user
 
     def authorize_access(self, check):
         require(self.authorized is None and check['read_only'] is True and check['route'] == 'api'
@@ -147,15 +160,6 @@ class Authority:
                                identity_sha256=digest(identity), expires_at=self._expires)
         return dict(approved=True, binding_sha256=digest(check), grant_sha256=self.authorized['grant_sha256'],
                     expires_at=self.authorized['expires_at'])
-
-    def _check_profile(self):
-        self.reason = 'verification'
-        require(time.monotonic() < self._deadline and time.time() < self._expires and _subject() == self.user)
-        self.reason = 'profile'
-        profile = api.credentials(*self.connection)
-        require(digest(profile) == self.profile_pin)
-        self.reason = None
-        return profile['OMNI_API_TOKEN']
 
     def credential(self):
         require(self.authorized and self.authorized['expires_at'] == self._expires)

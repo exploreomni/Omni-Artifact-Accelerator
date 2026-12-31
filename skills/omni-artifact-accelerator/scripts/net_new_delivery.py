@@ -284,6 +284,10 @@ def plan(root, P, snapshot, request):
     message = ('Recheck the entire current main draft, including queries and controls, before requesting publication.'
                if action == 'publish' else
                'Check for an existing draft and confirm its owner and destination. Update only an authorized matching draft. Direct creation can publish immediately.')
+    if os.name == 'nt' and operation == 'app-publish':
+        message = ('Check App publishing separately in Start Omni. For the selected API connection, verify '
+                   'the reviewed main draft and confirm publication with Windows Hello. '
+                   'If unavailable, keep the draft or publish it manually in Omni.')
     return dict(response, operation_available=True, state='awaiting_authorization', owner='host',
                 next_action='check_release_authority', operation=operation, message=message,
                 approval_scope='exact_host_action_required')

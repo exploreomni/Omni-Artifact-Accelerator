@@ -125,6 +125,10 @@ query collection, controls, settings, metadata and HTML. Freeze the full draft
 snapshot with the HTML before the four reviews. A last-minute query or setting
 change invalidates that publication candidate.
 
+For an existing App on Windows 11, offer [local API publication](../../omni-app-engineer/references/authoring-preflight.md#local-app-publishing-on-windows-11)
+with separate Windows Hello confirmation. Keep any chosen connection until
+the user decides to change it. A draft can remain saved if publication is held.
+
 An operator may integrate the first-party `native_write_gate.execute` boundary
 with an already approved in-process host driver. It reconstructs the fixed request,
 obtains exact-action authorization from that driver, checks the inputs again,

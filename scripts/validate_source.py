@@ -64,6 +64,7 @@ CASES = {
     "native-consumers": "tests/test_native_data_consumers.py",
     "native-input-handoff": "tests/test_native_input_handoff.py",
     "native-publish": "tests/test_native_publish.py",
+    "windows-app-publish": "tests/test_windows_app_publish.py",
     "dma-topic-policy": "tests/test_dma_topic_policy.py",
     "dma-native-topics": "tests/test_dma_native_topics.py",
     "semantic-lane": "tests/test_semantic_lane.py",
@@ -198,6 +199,7 @@ CASE_TIMEOUTS.update({'dma-native-topics':180,'dma-topic-policy':120})
 CASE_TIMEOUTS.update({'semantic-release':180, 'semantic-lane':120, 'semantic-native':120})
 CASE_TIMEOUTS.update({'app-experience-release':240, 'native-publish':360, 'host-entry':120})
 CASE_TIMEOUTS['native-stage-gates'] = 600
+CASE_TIMEOUTS['windows-app-publish'] = 600
 CASE_TIMEOUTS['migration-stage-gates'] = 240
 CASE_TIMEOUTS.update({'execution-runtime': 120, 'execution-bridge': 120, 'native-demo': 480})
 CASE_TIMEOUTS.update({'execution-preparation': 120, 'validation-snapshot': 120, 'selective-reads': 120, 'context-layout': 120})

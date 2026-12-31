@@ -334,7 +334,7 @@ Use [QA and delivery guidance](../skills/omni-artifact-accelerator/references/qa
 
 ### From a local candidate to native delivery
 
-**Creating a new App document publishes the initial version immediately.** Obtain separate approval for the exact candidate and destination. Native delivery needs verified access and a qualified host. Check the [Windows limitations](windows-setup.md) before scheduling a live review.
+**Creating a new App document publishes the initial version immediately.** Obtain separate approval for the exact candidate and destination through a qualified host. For existing documents on Windows 11, [Start Omni](windows-setup.md) can check draft access and App publication separately through its built-in API integration.
 
 | Intended operation | Implemented route and boundary |
 | --- | --- |
