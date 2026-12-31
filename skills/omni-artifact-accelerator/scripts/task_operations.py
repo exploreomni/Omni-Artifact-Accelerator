@@ -2,7 +2,7 @@
 
 No worker launch, liveness inference, billing, native validation or publication.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 import copy
 import html
@@ -423,17 +423,21 @@ def _status_rows(root, project, state):
     return result
 
 
-def status(root, output=None):
+def status(root, output=None, *, include_stage=False):
     helper = ap.validation_helper()
     result = None
+    # The bridge already holds a read scope with final gate + file verification.
+    # Never reuse observations between retries or across a mutation.
+    shared = include_stage and helper.active() is not None
     for retry in range(2):
         try:
-            with ap.validation_operation(root):
+            with (nullcontext() if shared else ap.validation_operation(root)):
                 root, project, state, generation = read_state(root)
                 # Gate/provider/freshness decisions themselves are never cached.
-                if project.get('stage_gate_policy'):
-                    ap.stage_status(root)
+                gates = ap.stage_status(root) if include_stage or project.get('stage_gate_policy') else None
                 result = _status_rows(root, project, state)
+                if include_stage:
+                    result['stage_report'] = gates
                 with _read_lock(root):
                     if _generation(root) != generation:
                         raise helper.Changed('validation_task_generation_changed')
@@ -441,6 +445,8 @@ def status(root, output=None):
                               retry_count=retry, incomplete=False)
             break
         except helper.Changed:
+            if shared:
+                raise
             result = None
     if result is None:
         result = {'status': 'changed', 'snapshot_at': now(), 'tasks': [], 'reuse_count': None,
@@ -468,8 +474,9 @@ def status(root, output=None):
         ap.private_write(destination, page.encode('utf-8'), replace=destination.exists())
         entry = ap.relative_file(root, 'START_HERE.md')
         link = '\n- [Task progress and recorded outputs](<' + quote(output, safe='/') + '>)\n'
-        content = entry.read_text(encoding='utf-8')
-        if link not in content:
-            ap.private_write(entry, (content + link).encode('utf-8'), replace=True)
+        with ap.local_file_lock(ap.no_links(root / '.delivery-summary.lock'), single_link=True, wait=True):
+            content = ap.read_bytes(entry)
+            if link.encode('utf-8') not in content:
+                ap.private_write(entry, content + link.encode('utf-8'), replace=True)
         result['html'] = output
     return result

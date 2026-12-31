@@ -104,6 +104,8 @@ CASES = {
     "selective-reads": "tests/test_selective_reads.py",
     "context-layout": "tests/test_context_layout.py",
     "execution-bridge": "tests/test_execution_bridge.py",
+    "net-new-build": "tests/test_net_new_build.py",
+    "net-new-delivery": "tests/test_net_new_delivery.py",
     "execution-runtime": "tests/test_execution_runtime.py",
     "execution-qualification": "tests/test_execution_qualification.py",
     "assembly-provenance": "tests/test_assembly_provenance.py",
@@ -200,6 +202,8 @@ CASE_TIMEOUTS['migration-stage-gates'] = 240
 CASE_TIMEOUTS.update({'execution-runtime': 120, 'execution-bridge': 120, 'native-demo': 480})
 CASE_TIMEOUTS.update({'execution-preparation': 120, 'validation-snapshot': 120, 'selective-reads': 120, 'context-layout': 120})
 CASE_TIMEOUTS.update({'experience-continuity': 180, 'engagement-bootstrap': 120})
+# Each synthetic build exercises repeated source, review and freeze checks.
+CASE_TIMEOUTS.update({'net-new-build': 240, 'net-new-delivery': 120})
 CASE_TIMEOUTS['experience-enforcement'] = 240
 # Complete source-bound lifecycle suites outgrew the original whole-suite budgets.
 # These finite test allowances do not change production transport deadlines,

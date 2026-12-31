@@ -281,6 +281,28 @@ class StageGateTests(unittest.TestCase):
             S.require_action(self.root, 'release', P=P, provider=self.host)
         self.candidate('two')
 
+    def test_new_build_replay_keeps_reviews_and_actual_changes_require_revision(self):
+        self.through()
+        self.candidate()
+        before = self.journal()
+        self.assertTrue(self.record(self.requests['design'])['recorded']['reused'])
+        self.assertEqual(self.journal(), before)
+        self.reviews('unobserved')
+        request = {'stage': 'review', 'scope': 'ui_ux', 'reviewer': 'design-reviewer',
+                   'basis': 'source', 'outcome': 'changes_requested', **self.review_target(),
+                   'evidence': {'review': 'evidence/review.txt'}}
+        result = self.record(request)
+        self.assertEqual(result['host_checkpoint']['action'], 'revise_candidate')
+        before = self.journal()
+        for payload in [request, self.requests['design']]:
+            reused = self.record(payload)
+            self.assertTrue(reused['recorded']['reused'])
+            self.assertEqual(reused['reviews'], result['reviews'])
+        with self.assertRaisesRegex(ValueError, 'candidate_revision_required'):
+            self.record(dict(request, outcome='resolved'))
+        self.assertEqual(self.journal(), before)
+        self.assertFalse(self.inspect()['release_ready'])
+
     def test_candidate_or_review_edit_invalidates_release_and_correction(self):
         self.through()
         candidate = self.candidate(multiple=True)

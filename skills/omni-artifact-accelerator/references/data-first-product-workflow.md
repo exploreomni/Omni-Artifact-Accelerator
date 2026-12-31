@@ -30,8 +30,10 @@ flowchart TD
     S -->|Selected| P[Resolve detailed design and implementation handoff]
     P --> F[F. Build a cohesive candidate]
     F --> R[Security + UI/UX + product owner + independent QA review]
-    R -->|Findings| F
-    R -->|Ready with evidence and explicit gaps| V[Authorized publication and readback]
+    R -->|Revision needed| F
+    R -->|Missing observation only| O[Keep the candidate and request the missing evidence]
+    O -->|Observation supplied| R
+    R -->|Ready| V[Verify delivery support and separate authorization for each output]
 ```
 
 ## A. Establish data existence and user access
@@ -50,6 +52,11 @@ does not prove query access; a successful administrator/service-account query do
 not prove the user's access or the eventual audience's effective access. A valid
 empty result is different from missing data, denied access and an unavailable tool.
 
+For net-new work, record which source is current, who or what confirms it and
+when that was verified. Preserve conflicting or retired candidates as caveats.
+Ask for one owner decision only if the conflict affects the requested outcome.
+Keep access holds distinct from missing model definitions.
+
 **Exit:** source existence and the intended user's access are supported for the
 recorded scope. Unknown or denied access holds dependent data analysis and product
 design. Identify the exact missing evidence or access owner; never widen access,
@@ -65,6 +72,13 @@ populations, history, coverage, units, missingness and meaningful comparison/det
 Resolve metric definitions and build governed queries; inspect results and verify
 important totals independently. Retain query identities/definitions, source scope,
 filters, period, denominators and observed results in the private engagement.
+
+For a new build, share a short readiness summary once the relevant checks
+finish. Name the supported measures, grain, units, period, comparison basis,
+freshness and any caveat that changes the decision. Check for ambiguous entity
+matches, uncertain conversions and stale or incomplete observations where
+relevant. Hold unsupported claims. Ask only the first consequential unanswered
+question. Reuse verified analysis across outputs with the same scope.
 
 For query-backed Apps, retain known source-update cadence and available query-cache
 controls as evidence for D; unknowns stay explicit. Do not choose polling, bypass
@@ -241,6 +255,12 @@ names is not execution, and an implementer cannot supply independent review of i
 own candidate. Record each perspective's findings separately against the exact
 candidate. Use current execution roles and scoped review evidence; do not invent
 new helper schema keys or claim a security certification from a bounded review.
+
+For a new build, a missing observation alone holds the affected check on the
+same frozen candidate. Request that evidence once. If the observer is unavailable,
+name the specific handoff and wait. Continue with the verified next action in
+[net-new delivery](net-new-delivery.md). A review request to change the product
+remains blocking even when another observation is missing.
 
 Repair findings and review each revised candidate. Reassess affected behavior while
 retaining valid prior evidence; do not rerun unrelated tests. CLI-only constraints

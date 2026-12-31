@@ -37,6 +37,8 @@ LOCK = '.stage-gates.lock'
 KIND = 'oaa_stage_gate_journal'
 STAGES = ('access', 'analysis', 'narrative', 'brief', 'options', 'choice', 'design')
 REVIEW_SCOPES = ('security', 'ui_ux', 'product_owner', 'qa')
+REVIEW_OUTCOMES = ('resolved', 'changes_requested', 'unobserved')
+REVIEW_BASES = ('source', 'rendered', 'native', 'human')
 MAX_EVENTS = 256
 MAX_JOURNAL_BYTES = 2 * 1024 * 1024
 SOURCE_ROOT = Path(__file__).resolve().parents[3]
@@ -495,19 +497,42 @@ def review_requests(root, P=None):
     P = _helpers(P)
     report = P.stage_require(root, 'review')
     candidate = report['candidate']
-    project = P.load_project(root)[1]
+    root, project = P.load_project(root)
     additional = {}
     if project.get('migration_route', {}).get('express'):
         additional['sigma_coverage'] = None
         if project['surfaces'] == ['workbook']:
             additional['workbook_observations'] = None
     _need(candidate is not None, 'stage_gate_candidate_required')
-    return {'candidate_sha256': report['candidate_sha256'], 'requests': [
+    pending = report['host_checkpoint']['pending_review_scopes']
+    result = {'candidate_sha256': report['candidate_sha256'], 'requests': [
         {'stage': 'review', 'scope': scope, 'iteration_sha256': candidate['event_sha256'],
          'candidate_sha256': report['candidate_sha256'], 'reviewer': None, 'outcome': None,
          'basis': None, 'evidence': ({'review': None, 'migration_observations': None, **additional}
               if scope == 'qa' and report.get('migration_treatment') else {'review': None})}
-        for scope in REVIEW_SCOPES if scope not in report['reviews']]}
+        for scope in pending]}
+    if project['mode'] == 'net-new' and pending:
+        with _root_fd(root, P) as (_, fd):
+            spec = _current_spec(fd, project, P)
+        result['brief'] = P.routing_helper('review_brief').build(
+            root, spec, candidate, P, REVIEW_OUTCOMES, REVIEW_BASES)
+        result['brief']['observations_needed'] = {
+            key: {'basis': report['reviews'][key]['basis'], 'prior_review': report['reviews'][key]['evidence']['review']}
+            for key in report.get('review_gaps', ())}
+    return result
+
+
+def review_preflight(root, request, P=None):
+    """Read-only feedback for one review. Record always checks the current state again."""
+    P = _helpers(P)
+    root, project = P.load_project(root)
+    _need(project['mode'] == 'net-new', 'review_preflight_requires_new_build')
+    report = P.stage_require(root, 'review')
+    _need(report['status'] == 'incomplete' or report['release_ready'], 'stage_gate_review_not_current')
+    with _root_fd(root, P) as (_, fd):
+        spec = _current_spec(fd, project, P)
+        return P.routing_helper('review_brief').preflight(
+            root, spec, report, request, P, P.routing_helper('stage_gates'), fd)
 
 
 def _refresh_handoff(fd, project, payload, P):
@@ -880,9 +905,8 @@ def _payload_shape(stage, payload, saved=True):
                       ('prior_iteration_sha256', 'prior_reviews_sha256')), 'stage_gate_invalid_prior_iteration')
     if stage == 'review':
         _need(all(_text(payload[k], 32) for k in ('scope', 'outcome', 'basis')) and
-              payload['scope'] in REVIEW_SCOPES and payload['outcome'] in
-              {'resolved', 'changes_requested', 'unobserved'} and payload['basis'] in
-              {'source', 'rendered', 'native', 'human'}, 'stage_gate_invalid_review')
+              payload['scope'] in REVIEW_SCOPES and payload['outcome'] in REVIEW_OUTCOMES and
+              payload['basis'] in REVIEW_BASES, 'stage_gate_invalid_review')
         _need(_hash(payload['iteration_sha256']) and _hash(payload['candidate_sha256']),
               'stage_gate_review_candidate_required')
 
@@ -890,6 +914,18 @@ def _payload_shape(stage, payload, saved=True):
 def _complete(reviews):
     # An unobserved lane is a recorded consultation gap, never a resolved outcome.
     return set(reviews) == set(REVIEW_SCOPES)
+
+
+def _review_followup(previous, payload):
+    """An evidence repair cannot mask an actual change request or relabel old evidence."""
+    if previous and previous['outcome'] == 'changes_requested':
+        _need(payload['outcome'] == 'changes_requested', 'stage_gate_candidate_revision_required')
+    if previous and previous['outcome'] == 'unobserved' and payload['outcome'] != 'changes_requested':
+        _need(previous['basis'] == 'source' or payload['basis'] == previous['basis'],
+              'stage_gate_observation_basis_changed')
+        _need(payload['outcome'] == 'unobserved' or
+              previous['evidence']['review']['sha256'] != payload['evidence']['review']['sha256'],
+              'stage_gate_new_observation_required')
 
 
 def _candidate_hash(artifacts, P):
@@ -1332,8 +1368,14 @@ def _report(root, fd, project, required, state, P, provider, *, changed_candidat
                 'resolved_scopes_by_basis': {k: sorted(v) for k, v in sorted(by_basis.items())},
                 'native_acceptance': False, 'human_acceptance': False}
             report['next_stage'] = 'review'
+            # Consultation completeness allows a genuine revision. A missing
+            # observation alone calls for evidence on the same frozen bytes.
+            if project['mode'] == 'net-new' and not any(
+                    row['outcome'] == 'changes_requested' for row in report['reviews'].values()):
+                report['review_gaps'] = [scope for scope in REVIEW_SCOPES
+                                         if report['reviews'].get(scope, {}).get('outcome') == 'unobserved']
             if _complete(state['reviews']):
-                report['next_stage'] = 'candidate'
+                report['next_stage'] = 'review' if report.get('review_gaps') else 'candidate'
                 if all(e['payload']['outcome'] == 'resolved' for e in state['reviews'].values()):
                     report['next_stage'] = None
                     topics = P.routing_helper('dma_topics')
@@ -1394,7 +1436,13 @@ def _host_checkpoint(report):
                                        'migration_treatment' if action == 'select_migration_treatment' else None),
             'iteration_id': candidate.get('iteration_id'), 'candidate_sha256': report.get('candidate_sha256'),
             'pending_review_scopes': [scope for scope in REVIEW_SCOPES
-                                      if candidate and scope not in report.get('reviews', {})]}
+                                      if candidate and (scope not in report.get('reviews', {})
+                                                        or scope in report.get('review_gaps', ()))]}
+    if action == 'complete_candidate_reviews' and report.get('review_gaps'):
+        checkpoint['action'] = 'obtain_review_evidence'
+        checkpoint['guidance'] = ('Keep this version. Obtain missing observations for the listed scopes '
+                                  'and record new evidence against the same candidate.')
+        checkpoint['observation_scopes'] = report['review_gaps']
     if dashboard_preservation:
         checkpoint['migration_treatment'] = 'preserve'
         messages = {
@@ -1635,7 +1683,12 @@ def record(root, request, *, P=None, provider=None):
                 _need(phase['status'] == 'ready', 'stage_gate_phase_readiness_required')
                 payload['workflow_quality_policy'] = QUALITY_POLICY
                 payload['workflow_context'] = phase['context']
-        _require(before, stage, provider)
+        # A retried design during review may only rediscover the same current
+        # event. Keep the review gate and reject any actual upstream revision.
+        pending_design = (project['mode'] == 'net-new' and stage == 'design'
+                          and before['status'] == 'incomplete' and before['next_stage'] == 'review'
+                          and not before['prior_reviews_complete'])
+        _require(before, 'review' if pending_design else stage, provider)
         if stage in {'incremental_policy', 'review_carry_forward'}:
             _need(payload['expected_tail_sha256'] == before['tail_sha256'], 'stage_gate_incremental_tail_mismatch')
             if stage == 'review_carry_forward':
@@ -1810,6 +1863,21 @@ def record(root, request, *, P=None, provider=None):
         if project.get('app_release_policy') == 'candidate-release-v1' and stage in set(STAGES) | {'candidate', 'review', 'review_carry_forward'}:
             payload['app_release_policy'] = 'candidate-release-v1'
         _payload_shape(stage, payload)
+        if project['mode'] == 'net-new' and (stage in STAGES or stage == 'review'):
+            # Compare the complete, freshly validated payload under the journal lock,
+            # including evidence bytes, selected intent and effective workflow context.
+            current = (state['reviews'].get(payload['scope']) if stage == 'review'
+                       else state['current'].get(stage))
+            if stage == 'review':
+                _review_followup(before['reviews'].get(payload['scope']), payload)
+            if (current and current['stage'] == stage and before['status'] != 'blocked'
+                    and (stage == 'review' or stage in before['completed_stages'])
+                    and P.canonical(current['payload']) == P.canonical(payload) and _fresh(fd, current, P)):
+                before['recorded'] = {'stage': stage, 'sequence': current['sequence'],
+                                      'sha256': current['sha256'], 'reused': True}
+                before['host_checkpoint'] = _host_checkpoint(before)
+                return before
+        _need(not pending_design, 'stage_gate_iteration_reviews_required')
         _need(len(journal['events']) < MAX_EVENTS, 'stage_gate_history_limit')
         predecessor = (state['tail'] if stage in {'selection_policy', 'workflow_requalification', 'incremental_policy'} else
                        state['current'][STAGES[STAGES.index(stage) - 1]]['sha256']

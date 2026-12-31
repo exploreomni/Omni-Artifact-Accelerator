@@ -18,6 +18,18 @@ OPERATIONS = P.routing_helper('execution_contracts').OPERATIONS
 TOOLS = {*OPERATIONS, 'execution_status', 'execution_contract'}
 
 
+PHASES = ('startup', 'discovery', 'concept', 'build', 'freeze', 'review', 'authorization', 'delivery', 'readback')
+WAITS = ('user', 'host_prompt', 'model', 'network', 'validation', 'reviewer')
+
+
+def timing(request):
+    P.need(type(request) is dict and set(request) == {'phase', 'wait', 'elapsed_ms'}
+           and request['phase'] in PHASES and request['wait'] in WAITS
+           and type(request['elapsed_ms']) is int and 0 <= request['elapsed_ms'] <= 86400000,
+           'bounded_delivery_timing_required')
+    return {'kind': 'reported_elapsed', **request, 'external_mutations_authorized': False}
+
+
 def package_identity():
     source = Path(__file__).resolve().parents[3]
     metadata = source / 'package.json'
@@ -34,6 +46,7 @@ def report(root):
     coverage = {k: 0 for k in totals}
     operations, configurations, implementations = {}, set(), set()
     count = rejected = invalid = 0
+    waits, timings, revisions = {}, {}, {}
     paths = sorted(directory.glob('*.json')) if directory.is_dir() else []
     for path in paths[:MAX_EVENTS]:
         try:
@@ -48,10 +61,19 @@ def report(root):
                 P.need(value is None or (type(value) is int and 0 <= value < 2**63), 'invalid metric')
             P.need(all(type(item[k]) is str and re.fullmatch('[a-f0-9]{64}', item[k])
                        for k in ('configuration_sha256', 'implementation_sha256')), 'invalid identity')
+            if 'reported_elapsed' in item:
+                elapsed = timing(item['reported_elapsed'])
+                phase = elapsed['phase'] + '/' + elapsed['wait']
+                waits[phase] = waits.get(phase, 0) + elapsed['elapsed_ms']
+            if 'delivery_transition' in item:
+                transition = item['delivery_transition']
+                P.need(type(transition) is str and re.fullmatch('[a-f0-9]{64}', transition), 'invalid transition')
+                revisions[transition] = revisions.get(transition, 0) + 1
             count += 1
             rejected += item['outcome'] == 'rejected'
             key = item['tool'] + '/' + (item['operation'] or 'unspecified')
             operations[key] = operations.get(key, 0) + 1
+            timings[key] = timings.get(key, 0) + (item.get('elapsed_ms') or 0)
             configurations.add(item['configuration_sha256'])
             implementations.add(item['implementation_sha256'])
             for key in totals:
@@ -61,6 +83,8 @@ def report(root):
         except (ValueError, OSError, KeyError, TypeError):
             invalid += 1
     return {'kind': 'execution_local_measurement_report', 'schema_version': 1,
+            'operation_elapsed_ms': timings, 'host_reported_ms': waits,
+            'repeated_delivery_views': sum(n - 1 for n in revisions.values()),
             'observed_calls': count, 'rejected_calls': rejected, 'operations': operations,
             'totals': {k: totals[k] if coverage[k] else None for k in totals}, 'coverage': coverage,
             'configuration_count': len(configurations), 'implementation_count': len(implementations),
@@ -87,6 +111,11 @@ def record(root, *, tool, operation, arguments, result, started_ns, outcome, con
                 'implementation_sha256': P.digest(P.canonical({name: P.digest(Path(__file__).with_name(name).read_bytes())
                     for name in ('execution_observability.py', 'execution_bridge.py', 'execution_efficiency.py')})),
                 'source_payload_recorded': False, 'host_usage': None, 'billing_verified': False}
+        if outcome == 'returned' and isinstance(result, dict):
+            if tool == 'execution_record' and operation == 'timing':
+                item['reported_elapsed'] = {k: result[k] for k in ('phase', 'wait', 'elapsed_ms')}
+            if tool == 'execution_status' and result.get('kind') == 'net_new_delivery':
+                item['delivery_transition'] = result['operation_key']
         for key in COUNTERS:
             value = (counters or {}).get(key)
             item[key] = int(value) if type(value) in (int, float) and 0 <= value < 2**63 else None

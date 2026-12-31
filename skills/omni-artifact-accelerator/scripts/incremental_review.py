@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 import copy
 import hashlib
 import json
+import re
 
 POLICY = 'incremental-review-v1'
 SCOPES = ('security', 'ui_ux', 'product_owner', 'qa')
@@ -103,7 +104,8 @@ def freeze_context(fd, iteration, deps, S, P):
     value = S._json(raw, P)
     fixed = {'schema_version', 'kind', 'project_id', 'id', 'artifacts', 'artifact_roles', 'retained',
              'context', 'selected_intent', 'previous'}
-    if (not isinstance(value, dict) or not fixed <= set(value) <= fixed | {'workflow_context', 'native_create_preflight'}
+    if (not isinstance(value, dict) or not fixed <= set(value) <= fixed | {'workflow_context', 'native_create_preflight', 'guided_context_sha256'}
+            or ('guided_context_sha256' in value and not S._hash(value['guided_context_sha256']))
             or value['schema_version'] != 1 or value['kind'] != 'analyst_candidate' or value['id'] != iteration):
         return {}
     by_path = {d['path']: d for d in deps if d['kind'] == 'artifact' and d is not envelope}
@@ -252,11 +254,82 @@ def carry_forward(root, request, *, P=None, provider=None):
     return S.record(root, {**request, 'stage': 'review_carry_forward'}, P=P, provider=provider)
 
 
+# Only isolated, declarative colour sheets enter this observation. A style
+# embedded in HTML or any expression, variable, URL or unknown syntax stays
+# on the full path. Never use these suggestions to grant evidence reuse.
+_COLOUR_RULE = re.compile(
+    rb'\s*(?:[.#]?[a-zA-Z][a-zA-Z0-9_-]*)\s*\{\s*'
+    rb'(?:color|background-color|border-color)\s*:\s*(#[0-9a-fA-F]{6})\s*(?:;\s*)?\}')
+
+
+def _palette(raw):
+    offset = 0
+    masked = bytearray(raw)
+    while offset < len(raw):
+        match = _COLOUR_RULE.match(raw, offset)
+        if not match:
+            return None
+        masked[match.start(1):match.end(1)] = b'#000000'
+        offset = match.end()
+    return bytes(masked) if raw else None
+
+
+def _colour_sheet(fd, payload, key, S, P):
+    deps = {dep['id']: dep for dep in payload['review_dependencies']}
+    dep, envelope = deps[key], deps['freeze-envelope']
+    if dep['kind'] != 'artifact' or dep['bytes'] > 64 * 1024:
+        return None
+    raw = S._read(fd, envelope['path'], P.MAX_BYTES)
+    if P.digest(raw) != envelope['sha256']:
+        return None
+    record = S._json(raw, P)
+    css = [name for name, path in record['retained'].items() if path == dep['path'] and name.endswith('.css')]
+    if len(css) != 1 or record['artifact_roles'][css[0]] != 'supporting':
+        return None
+    data = S._read(fd, dep['path'], 64 * 1024)
+    if P.digest(data) != dep['sha256']:
+        return None
+    return _palette(data.strip())
+
+
+def presentation_shadow(root, status, P):
+    """Suggest one coordinated pass only with an intact, opt-in four-scope baseline."""
+    review = status.get('incremental_review', {})
+    if review.get('mode') != 'observe':
+        return {}
+    result = {'suggestion': 'full_review', 'scopes': list(SCOPES), 'publication_authorized': False,
+              'enforced': False}
+    reasons = {reason for row in review['scopes'].values() for reason in row['reasons']}
+    if status.get('findings') or len(reasons) != 1 or not next(iter(reasons)).startswith('dependency_changed:'):
+        return result
+    key = next(iter(reasons)).split(':', 1)[1]
+    S = P.routing_helper('stage_gates')
+    try:
+        with S._root_fd(root, P) as (root, fd):
+            project, _, journal = S._context(root, fd, P)
+            state = S._replay(root, project, journal, P)
+            if project['mode'] != 'net-new' or state['tail'] != status.get('tail_sha256'):
+                return result
+            before, after = [state[name]['payload'] for name in ('previous_candidate', 'candidate')]
+            if not before['review_context'].get('freeze_inputs_sha256') or before['review_context'] != after['review_context']:
+                return result
+            prior = _colour_sheet(fd, before, key, S, P)
+            if prior and prior == _colour_sheet(fd, after, key, S, P):
+                result.update(suggestion='one_coordinated_round', checks=['contrast', 'visual_states', 'behavior'])
+    except (ValueError, KeyError, TypeError, OSError):
+        # Unknown inputs cannot shorten the suggested review.
+        pass
+    return result
+
+
 def impact(root, *, P=None, provider=None):
     S, P = _stage(P)
     status = S.inspect(root, P=P, provider=provider)
     need(status['status'] != 'invalid', 'invalid_stage_state')
-    return status.get('incremental_review', {'policy': None, 'mode': None, 'scopes': {}})
+    result = status.get('incremental_review', {'policy': None, 'mode': None, 'scopes': {}})
+    if result['mode'] == 'observe' and P.load_project(root)[1]['mode'] == 'net-new':
+        result['presentation_shadow'] = presentation_shadow(root, status, P)
+    return result
 
 
 def manifest_template(root, request, *, P=None):

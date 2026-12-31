@@ -15,7 +15,9 @@ OPERATIONS = P.routing_helper('execution_contracts').OPERATIONS
 
 
 def definitions(tool, string, runtime=None):
-    values = [tool('execution_status', 'Read current gates and task progress; optional request selects bounded status pages. No invocation or authorization.', {'request': string}, [], read=True)]
+    values = [tool('execution_status', 'Read current gates and task progress; optional request selects bounded status pages. No invocation or authorization.', {'request': string, 'view': {**string, 'enum': ['delivery']}, 'since': string,
+        'action': {**string, 'enum': list(P.routing_helper('net_new_delivery').ACTIONS)},
+        'surface': {**string, 'enum': ['app', 'dashboard', 'report']}}, [], read=True)]
     values.append(tool('execution_contract', 'Read the small request contract for one fixed operation before preparing its JSON.',
         {'tool': {**string, 'enum': list(OPERATIONS)}, 'operation': string}, read=True))
     descriptions = {
@@ -43,12 +45,27 @@ def definitions(tool, string, runtime=None):
     return values
 
 
-def status(root):
-    gates = P.stage_status(root)
-    tasks = P.routing_helper('task_operations').status(root)
+def status(root, delivery=None):
+    # One validated read for both views. The outer observer still verifies the
+    # authoritative gate afresh before returning to the caller.
+    tasks = P.routing_helper('task_operations').status(root, include_stage=True)
+    gates = tasks.pop('stage_report', None)
+    if gates is None:
+        gates = P.stage_status(root)
+    scope = P.validation_helper().active()
+    if scope is not None:
+        if tasks.get('snapshot_generation'):
+            scope.observe(('combined_tasks', str(root)), tasks['snapshot_generation'],
+                          lambda: P.routing_helper('task_operations').read_state(root)[3])
+    if delivery is not None:
+        helper = P.routing_helper('net_new_delivery')
+        snapshot = helper.checkpoint(root, P, gates, tasks, since=delivery.get('since'))
+        return helper.plan(root, P, snapshot, delivery) if 'action' in delivery else snapshot
     next_stage = gates.get('next_stage')
     checkpoint = gates['host_checkpoint']
     tool = 'execution_lifecycle' if next_stage else 'execution_qualification'
+    if checkpoint['action'] == 'obtain_review_evidence':
+        tool = 'execution_review'
     if checkpoint['pending_human_decision']:
         tool = None
     stage = {k: gates.get(k) for k in ('required', 'status', 'next_stage', 'completed_stages',
@@ -80,13 +97,19 @@ def call(root, name, args, runtime=None, host_context=None):
     read_only = name == 'execution_status' or (name, operation) in {
         ('execution_prepare', 'preflight'), ('execution_lifecycle', 'product_check'),
         ('execution_lifecycle', 'intent_check'), ('execution_lifecycle', 'concept_preflight'),
-        ('execution_review', 'impact'), ('execution_review', 'requests'),
+        ('execution_review', 'impact'), ('execution_review', 'requests'), ('execution_review', 'preflight'),
         ('execution_qualification', 'check')}
     try:
         if read_only and hasattr(P, 'validation_operation'):
-            with P.validation_operation(root) as scope:
-                value = _call(root, name, args, runtime, host_context)
-            counters = scope.counters()
+            for index in range(2):
+                try:
+                    with P.validation_operation(root) as scope:
+                        value = _call(root, name, args, runtime, host_context)
+                    counters = scope.counters()
+                    break
+                except P.validation_helper().Changed:
+                    if index or name != 'execution_status':
+                        raise
         else:
             value = _call(root, name, args, runtime, host_context)
         # Sync the host's task view at actual handoffs. Ordinary stage writes
@@ -94,6 +117,10 @@ def call(root, name, args, runtime=None, host_context=None):
         if (name, operation) in {('execution_lifecycle', 'start'), ('execution_lifecycle', 'freeze'),
                                  ('execution_record', 'checkpoint'), ('execution_host', 'reconcile')}:
             value = P.with_host_checkpoint(root, value)
+        elif (name == 'execution_lifecycle' and operation in ('stage', 'guidance', 'intent_select', 'delivery_rebind')
+                or name == 'execution_record' and operation in ('blocker', 'review', 'delivery_wait')
+                or name == 'execution_review' and operation == 'carry'):
+            P.update_delivery_summary(root, value)
         outcome = 'returned'
         return value
     finally:
@@ -111,6 +138,10 @@ def call(root, name, args, runtime=None, host_context=None):
 def _call(root, name, args, runtime=None, host_context=None):
     root, _ = P.load_project(root)
     if name == 'execution_status':
+        if type(args) is dict and args.get('view') == 'delivery':
+            P.need(set(args) <= {'view', 'since', 'surface', 'action'} and
+                   ('surface' not in args or 'action' in args), 'delivery_status_request_required')
+            return status(root, args)
         P.need(type(args) is dict and set(args) <= {'request'}, 'Status accepts only a scoped request path')
         if not args:
             return status(root)
@@ -147,12 +178,19 @@ def _call(root, name, args, runtime=None, host_context=None):
         helper = P.routing_helper('execution_efficiency')
         return (helper.prepare if operation == 'work' else helper.preflight)(root, request)
     if name == 'execution_record':
+        if operation == 'delivery_wait':
+            return P.routing_helper('net_new_delivery').pause(root, P, request)
+        if operation == 'timing':
+            P.need(P.load_project(root)[1]['mode'] == 'net-new', 'net_new_project_required')
+            return P.routing_helper('execution_observability').timing(request)
         if operation in {'usage', 'blocker'}:
             helper = P.routing_helper('execution_efficiency')
             return (helper.record_usage if operation == 'usage' else helper.record_blocker)(root, request)
         helper = P.routing_helper('task_operations')
         return {'dispatch': helper.record_dispatch, 'command': helper.observe_command, 'checkpoint': helper.checkpoint, 'review': helper.review_work}[operation](root, request)
     if name == 'execution_lifecycle':
+        if operation == 'delivery_rebind':
+            return P.routing_helper('net_new_delivery').recover_path(root, P, request)
         if operation == 'migration_workbook':
             return P.routing_helper('migration_workbook').apply(root, request)
         if operation == 'migration_select':
@@ -168,6 +206,8 @@ def _call(root, name, args, runtime=None, host_context=None):
         if operation == 'intent_check':
             return P.intent_helper().check(root)
         if operation == 'intent_select':
+            if set(request) == {'spec'}:
+                return P.routing_helper('net_new_delivery').select_intent(root, P, request)
             P.need(type(request) is dict and set(request) == {'spec', 'output'}, 'Intent selection requires scoped spec and new output')
             return P.intent_helper().select(root, P.relative_file(root, request['spec']), request['output'])
         if operation == 'product_check':
@@ -183,6 +223,8 @@ def _call(root, name, args, runtime=None, host_context=None):
             return helper.phase_check(root, request['action'])
         return {'start': helper.start, 'guidance': helper.record_guidance, 'freeze': helper.freeze}[operation](root, request)
     if name == 'execution_review':
+        if operation == 'preflight':
+            return P.routing_helper('stage_gates').review_preflight(root, request, P=P)
         if operation == 'requests':
             return P.routing_helper('stage_gates').review_requests(root, P)
         helper = P.routing_helper('incremental_review')
@@ -216,6 +258,15 @@ def contract(name, operation):
     guide = {'execution_qualification': 'execution-qualification.md', 'execution_assembly': 'assembly-provenance.md',
              'execution_lifecycle': 'execution-workflow.md', 'execution_analysis': 'analytical-evidence.md',
              'execution_host': 'host-execution.md'}.get(name, 'incremental-work.md')
+    if (name, operation) in {('execution_lifecycle', 'delivery_rebind'), ('execution_record', 'delivery_wait'), ('execution_record', 'timing'),
+                             ('execution_review', 'preflight')}:
+        guide = 'net-new-delivery.md'
+    if (name, operation) == ('execution_record', 'timing'):
+        timing = P.routing_helper('execution_observability')
+        description['allowed_values'] = {'phase': list(timing.PHASES), 'wait': list(timing.WAITS),
+                                         'elapsed_ms': {'minimum': 0, 'maximum': 86400000}}
+    if (name, operation) == ('execution_record', 'delivery_wait'):
+        description['allowed_values'] = {'reason': [*P.routing_helper('net_new_delivery').WAITS, 'resume_requested']}
     if (name, operation) == ('execution_lifecycle', 'migration_workbook'):
         guide = 'work-intent.md'
     return {'tool': name, 'operation': operation, **description,

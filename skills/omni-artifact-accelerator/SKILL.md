@@ -11,7 +11,7 @@ For all migrations, refactors and new builds, vet direct, transitive and bundled
 
 Use [Start Omni](references/start-omni.md) for first contact, shared setup and routing. Keep an existing run or continuation with its coordinator. Assess models and affected artifacts together for migrations and refactors. Use [refactor impact](references/refactor-impact.md) for the downstream review. The tour stays in chat.
 
-For a new build, follow **Continue a new build** in Start Omni before live discovery. Keep the brief and pending task in chat. A setup hold pauses live reads, including scripts. After clean copies, recheck the same task and continue without repeating the welcome or interview.
+For a new build, follow **Continue a new build** in Start Omni before live discovery. Keep the brief and pending task in chat. A setup hold pauses live reads, including scripts. After clean copies, recheck the same task and continue without repeating the welcome or interview. For an existing build, resume the verified next action once. Keep App, dashboard and report delivery separate.
 
 For “Show me around” or a sample, follow the interactive tour in Start Omni. Show one fictional step, wait for a choice, and keep the tour in chat. Leave the tour on request. Discard sample choices before real setup.
 
