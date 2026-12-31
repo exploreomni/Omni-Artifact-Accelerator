@@ -131,6 +131,94 @@ class ExperienceContinuity(unittest.TestCase):
             flow.stage('brief')
         self.assertEqual(P.stage_status(self.root)['completed_stages'], ['access', 'analysis', 'narrative'])
 
+    def test_dashboard_missing_qa_observation_resumes_same_candidate(self):
+        root = self.root.parent / 'dashboard'
+        P.init(root, 'Synthetic weekly service', 'net-new', 'dashboard', 'none')
+        flow = G.Lifecycle(root, P)
+        with P.trusted_stage_provider(flow.host):
+            flow.through()
+            P.stage_record(root, {'stage': 'candidate', 'iteration_id': 'first', 'builders': ['author'],
+                                  'artifacts': [flow.evidence('dashboard')]})
+            templates = flow.S.review_requests(root, P)['requests']
+            for template in templates:
+                scope = template['scope']
+                request = dict(template, reviewer=scope + '-observer', basis='rendered',
+                               outcome='unobserved' if scope == 'qa' else 'resolved',
+                               evidence={'review': flow.evidence(scope)})
+                result = P.stage_record(root, request)
+            checkpoint = result['host_checkpoint']
+            self.assertEqual(checkpoint['action'], 'obtain_review_evidence')
+            bridge = P.routing_helper('execution_bridge')
+            self.assertEqual(bridge.call(root, 'execution_status', {})['next_action']['tool'], 'execution_review')
+            resume = bridge.call(root, 'execution_status', {'view': 'delivery'})
+            self.assertEqual(resume['next_action'], 'obtain_review_evidence')
+            self.assertEqual(resume['pending_review_scopes'], ['qa'])
+            self.assertEqual(checkpoint['pending_review_scopes'], ['qa'])
+            self.assertFalse(result['release_ready'])
+            pending = flow.S.review_requests(root, P)['requests']
+            self.assertEqual(pending, [r for r in templates if r['scope'] == 'qa'])
+            review = dict(pending[0], reviewer='qa-observer', outcome='resolved', basis='rendered',
+                          evidence={'review': flow.evidence('qa')})
+            with self.assertRaisesRegex(ValueError, 'new_observation_required'):
+                P.stage_record(root, review)
+            review['evidence']['review'] = flow.evidence('qa-verified', 'Synthetic reset restored the selected week.')
+            with self.assertRaisesRegex(ValueError, 'observation_basis_changed'):
+                P.stage_record(root, dict(review, basis='source'))
+            final = P.stage_record(root, review)
+            self.assertEqual(result['candidate'], final['candidate'])
+            completed = bridge.call(root, 'execution_status', {'view': 'delivery'})
+            self.assertEqual(completed['completion_scope'], 'local_reviews')
+            self.assertEqual(completed['candidate_sha256'], resume['candidate_sha256'])
+            self.assertFalse(completed['native_verified'])
+            self.assertTrue(final['release_ready'])
+            self.assertFalse(final['external_mutations_authorized'])
+            self.assertEqual(flow.S.review_requests(root, P)['requests'], [])
+
+    def test_review_brief_and_read_only_preflight_bind_rows_and_hashes(self):
+        flow = self.prepare()
+        with P.trusted_stage_provider(flow.host):
+            self.advance(flow)
+            (self.root / 'deliverables/app.html').write_text('<main id="workspace">Synthetic</main>', encoding='utf-8')
+            W.freeze(self.root, {'id': 'one', 'builders': ['engineer'], 'artifacts': ['deliverables/app.html'],
+                                 'context': ['contracts/query.json']})
+            packet = flow.S.review_requests(self.root, P)
+            brief = packet['brief']
+            self.assertEqual(brief['outputs'][0]['sha256'], self.pin('deliverables/app.html')['sha256'])
+            self.assertEqual(brief['candidate_sha256'], packet['candidate_sha256'])
+            self.assertEqual([r['id'] for r in brief['fit_template']['destinations']], ['detail', 'workspace'])
+            path = 'evidence/fit-check.json'
+            fit = self.fit(brief)
+            incomplete = dict(fit, destinations=[], journeys=[])
+            payload = next(r for r in packet['requests'] if r['scope'] == 'product_owner')
+            request = dict(payload, basis='source', reviewer=fit['reviewer'], outcome='resolved',
+                           evidence={'review': self.save(path, incomplete)})
+            journal = (self.root / flow.S.JOURNAL).read_bytes()
+            wrong = dict(request, candidate_sha256='0' * 64, outcome='unknown')
+            errors = flow.S.review_preflight(self.root, wrong, P)
+            self.assertEqual(errors['status'], 'blocked')
+            self.assertTrue({'missing_row', 'stale_binding', 'invalid_outcome'} <=
+                            {i['code'] for i in errors['findings']})
+            self.save(path, fit)
+            checked = flow.S.review_preflight(self.root, request, P)
+            self.assertEqual(checked['status'], 'ready')
+            self.assertFalse(checked['recorded'])
+            self.assertEqual(journal, (self.root / flow.S.JOURNAL).read_bytes())
+            self.save(path, incomplete)
+            with self.assertRaises(ValueError):
+                P.stage_record(self.root, request)
+
+    def test_one_query_includes_secondary_and_dependent_consumers(self):
+        module = P.routing_helper('review_brief')
+        helper = P.routing_helper('native_data_consumers')
+        manifest = {'schema_version': 1, 'kind': 'native_data_consumers', 'consumers': [
+            {'id': 'summary', 'mode': 'live', 'sources': [{'query_key': 'week'}]},
+            {'id': 'detail', 'mode': 'live', 'sources': [{'query_key': 'week'}]},
+            {'id': 'estimate', 'mode': 'scenario', 'base_consumer_ids': ['detail']}]}
+        self.assertEqual(module._consumers(manifest, helper), {'week': ['detail', 'estimate', 'summary']})
+        manifest['consumers'][2]['base_consumer_ids'] = ['missing']
+        with self.assertRaises(ValueError):
+            module._consumers(manifest, helper)
+
     def test_full_contract_route_preserves_choice_and_all_four_reviews(self):
         flow = self.prepare()
         with P.trusted_stage_provider(flow.host):

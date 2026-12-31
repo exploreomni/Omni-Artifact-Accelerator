@@ -557,6 +557,8 @@ def _populate_project(root, intent, name, mode, surface, selected_surfaces, sele
         project['experience_intent_policy'] = 'experience-continuity-v1'
     if 'app' in selected_surfaces:
         project['app_release_policy'] = 'candidate-release-v1'
+    if mode == 'net-new':
+        project['delivery_policy'] = 'net-new-v1'
     if context_policy is not None:
         project['context_policy'] = context_policy
     write_json(root / "project.json", project)
@@ -570,7 +572,8 @@ def _populate_project(root, intent, name, mode, surface, selected_surfaces, sele
             "status": "proposed", "items": [], "open_questions": []})
     private_write(root / "START_HERE.md", (
         "# " + name.replace("\n", " ") + "\n\n"
-        "Status: discovery. No native validation or publication has occurred.\n\n"
+        + ("<!-- omni-delivery-v1 -->\n## Resume this build\n\nCheck saved decisions and current access before discovery.\n<!-- /omni-delivery-v1 -->\n\n"
+           if mode == 'net-new' else "Status: discovery. No native validation or publication has occurred.\n\n") +
         f"{DEBUG_RULE}\n\n{DEPENDENCY_RULE}\n\n"
         "- [Engagement and open choices](project.json)\n"
         "- [Interview decisions and remaining questions](decisions.md)\n"
@@ -580,7 +583,8 @@ def _populate_project(root, intent, name, mode, surface, selected_surfaces, sele
         "- [Design requirements and selected assets](contracts/design-intent.json)\n"
         "- [QA](contracts/qa.json)\n\n"
         "## Current context\n\n"
-        "Selection: pending. Use intent-check for the current selected design, decisions and historical intent index.\n"
+        + ("" if mode == 'net-new' else "Selection: pending. ") +
+        "Use intent-check for the current selected design, decisions and historical intent index.\n"
         "After revisions, link the selected experience, source/query/runtime references, brand/content mode, "
         "usable viewport and remaining evidence gaps here. List replaced proposals as historical with their "
         "superseding selection; leave frozen evidence unchanged. Recheck saved handoffs with packet-check "
@@ -1355,7 +1359,7 @@ def routing_helper(name='task_routing'):
                   'accelerator_start', 'interview_decisions', 'interview_draft', 'migration_route', 'analytical_workbook', 'bi_import_handoff', 'sigma_express', 'sigma_pilot', 'migration_progress', 'migration_work_log',
                   'context_packets', 'execution_efficiency', 'incremental_review', 'execution_bridge',
                   'execution_runtime', 'execution_qualification', 'assembly_provenance', 'analytical_evidence',
-                  'execution_contracts', 'execution_observability', 'execution_preparation', 'selective_reads',
+                  'execution_contracts', 'net_new_delivery', 'review_brief', 'build_quality', 'execution_observability', 'execution_preparation', 'selective_reads',
                   'experience_intent', 'experience_review', 'engagement_bootstrap', 'dma_topics', 'semantic_lane',
                   'migration_workbook', 'host_entry', 'migration_fidelity', 'domo_workflow', 'native_data_consumers', 'windows_files', 'workspace_setup', 'omni_cli_setup', 'api_setup', 'windows_draft_local'}, 'unknown routing helper')
     # Fixed first-party module only. The host verifier never comes from a request,
@@ -1409,8 +1413,21 @@ def stage_status(root):
     return result
 
 
+def update_delivery_summary(root, result):
+    try:
+        _, project = load_project(root)
+        if project.get('delivery_policy') == 'net-new-v1' and project['mode'] == 'net-new':
+            return routing_helper('net_new_delivery').refresh(root, routing_helper('task_operations').ap, gate=result, hold=result.get('reason_code'))
+    except (ValueError, OSError, TypeError, AttributeError, KeyError):
+        return 'refresh_required'
+
+
 def with_host_checkpoint(root, result):
     status = stage_status(root)
+    update_delivery_summary(root, dict(status, reason_code=result.get('reason_code')))
+    if result.get('frozen') is False and result.get('reason_code'):
+        return {**result, 'host_checkpoint': {**status['host_checkpoint'],
+                'action': result['reason_code'], 'guidance': result['next_action'], 'retry_automatically': False}}
     return {**result, **{key: status[key] for key in ('host_checkpoint', 'resume_request') if key in status}}
 
 
@@ -1728,6 +1745,11 @@ def packet_check(root, packet_relative):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    delivery = commands.add_parser('delivery', help='Resume a net-new build or plan one guarded action')
+    delivery.add_argument('--project', required=True)
+    delivery.add_argument('--action', choices=routing_helper('net_new_delivery').ACTIONS)
+    delivery.add_argument('--surface', choices=('app', 'dashboard', 'report'))
+    delivery.add_argument('--since')
     review = commands.add_parser('interview', help='Check or update the project decision summary')
     review.add_argument('--project', required=True)
     change = review.add_mutually_exclusive_group()
@@ -1893,6 +1915,10 @@ def main():
             result = select_migration_treatment(args.project, args.migration_treatment)
         elif args.command == 'domo-plan-source':
             result = routing_helper('domo_workflow').plan(args.project, args.spec, args.output)
+        elif args.command == 'delivery':
+            bridge = routing_helper('execution_bridge')
+            request = {k: v for k, v in vars(args).items() if k in ('action', 'surface', 'since') and v is not None}
+            result = bridge.call(args.project, 'execution_status', dict(view='delivery', **request))
         elif args.command == 'execution-tool':
             result = routing_helper('execution_bridge').call(args.project, args.tool, read_json(args.request)[0])
         elif args.command in ('context-build', 'context-check'):
@@ -1993,8 +2019,12 @@ def main():
                             read_json(args.assignment)[0] if args.assignment else None)
         if args.command in ('run-start', 'candidate-freeze', 'checkpoint-work'):
             result = with_host_checkpoint(args.project, result)
+        elif args.command in ('run-guidance', 'stage-record', 'intent-select', 'review-work') or (args.command == 'interview' and
+                             (args.update_stdin or args.document or args.refresh)):
+            update_delivery_summary(args.project, result)
         print(json.dumps(result, indent=2))
-        return 1 if result.get("status") == "inconsistent" or (args.command == 'stage-status' and
+        return 1 if result.get("status") == "inconsistent" or (
+                    result.get('frozen') is False and result.get('status') == 'blocked') or (args.command == 'stage-status' and
                     result.get('status') in {'blocked', 'invalid', 'incomplete'}) or (args.command in {'run-check', 'delivery-check'} and
                     result.get('status') in {'incomplete', 'candidate_with_gaps'}) or (args.command == 'phase-check' and
                     result.get('status') == 'blocked') or (args.command == "experience-check" and

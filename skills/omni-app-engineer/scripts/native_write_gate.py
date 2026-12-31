@@ -174,6 +174,8 @@ def execute(project, prepared, *, host):
         return {'status': 'outcome_unknown', 'attempt': str(intent), 'retry_allowed': False,
                 'next_action': 'Read the known target and use the matching native verification operation.',
                 'readback_verified': False, 'native_verified': False}
+    finally:
+        P.update_delivery_summary(root, {})
     return {'status': 'submitted_readback_required', 'attempt': str(intent), 'retry_allowed': False,
             'next_action': 'Use app-verify, app-create-verify, app-demo-verify or app-publish-verify for this action.',
             'readback_verified': False, 'native_verified': False, 'host_enforcement_verified': False}

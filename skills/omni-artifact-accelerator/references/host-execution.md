@@ -5,6 +5,8 @@ capabilities to it, without another orchestrator, product template, model choice
 or permanent team. Read this guide when integrating a host or diagnosing repeated
 dispatch and context ingestion.
 
+For a gated net-new build, use [the delivery checkpoint](net-new-delivery.md) to resume one verified action.
+
 ## Small tool surface
 
 For effective setup, fixed task preparation, selective reads and local measurement,

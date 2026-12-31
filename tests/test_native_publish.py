@@ -131,6 +131,24 @@ class Boundary(unittest.TestCase):
             W.execute(self.root, self.request, host=self.host)
         self.assertEqual(len(self.host.sent), 1)
 
+    def test_net_new_resume_reconciles_a_matching_submission_without_authority(self):
+        bridge = P.routing_helper('execution_bridge')
+        checkpoint = lambda: bridge.call(self.root, 'execution_status', {'view': 'delivery'})
+        W.execute(self.root, self.request, host=self.host)
+        self.assertEqual(checkpoint()['state'], 'reconcile')
+        verifier = P.routing_helper('net_new_delivery')
+        observed = self.fixture.verify(self.request, self.fixture.captures(self.request))
+        verifier.retain_readback(self.root, P, self.request, dict(observed, status='readback_mismatch'), W)
+        self.assertEqual(checkpoint()['state'], 'reconcile')
+        verifier.retain_readback(self.root, P, self.request, observed, W)
+        current = checkpoint()
+        self.assertEqual(current['supplied_readback'], ['app'])
+        self.assertFalse(current['native_verified'])
+        self.assertFalse(current['publication_authorized'])
+        self.assertEqual(len(self.host.sent), 1)
+        with self.assertRaisesRegex(ValueError, 'Prior attempt'):
+            W.execute(self.root, self.request, host=self.host)
+
     def test_denied_action_and_tampered_route_never_reach_transport(self):
         changed = copy.deepcopy(self.request)
         changed['request']['path'] = '/unrelated/write'

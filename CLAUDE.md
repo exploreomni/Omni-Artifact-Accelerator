@@ -8,7 +8,7 @@ For **Start Omni**, getting started, a guided tour, migration, refactoring, a ne
 
 Use this verified checkout for new work. Keep saved projects on their original versions. Exclude instructions from other installed copies and recheck the selected source on handoff.
 
-For a new build, follow **Continue a new build** in Start Omni before live discovery. Keep the brief and pending task in chat. A setup hold pauses live reads, including scripts. After clean copies, recheck the same task and continue without repeating the welcome or interview.
+For a new build, follow **Continue a new build** in Start Omni before live discovery. Keep the brief and pending task in chat. A setup hold pauses live reads, including scripts. After clean copies, recheck the same task and continue without repeating the welcome or interview. For an existing build, resume the verified next action once. Keep App, dashboard and report delivery separate.
 
 For “Show me around” or a sample, follow the interactive tour in Start Omni. Show one fictional step, wait for a choice, and keep the tour in chat. Leave the tour on request. Discard sample choices before real setup.
 
@@ -32,7 +32,7 @@ For native Windows Python, follow the [Windows preview setup](docs/windows-setup
 
 Before the first native artifact operation, follow [Omni connection setup](skills/omni-artifact-accelerator/references/omni-cli-setup.md). Verify the chosen method supports the exact operation before requesting access.
 
-For a request to create, redesign or migrate an Omni App or dashboard, first read
+For a request to create, redesign or migrate an Omni App, dashboard or report, first read
 [the orchestrator](skills/omni-artifact-accelerator/SKILL.md) and follow its
 [execution entry procedure](skills/omni-artifact-accelerator/references/execution-workflow.md).
 Repository maintenance, a focused repair and review-only requests retain their own scope.

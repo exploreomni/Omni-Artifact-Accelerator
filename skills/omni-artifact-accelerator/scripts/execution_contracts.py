@@ -3,9 +3,9 @@ import copy
 
 OPERATIONS = {
     'execution_prepare': ('work', 'context', 'preflight', 'claim', 'recipe'),
-    'execution_record': ('dispatch', 'command', 'checkpoint', 'usage', 'blocker', 'review'),
-    'execution_lifecycle': ('host_entry_check', 'host_entry_prepare', 'entry_prepare', 'entry_check', 'start', 'guidance', 'phase', 'stage', 'migration_select', 'migration_workbook', 'concept_preflight', 'freeze', 'product_brief', 'product_check', 'intent_select', 'intent_check'),
-    'execution_review': ('policy', 'impact', 'carry', 'manifest', 'requests'),
+    'execution_record': ('dispatch', 'command', 'checkpoint', 'usage', 'blocker', 'review', 'timing', 'delivery_wait'),
+    'execution_lifecycle': ('delivery_rebind', 'host_entry_check', 'host_entry_prepare', 'entry_prepare', 'entry_check', 'start', 'guidance', 'phase', 'stage', 'migration_select', 'migration_workbook', 'concept_preflight', 'freeze', 'product_brief', 'product_check', 'intent_select', 'intent_check'),
+    'execution_review': ('policy', 'impact', 'carry', 'manifest', 'requests', 'preflight'),
     'execution_qualification': ('catalog', 'record', 'check'),
     'execution_assembly': ('build', 'verify', 'compare'),
     'execution_analysis': ('normalize', 'compare', 'read'),
@@ -16,6 +16,7 @@ OPERATIONS = {
 # These are envelope contracts. Existing operation validators remain authoritative
 # for nested fields, current evidence, selection, permissions and conditional rules.
 FIELDS = {
+    ('execution_lifecycle', 'delivery_rebind'): (['surface', 'source', 'candidate_sha256'], []),
     ('execution_lifecycle', 'host_entry_check'): (['schema_version', 'id', 'host', 'loaded_package_path', 'source_expectation', 'routes'], []),
     ('execution_lifecycle', 'host_entry_prepare'): (['schema_version', 'id', 'host', 'loaded_package_path', 'source_expectation', 'routes'], []),
     ('execution_lifecycle', 'entry_prepare'): (['schema_version', 'id', 'host', 'startup'], ['runtime_observation', 'host_entry']),
@@ -26,6 +27,8 @@ FIELDS = {
     ('execution_prepare', 'preflight'): ([], ['action', 'packet', 'attempt_id', 'context_receipt']),
     ('execution_prepare', 'claim'): (['attempt_id', 'packet'], ['execution_mode', 'context_receipt']),
     ('execution_prepare', 'recipe'): (['schema_version', 'idempotency_key', 'work', 'context', 'context_output', 'action', 'attempt_id'], ['execution_mode']),
+    ('execution_record', 'delivery_wait'): (['state_digest', 'reason'], []),
+    ('execution_record', 'timing'): (['phase', 'wait', 'elapsed_ms'], []),
     ('execution_record', 'dispatch'): (['attempt_id', 'host_run_reference', 'observed_model', 'observed_effort',
         'requested_model', 'requested_effort', 'execution_mode', 'fallback_reason'], []),
     ('execution_record', 'command'): (['attempt_id', 'command_ref', 'state'], ['evidence_path']),
@@ -38,9 +41,9 @@ FIELDS = {
     ('execution_lifecycle', 'migration_workbook'): (['action'], ['source', 'access', 'reference', 'instance', 'scope', 'captured_at', 'tracker', 'previous', 'config', 'digest', 'confirmation_ref', 'handoff']),
     ('execution_lifecycle', 'migration_select'): (['migration_treatment'], []),
     ('execution_lifecycle', 'concept_preflight'): ([], ['options', 'claims', 'source_baseline']),
-    ('execution_lifecycle', 'freeze'): (['id', 'artifacts', 'context'], ['builders', 'supporting_artifacts', 'review_manifest', 'create_spec']),
+    ('execution_lifecycle', 'freeze'): (['artifacts', 'context'], ['id', 'builders', 'supporting_artifacts', 'review_manifest', 'create_spec']),
     ('execution_lifecycle', 'product_brief'): (['output'], []),
-    ('execution_lifecycle', 'intent_select'): (['spec', 'output'], []),
+    ('execution_lifecycle', 'intent_select'): (['spec'], ['output']),
     ('execution_analysis', 'normalize'): (['source', 'layout', 'source_fields', 'bindings', 'output'], []),
     ('execution_analysis', 'compare'): (['comparison', 'provenance', 'output'], []),
     ('execution_efficiency', 'configure'): (['policy', 'reason'], []),
@@ -122,6 +125,13 @@ def diagnostic(name, operation, error):
         return {'code': 'execution_native_create_schema', 'field': 'queryPresentations',
                 'expected': message, 'next_action': 'Correct the local specification and its consumer bindings, then repeat this preflight.'}
     remedies = {
+        'stage_gate_invalid_review': ('review_outcome', 'outcome', 'Use resolved, changes_requested or unobserved and attach the evidence for this scope.'),
+        'stage_gate_review_candidate_mismatch': ('review_version', 'iteration_sha256', 'Refresh the review brief. Match both the iteration and artifact set to the reviewed evidence.'),
+        'candidate_primary_artifacts_must_match_selected_surfaces': ('candidate_paths', 'artifacts', 'Use the selected output paths. Keep versioned sources separate from these outputs.'),
+        'stage_gate_new_observation_required': ('observation_required', 'evidence', 'Obtain a fresh observation against this version. Do not rebuild it.'),
+        'stage_gate_observation_basis_changed': ('basis_changed', 'basis', 'Use the original review basis for the new observation.'),
+        'stage_gate_candidate_revision_required': ('revision_required', 'candidate', 'Address the requested changes in a revised candidate.'),
+        'experience_review.journey_observation_not_bound': ('review_observation', 'evidence', 'Attach the missing observation for this journey and version. Keep the current build.'),
         'stage_gate_experience_intent_required': ('experience_discovery', 'intent', 'Recover the actual task, promise and first/repeat-use outcome in canonical experience intent; then record the D checkpoint. See experience-continuity.md.'),
         'stage_gate_experience_intent_checkpoint_required': ('experience_checkpoint', 'intent', 'Record adopted experience intent at D in the same engagement; preserve the prior journal and actual decisions.'),
         'experience_contract.experience_concept_mode_changed_reopen_options': ('experience_options_stale', 'options', 'Reconcile changed mode meaning, prepare current options and retain the actual user selection against that option set.'),

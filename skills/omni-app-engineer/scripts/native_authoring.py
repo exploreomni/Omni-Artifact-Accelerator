@@ -949,7 +949,8 @@ def main():
         elif args.operation == 'app-publish-verify':
             need(args.project is not None, 'Engagement required for publication readback')
             need(set(record) - {'semantic_snapshot'} == {'prepared', 'response', 'document', 'app'}, 'Exact publication captures required')
-            result = verify_publish(read(local(record['prepared'])), read(local(record['response'])),
+            checked_preparation = read(local(record['prepared']))
+            result = verify_publish(checked_preparation, read(local(record['response'])),
                 read(local(record['document'])), read(local(record['app'])), project=args.project,
                 semantic_snapshot=read(local(record['semantic_snapshot'])) if 'semantic_snapshot' in record else None)
         elif args.operation == 'app-prepare':
@@ -961,7 +962,8 @@ def main():
                                  project=args.project, artifact=record['html'],
                                  semantic_snapshot=read(local(record['semantic_snapshot'])) if 'semantic_snapshot' in record else None)
         elif args.operation == 'app-verify':
-            result = verify_app(read(local(record['prepared'])), read(local(record['baseline'])), read(local(record['after'])),
+            checked_preparation = read(local(record['prepared']))
+            result = verify_app(checked_preparation, read(local(record['baseline'])), read(local(record['after'])),
                                 project=args.project,
                                 baseline_snapshot=read(local(record['baseline_snapshot'])) if 'baseline_snapshot' in record else None,
                                 readback_snapshot=read(local(record['readback_snapshot'])) if 'readback_snapshot' in record else None)
@@ -990,11 +992,20 @@ def main():
                 if demo:
                     captures['demo_artifact'] = record['demo']
                 verifier = verify_demo if demo else verify_create
-                result = verifier(read(local(record['prepared'])), project=args.project, artifact=record['html'],
+                checked_preparation = read(local(record['prepared']))
+                result = verifier(checked_preparation, project=args.project, artifact=record['html'],
                                   spec_artifact=record['spec'], **captures)
                 result['capture_file_sha256'] = file_hashes
     data = encoded(result) + b'\n'
     P.private_write(output, data)
+    if args.project and args.operation in ('app-verify', 'app-create-verify', 'app-publish-verify'):
+        # Supplied captures can resolve a local comparison, never grant permission.
+        if (P.no_links(Path(args.project) / '.native-write-gate')).is_dir():
+            spec = importlib.util.spec_from_file_location('delivery_attempt', Path(__file__).with_name('native_write_gate.py'))
+            gate = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(gate)
+            P.routing_helper('net_new_delivery').retain_readback(
+                args.project, P, checked_preparation, result, gate)
     status = result.get('status', 'prepared')
     print(json.dumps({'status': status, 'output': str(output)}))
     return int(status in {'route_incomplete', 'query_needs_review', 'readback_mismatch'})

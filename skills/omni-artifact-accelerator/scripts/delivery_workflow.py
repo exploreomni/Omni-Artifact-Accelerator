@@ -954,19 +954,66 @@ def preflight_new_app(root, project, artifacts, *, spec_path=None, selected_html
     return native.preflight_create(root, P, selected_html, spec_path, artifacts)
 
 
-def freeze(root, request):
+def _same_freeze(root, gates, previous, inputs, builders, dependencies):
+    """Reuse only a currently bound history head, never just matching HTML."""
+    event = gates.get('candidate')
+    if not previous or not event or gates['findings'] or event['builders'] != builders:
+        return False
+    record, raw = P.read_json(P.relative_file(root, previous['path']))
+    pinned = {item['path']: item['sha256'] for item in event['artifacts']}
+    need(pinned.get(previous['path']) == previous['sha256'] == P.digest(raw),
+         'stage_gate_history_reconciliation_required')
+    if any(record.get(key) != value for key, value in inputs.items()):
+        return False
+    if dependencies is None:
+        return 'review_manifest' not in event
+    prior = [d for d in event.get('review_dependencies', []) if d['id'] != 'freeze-envelope']
+    mapped = [{**dep, 'path': record['retained'][dep['path']]} if dep['kind'] == 'artifact' else dep
+              for dep in dependencies]
+    return prior == mapped
+
+
+def _automatic_details(root, ident, status, reused):
+    result = {'iteration_id': ident, 'reused': reused}
+    if status.get('incremental_review', {}).get('mode') == 'observe':
+        result['presentation_shadow'] = P.routing_helper('incremental_review').presentation_shadow(root, status, P)
+    return result
+
+
+def freeze(root, request, *, checker=None):
+    """Omit id for a managed, retry-safe net-new freeze. Explicit IDs stay explicit."""
     root, project = P.load_project(root)
-    need(type(request) is dict and {'id', 'artifacts', 'context'} <= set(request)
+    need(type(request) is dict and {'artifacts', 'context'} <= set(request)
          and set(request) <= {'id', 'artifacts', 'context', 'builders', 'supporting_artifacts', 'review_manifest', 'create_spec'},
          'invalid candidate request')
-    gates = P.stage_require(root, 'build')
+    if project.get('mode') != 'net-new' or not project.get('stage_gate_policy'):
+        need('id' in request, 'invalid candidate request')
+        return _freeze(root, project, request)
+    # Cooperating manual writers and guided writers share one allocation lock.
+    P.validation_helper().before_mutation()
+    with P.local_file_lock(P.no_links(root / '.candidate-freeze.lock'), single_link=True):
+        need(P.load_project(root)[1] == project, 'project changed before freeze')
+        return _freeze(root, project, request, checker=checker)
+
+
+def _freeze(root, project, request, *, checker=None):
+    automatic = 'id' not in request
+    try:
+        gates = P.stage_require(root, 'build')
+    except ValueError as exc:
+        if not automatic or str(exc) != 'stage_gate_iteration_reviews_required':
+            raise
+        # Reading an exact existing candidate must not require finishing its
+        # reviews first. A different input is still blocked before any writes.
+        gates = P.stage_require(root, 'review')
+    need(not automatic or gates['required'], 'automatic_freeze_requires_gated_project')
     if gates['required']:
         builders = request.get('builders')
         need(type(builders) is list and builders and len(builders) <= 16 and
              all(type(b) is str and b.strip() and len(b) <= 256 and
                  all(ord(c) >= 32 and ord(c) != 127 for c in b) for b in builders)
              and len(set(builders)) == len(builders), 'stage_gate_candidate_builders_required')
-    ident = identity(request['id'])
+    ident = None if automatic else identity(request['id'])
     artifacts = pins(root, request['artifacts'])
     canonical = 'contracts/create-spec.json'
     creating_app = project['mode'] == 'net-new' or project.get('migration_treatment') in P.TREATMENTS
@@ -994,6 +1041,20 @@ def freeze(root, request):
         context.update(pins(root, state['paths']))
     app_path = next((s.get('candidate_path') for s in state['selections'] if s.get('surface') == 'app'), None)
     preflight = preflight_new_app(root, project, artifacts, spec_path=request.get('create_spec'), selected_html=app_path)
+    if automatic:
+        hold = P.routing_helper('build_quality').app_preflight(root, project, artifacts, app_path, P, checker=checker)
+        if hold is not None:
+            return hold
+    inputs = {'artifacts': artifacts, 'artifact_roles': artifact_roles, 'context': context,
+              'selected_intent': state['selected']}
+    if automatic:
+        # Preserve the explicit context before readiness adds implicit paths.
+        # Manifest contents, builders and artifacts have separate bindings.
+        inputs['guided_context_sha256'] = P.digest(P.canonical(sorted(request['context'])))
+    if 'app' in project['surfaces']:
+        inputs['native_create_preflight'] = preflight
+    if readiness['status'] == 'ready':
+        inputs['workflow_context'] = readiness['context']
     directory = P.no_links(root / 'evidence' / 'candidate-history')
     directory.mkdir(mode=0o700, exist_ok=True)
     first, head = directory / 'first.json', directory / 'head.json'
@@ -1005,8 +1066,7 @@ def freeze(root, request):
             expected = 'evidence/candidate-history/' + gates['candidate']['iteration_id'] + '/candidate.json'
             need(latest.get('path') == expected, 'stage_gate_history_reconciliation_required')
     previous = P.read_json(head)[0] if head.exists() else P.read_json(first)[0] if first.exists() else None
-    if previous is not None:
-        history_check(root, project['id'], previous)
+    depth = history_check(root, project['id'], previous) if previous is not None else 0
     need(sum(P.relative_file(root, p).stat().st_size for p in artifacts) <= 64 * 1024 * 1024,
          'candidate snapshot exceeds 64 MiB')
     review_dependencies = None
@@ -1019,6 +1079,21 @@ def freeze(root, request):
             _, review_dependencies = helper.manifest(fd, request['review_manifest'],
                                                      [S._pin(fd, p, P) for p in artifacts], S, P)
         need(not any(d['id'] == 'freeze-envelope' for d in review_dependencies), 'incremental_reserved_dependency_id')
+    if automatic:
+        need(current(root, artifacts) and (not context or current(root, context)),
+             'candidate changed during preflight')
+        if _same_freeze(root, gates, previous, inputs, builders, review_dependencies):
+            need(P.stage_status(root)['tail_sha256'] == gates['tail_sha256'],
+                 'stage_gate_history_reconciliation_required')
+            return {'status': 'frozen', **_automatic_details(root, gates['candidate']['iteration_id'], gates, True),
+                    'path': previous['path'], 'first': P.read_json(first)[0], 'publication_authorized': False}
+        need(gates['prior_reviews_complete'], 'stage_gate_iteration_reviews_required')
+        need(depth < 512, 'oversized candidate history')
+        # An explicit ID may already use the next ordinal. Never replace it.
+        number = depth + 1
+        while (directory / ('iteration-' + str(number))).exists() and number < 1024:
+            number += 1
+        ident = identity('iteration-' + str(number))
     path = P.no_links(directory / ident)
     need(not path.exists(), 'candidate ID already recorded; create a revision')
     path.mkdir(mode=0o700)
@@ -1030,13 +1105,7 @@ def freeze(root, request):
         P.private_write(copy, raw)
         retained[name] = copy.relative_to(root).as_posix()
     record = {'schema_version': 1, 'kind': 'analyst_candidate', 'project_id': project['id'], 'id': ident,
-              'artifacts': artifacts, 'artifact_roles': artifact_roles,
-              'context': context, 'retained': retained, 'selected_intent': state['selected'],
-              'previous': previous}
-    if 'app' in project['surfaces']:
-        record['native_create_preflight'] = preflight
-    if readiness['status'] == 'ready':
-        record['workflow_context'] = readiness['context']
+              **inputs, 'retained': retained, 'previous': previous}
     saved = path / 'candidate.json'
     P.write_json(saved, record)
     review_manifest = None
@@ -1060,7 +1129,7 @@ def freeze(root, request):
                 'artifacts': [saved.relative_to(root).as_posix(), *retained.values()]}
             if review_manifest is not None:
                 stage_request['review_manifest'] = review_manifest.relative_to(root).as_posix()
-            P.stage_record(root, stage_request)
+            recorded = P.stage_record(root, stage_request)
         except Exception as exc:
             # A failure after atomic replacement can still mean committed. Choice
             # provider availability must not determine whether bytes are retained.
@@ -1075,6 +1144,7 @@ def freeze(root, request):
         P.write_json(first, pointer)
     P.write_json(head, pointer, replace=head.exists())
     return {'status': 'frozen', 'path': saved.relative_to(root).as_posix(),
+            **(_automatic_details(root, ident, recorded, False) if automatic else {}),
             'first': P.read_json(first)[0], 'publication_authorized': False}
 
 
